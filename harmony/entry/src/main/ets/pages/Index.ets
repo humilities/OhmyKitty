@@ -9,6 +9,12 @@ interface VirtualKey {
   modifier?: 'ctrl' | 'alt';
 }
 
+interface ThemePreset {
+  id: string;
+  label: string;
+  swatch: string;
+}
+
 @Entry
 @Component
 struct Index {
@@ -31,8 +37,18 @@ struct Index {
   @State privateKeyPem: string = '';
 
   @State activeTarget: string = 'local';
+  @State activeTheme: string = 'catppuccin';
+  @State kittyKeyboard: boolean = false;
   @State fontSizePx: number = 36;
   @State dockExpanded: boolean = true;
+
+  private readonly themes: ThemePreset[] = [
+    { id: 'catppuccin', label: 'Mocha', swatch: '#CBA6F7' },
+    { id: 'dracula', label: 'Dracula', swatch: '#FF79C6' },
+    { id: 'tokyo-night', label: 'Tokyo', swatch: '#7AA2F7' },
+    { id: 'nord', label: 'Nord', swatch: '#88C0D0' },
+    { id: 'gruvbox', label: 'Gruvbox', swatch: '#FE8019' },
+  ];
 
   private lastPanY: number = 0;
   private hostStore?: HostStore;
@@ -61,6 +77,8 @@ struct Index {
       if (ctx) {
         this.hostStore = new HostStore(ctx);
         this.savedHosts = this.hostStore.list();
+        this.activeTheme = this.hostStore.getTheme();
+        ohmykitty.setTheme(this.activeTheme);
       }
     } catch (_) {
       this.savedHosts = [];
@@ -93,6 +111,14 @@ struct Index {
     }
   }
 
+  private selectTheme(id: string): void {
+    this.activeTheme = id;
+    ohmykitty.setTheme(id);
+    if (this.hostStore) {
+      this.hostStore.setTheme(id);
+    }
+  }
+
   private dispatchCommittedText(text: string): void {
     if (!text) {
       return;
@@ -100,12 +126,21 @@ struct Index {
     if (this.ctrlActive && text.length === 1) {
       const code = text.toLowerCase().charCodeAt(0);
       if (code >= 97 && code <= 122) {
-        ohmykitty.sendRawBytes([code - 96]);
+        if (this.kittyKeyboard) {
+          ohmykitty.sendInput(`\x1b[${code};5u`);
+        } else {
+          ohmykitty.sendRawBytes([code - 96]);
+        }
         this.ctrlActive = false;
         return;
       }
     }
     if (this.altActive) {
+      if (this.kittyKeyboard && text.length === 1) {
+        ohmykitty.sendInput(`\x1b[${text.charCodeAt(0)};3u`);
+        this.altActive = false;
+        return;
+      }
       ohmykitty.sendRawBytes([0x1b]);
       this.altActive = false;
     }
@@ -440,6 +475,51 @@ struct Index {
               .fontSize(11)
               .width('100%')
           }
+
+          // Kitty Theme Swatches + Kitty Keyboard / Graphics Quick Controls
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(this.themes, (t: ThemePreset) => {
+                Button(t.label, { type: ButtonType.Normal })
+                  .height(24)
+                  .padding({ left: 8, right: 8 })
+                  .fontSize(10)
+                  .fontFamily('monospace')
+                  .fontColor(this.activeTheme === t.id ? '#11111B' : '#CDD6F4')
+                  .backgroundColor(this.activeTheme === t.id ? t.swatch : '#1E1E2E')
+                  .border({ width: 1, color: t.swatch, radius: 6 })
+                  .onClick(() => this.selectTheme(t.id))
+              })
+
+              Button(this.kittyKeyboard ? 'CSI-u ON' : 'CSI-u', { type: ButtonType.Normal })
+                .height(24)
+                .padding({ left: 8, right: 8 })
+                .fontSize(10)
+                .fontFamily('monospace')
+                .fontColor(this.kittyKeyboard ? '#11111B' : '#A6E3A1')
+                .backgroundColor(this.kittyKeyboard ? '#A6E3A1' : '#1E1E2E')
+                .border({ width: 1, color: '#313244', radius: 6 })
+                .onClick(() => {
+                  this.kittyKeyboard = !this.kittyKeyboard;
+                })
+
+              Button('Img Demo', { type: ButtonType.Normal })
+                .height(24)
+                .padding({ left: 8, right: 8 })
+                .fontSize(10)
+                .fontFamily('monospace')
+                .fontColor('#F5C2E7')
+                .backgroundColor('#1E1E2E')
+                .border({ width: 1, color: '#313244', radius: 6 })
+                .onClick(() => {
+                  ohmykitty.demoKittyImage();
+                  this.showConnectBar = false;
+                })
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
 
           // Saved Hosts List
           if (!this.showAddForm && this.savedHosts.length > 0) {

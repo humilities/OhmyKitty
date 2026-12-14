@@ -5,7 +5,8 @@ pub use ohmykitty_net::{
 };
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
 pub use ohmykitty_vt::{
-    AlacrittyBackend, ColorPalette, GridSnapshot, Rgb, TerminalBackend, TerminalSize,
+    AlacrittyBackend, ColorPalette, GridSnapshot, InlineImage, KeyModifiers, Rgb, TerminalBackend,
+    TerminalSize, encode_key_csi_u, encode_special_key,
 };
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -38,6 +39,10 @@ impl SessionEngine {
 
     pub fn scroll_to_bottom(&mut self) {
         self.vt.scroll_to_bottom();
+    }
+
+    pub fn set_theme(&mut self, name: &str) {
+        self.vt.set_palette(ColorPalette::by_name(name));
     }
 
     pub fn is_dirty(&self) -> bool {

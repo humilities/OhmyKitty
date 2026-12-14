@@ -7,6 +7,9 @@ export declare function connectSsh(host: string, port: number, username: string,
 /** Connect to a remote SSH server using a PEM private key. */
 export declare function connectSshWithKey(host: string, port: number, username: string, privateKeyPem: string): void
 
+/** Render a sample inline graphic via the Kitty Graphics Protocol APC pipeline. */
+export declare function demoKittyImage(): void
+
 /** Disconnect the active SSH session. */
 export declare function disconnectSsh(): void
 
@@ -24,6 +27,9 @@ export declare function sendRawBytes(bytes: Array<number>): void
 
 /** Update terminal font size in physical pixels (triggers live reflow + SIGWINCH). */
 export declare function setFontSize(sizePx: number): void
+
+/** Switch active Kitty color theme (`catppuccin`, `dracula`, `tokyo-night`, `nord`, `gruvbox`). */
+export declare function setTheme(name: string): void
 
 /** Smoke-test NAPI export: feeds text into a temporary VT engine and returns cursor info. */
 export declare function vtSmokeTest(input: string): string

@@ -8,6 +8,7 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+base64 = "0.22"
 crossbeam-channel.workspace = true
 glow.workspace = true
 khronos-egl = { version = "6.0", features = ["static", "no-pkg-config"] }

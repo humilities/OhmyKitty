@@ -3,11 +3,17 @@
 //! MVP implements [`TerminalBackend`] via `alacritty_terminal`, with extension hooks
 //! reserved for Kitty Graphics (APC) and Kitty Keyboard (CSI) protocols.
 
+pub mod kitty_graphics;
+pub mod kitty_keyboard;
+
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{self, Color, NamedColor};
+
+pub use kitty_graphics::{InlineImage, KittyGraphicsParser};
+pub use kitty_keyboard::{KeyModifiers, encode_key_csi_u, encode_special_key};
 
 /// Terminal dimensions in cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +75,120 @@ impl Default for ColorPalette {
 }
 
 impl ColorPalette {
+    pub fn by_name(name: &str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "dracula" => Self::dracula(),
+            "tokyo-night" | "tokyonight" => Self::tokyo_night(),
+            "nord" => Self::nord(),
+            "gruvbox" => Self::gruvbox_dark(),
+            _ => Self::catppuccin_mocha(),
+        }
+    }
+
+    pub const fn dracula() -> Self {
+        Self {
+            foreground: Rgb::new(0xF8, 0xF8, 0xF2),
+            background: Rgb::new(0x28, 0x2A, 0x36),
+            cursor: Rgb::new(0xFF, 0x79, 0xC6),
+            ansi: [
+                Rgb::new(0x21, 0x22, 0x2C),
+                Rgb::new(0xFF, 0x55, 0x55),
+                Rgb::new(0x50, 0xFA, 0x7B),
+                Rgb::new(0xF1, 0xFA, 0x8C),
+                Rgb::new(0xBD, 0x93, 0xF9),
+                Rgb::new(0xFF, 0x79, 0xC6),
+                Rgb::new(0x8B, 0xE9, 0xFD),
+                Rgb::new(0xF8, 0xF8, 0xF2),
+                Rgb::new(0x62, 0x72, 0xA4),
+                Rgb::new(0xFF, 0x6E, 0x6E),
+                Rgb::new(0x69, 0xFF, 0x94),
+                Rgb::new(0xFF, 0xFF, 0xA5),
+                Rgb::new(0xD6, 0xAC, 0xFF),
+                Rgb::new(0xFF, 0x92, 0xDF),
+                Rgb::new(0xA4, 0xFF, 0xFF),
+                Rgb::new(0xFF, 0xFF, 0xFF),
+            ],
+        }
+    }
+
+    pub const fn tokyo_night() -> Self {
+        Self {
+            foreground: Rgb::new(0xC0, 0xCA, 0xF5),
+            background: Rgb::new(0x1A, 0x1B, 0x26),
+            cursor: Rgb::new(0x7A, 0xA2, 0xF7),
+            ansi: [
+                Rgb::new(0x15, 0x16, 0x1E),
+                Rgb::new(0xF7, 0x76, 0x8E),
+                Rgb::new(0x9E, 0xCE, 0x6A),
+                Rgb::new(0xE0, 0xAF, 0x68),
+                Rgb::new(0x7A, 0xA2, 0xF7),
+                Rgb::new(0xBB, 0x9A, 0xF7),
+                Rgb::new(0x7D, 0xCF, 0xFF),
+                Rgb::new(0xA9, 0xB1, 0xD6),
+                Rgb::new(0x41, 0x48, 0x68),
+                Rgb::new(0xF7, 0x76, 0x8E),
+                Rgb::new(0x9E, 0xCE, 0x6A),
+                Rgb::new(0xE0, 0xAF, 0x68),
+                Rgb::new(0x7A, 0xA2, 0xF7),
+                Rgb::new(0xBB, 0x9A, 0xF7),
+                Rgb::new(0x7D, 0xCF, 0xFF),
+                Rgb::new(0xC0, 0xCA, 0xF5),
+            ],
+        }
+    }
+
+    pub const fn nord() -> Self {
+        Self {
+            foreground: Rgb::new(0xD8, 0xDE, 0xE9),
+            background: Rgb::new(0x2E, 0x34, 0x40),
+            cursor: Rgb::new(0x88, 0xC0, 0xD0),
+            ansi: [
+                Rgb::new(0x3B, 0x42, 0x52),
+                Rgb::new(0xBF, 0x61, 0x6A),
+                Rgb::new(0xA3, 0xBE, 0x8C),
+                Rgb::new(0xEB, 0xCB, 0x8B),
+                Rgb::new(0x81, 0xA1, 0xC1),
+                Rgb::new(0xB4, 0x8E, 0xAD),
+                Rgb::new(0x88, 0xC0, 0xD0),
+                Rgb::new(0xE5, 0xE9, 0xF0),
+                Rgb::new(0x4C, 0x56, 0x6A),
+                Rgb::new(0xBF, 0x61, 0x6A),
+                Rgb::new(0xA3, 0xBE, 0x8C),
+                Rgb::new(0xEB, 0xCB, 0x8B),
+                Rgb::new(0x81, 0xA1, 0xC1),
+                Rgb::new(0xB4, 0x8E, 0xAD),
+                Rgb::new(0x8F, 0xBC, 0xBB),
+                Rgb::new(0xEC, 0xEF, 0xF4),
+            ],
+        }
+    }
+
+    pub const fn gruvbox_dark() -> Self {
+        Self {
+            foreground: Rgb::new(0xEB, 0xDB, 0xB2),
+            background: Rgb::new(0x28, 0x28, 0x28),
+            cursor: Rgb::new(0xFE, 0x80, 0x19),
+            ansi: [
+                Rgb::new(0x28, 0x28, 0x28),
+                Rgb::new(0xCC, 0x24, 0x1D),
+                Rgb::new(0x98, 0x97, 0x1A),
+                Rgb::new(0xD7, 0x99, 0x21),
+                Rgb::new(0x45, 0x85, 0x88),
+                Rgb::new(0xB1, 0x62, 0x86),
+                Rgb::new(0x68, 0x9D, 0x6A),
+                Rgb::new(0xA8, 0x99, 0x84),
+                Rgb::new(0x92, 0x83, 0x74),
+                Rgb::new(0xFB, 0x49, 0x34),
+                Rgb::new(0xB8, 0xBB, 0x26),
+                Rgb::new(0xFA, 0xBD, 0x2F),
+                Rgb::new(0x83, 0xA5, 0x98),
+                Rgb::new(0xD3, 0x86, 0x9B),
+                Rgb::new(0x8E, 0xC0, 0x7C),
+                Rgb::new(0xEB, 0xDB, 0xB2),
+            ],
+        }
+    }
+
     pub const fn catppuccin_mocha() -> Self {
         Self {
             foreground: Rgb::new(0xCD, 0xD6, 0xF4), // Text
@@ -163,6 +283,7 @@ pub struct GridSnapshot {
     pub cursor_col: usize,
     pub cursor_row: usize,
     pub cells: Vec<RenderCell>,
+    pub images: Vec<InlineImage>,
 }
 
 /// Abstraction over the underlying VT state machine (`alacritty_terminal`, or `libghostty-vt` later).
@@ -184,6 +305,9 @@ pub trait TerminalBackend: Send {
 
     /// Snap the viewport back to the bottom (live output).
     fn scroll_to_bottom(&mut self);
+
+    /// Switch active color palette (theme).
+    fn set_palette(&mut self, palette: ColorPalette);
 }
 
 #[derive(Default)]
@@ -197,6 +321,7 @@ impl EventListener for NoopEventListener {
 pub struct AlacrittyBackend {
     term: Term<NoopEventListener>,
     parser: ansi::Processor,
+    graphics: KittyGraphicsParser,
     size: TerminalSize,
     palette: ColorPalette,
     dirty: bool,
@@ -208,15 +333,11 @@ impl AlacrittyBackend {
         Self {
             term,
             parser: ansi::Processor::new(),
+            graphics: KittyGraphicsParser::new(),
             size,
             palette: ColorPalette::default(),
             dirty: true,
         }
-    }
-
-    pub fn set_palette(&mut self, palette: ColorPalette) {
-        self.palette = palette;
-        self.dirty = true;
     }
 }
 
@@ -225,8 +346,19 @@ impl TerminalBackend for AlacrittyBackend {
         if bytes.is_empty() {
             return;
         }
-        self.parser.advance(&mut self.term, bytes);
-        self.dirty = true;
+        let cursor = self.term.renderable_content().cursor.point;
+        let (clean_vt, gfx_changed) = self.graphics.filter_bytes(
+            bytes,
+            cursor.column.0,
+            cursor.line.0.max(0) as usize,
+        );
+        if !clean_vt.is_empty() {
+            self.parser.advance(&mut self.term, &clean_vt);
+            self.dirty = true;
+        }
+        if gfx_changed {
+            self.dirty = true;
+        }
     }
 
     fn resize(&mut self, size: TerminalSize) {
@@ -283,6 +415,7 @@ impl TerminalBackend for AlacrittyBackend {
             cursor_col: cursor.column.0,
             cursor_row,
             cells,
+            images: self.graphics.images().to_vec(),
         }
     }
 
@@ -295,6 +428,11 @@ impl TerminalBackend for AlacrittyBackend {
 
     fn scroll_to_bottom(&mut self) {
         self.term.scroll_display(Scroll::Bottom);
+        self.dirty = true;
+    }
+
+    fn set_palette(&mut self, palette: ColorPalette) {
+        self.palette = palette;
         self.dirty = true;
     }
 }

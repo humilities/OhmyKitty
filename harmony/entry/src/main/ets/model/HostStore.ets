@@ -15,6 +15,7 @@ export interface HostProfile {
 
 const PREF_NAME = 'ohmykitty_hosts_v1';
 const HOSTS_KEY = 'saved_hosts_json';
+const THEME_KEY = 'active_theme_name';
 
 export class HostStore {
   private pref: preferences.Preferences;
@@ -54,5 +55,18 @@ export class HostStore {
     const hosts = this.list().filter((h) => h.id !== id);
     this.saveAll(hosts);
     return hosts;
+  }
+
+  public getTheme(): string {
+    try {
+      return this.pref.getSync(THEME_KEY, 'catppuccin') as string;
+    } catch (_) {
+      return 'catppuccin';
+    }
+  }
+
+  public setTheme(name: string): void {
+    this.pref.putSync(THEME_KEY, name);
+    this.pref.flush();
   }
 }

@@ -4,6 +4,8 @@
 pub mod atlas;
 pub mod font;
 
+use std::collections::HashMap;
+
 use bytemuck::{Pod, Zeroable};
 use glow::HasContext;
 use ohmykitty_vt::GridSnapshot;
@@ -37,6 +39,13 @@ struct GlPipeline {
     glyph_vbo: glow::Buffer,
     glyph_u_viewport: Option<glow::UniformLocation>,
     glyph_u_atlas: Option<glow::UniformLocation>,
+
+    img_program: glow::Program,
+    img_vao: glow::VertexArray,
+    img_vbo: glow::Buffer,
+    img_u_viewport: Option<glow::UniformLocation>,
+    img_u_tex: Option<glow::UniformLocation>,
+    image_textures: HashMap<u32, glow::Texture>,
 
     atlas: GlyphAtlas,
 }
@@ -86,10 +95,13 @@ impl GlRenderer {
         let bg_fs = format!("{header}{BG_FRAG_BODY}");
         let glyph_vs = format!("{header}{GLYPH_VERT_BODY}");
         let glyph_fs = format!("{header}{GLYPH_FRAG_BODY}");
+        let img_vs = format!("{header}{IMG_VERT_BODY}");
+        let img_fs = format!("{header}{IMG_FRAG_BODY}");
 
         unsafe {
             let bg_program = compile_program(gl, &bg_vs, &bg_fs)?;
             let glyph_program = compile_program(gl, &glyph_vs, &glyph_fs)?;
+            let img_program = compile_program(gl, &img_vs, &img_fs)?;
 
             let bg_vao = gl.create_vertex_array()?;
             let bg_vbo = gl.create_buffer()?;
@@ -118,6 +130,14 @@ impl GlRenderer {
             gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, glyph_stride, 32);
             gl.vertex_attrib_divisor(2, 1);
 
+            let img_vao = gl.create_vertex_array()?;
+            let img_vbo = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(img_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(img_vbo));
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, 16, 0);
+            gl.vertex_attrib_divisor(0, 1);
+
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
 
@@ -133,6 +153,12 @@ impl GlRenderer {
                 glyph_program,
                 glyph_vao,
                 glyph_vbo,
+                img_u_viewport: gl.get_uniform_location(img_program, "u_viewport"),
+                img_u_tex: gl.get_uniform_location(img_program, "u_tex"),
+                img_program,
+                img_vao,
+                img_vbo,
+                image_textures: HashMap::new(),
                 atlas,
             });
         }
@@ -381,6 +407,78 @@ impl GlRenderer {
                 );
             }
 
+            // Pass 3: Kitty Graphics Protocol Inline Images (RGBA8 textures)
+            if !snapshot.images.is_empty() {
+                gl.use_program(Some(pipe.img_program));
+                gl.uniform_2_f32(
+                    pipe.img_u_viewport.as_ref(),
+                    viewport_w as f32,
+                    viewport_h as f32,
+                );
+                gl.uniform_1_i32(pipe.img_u_tex.as_ref(), 0);
+                gl.bind_vertex_array(Some(pipe.img_vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(pipe.img_vbo));
+
+                for img in &snapshot.images {
+                    let tex = if let Some(&existing) = pipe.image_textures.get(&img.id) {
+                        existing
+                    } else if let Ok(created) = gl.create_texture() {
+                        gl.bind_texture(glow::TEXTURE_2D, Some(created));
+                        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                        gl.tex_parameter_i32(
+                            glow::TEXTURE_2D,
+                            glow::TEXTURE_MIN_FILTER,
+                            glow::LINEAR as i32,
+                        );
+                        gl.tex_parameter_i32(
+                            glow::TEXTURE_2D,
+                            glow::TEXTURE_MAG_FILTER,
+                            glow::LINEAR as i32,
+                        );
+                        gl.tex_parameter_i32(
+                            glow::TEXTURE_2D,
+                            glow::TEXTURE_WRAP_S,
+                            glow::CLAMP_TO_EDGE as i32,
+                        );
+                        gl.tex_parameter_i32(
+                            glow::TEXTURE_2D,
+                            glow::TEXTURE_WRAP_T,
+                            glow::CLAMP_TO_EDGE as i32,
+                        );
+                        gl.tex_image_2d(
+                            glow::TEXTURE_2D,
+                            0,
+                            glow::RGBA as i32,
+                            img.width as i32,
+                            img.height as i32,
+                            0,
+                            glow::RGBA,
+                            glow::UNSIGNED_BYTE,
+                            glow::PixelUnpackData::Slice(Some(&img.rgba)),
+                        );
+                        pipe.image_textures.insert(img.id, created);
+                        created
+                    } else {
+                        continue;
+                    };
+
+                    let rect: [f32; 4] = [
+                        pad + img.col as f32 * metrics.cell_width,
+                        pad + img.row as f32 * metrics.cell_height,
+                        img.cols_span as f32 * metrics.cell_width,
+                        img.rows_span as f32 * metrics.cell_height,
+                    ];
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                    gl.buffer_data_u8_slice(
+                        glow::ARRAY_BUFFER,
+                        bytemuck::cast_slice(&rect),
+                        glow::STREAM_DRAW,
+                    );
+                    gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, 1);
+                }
+            }
+
             gl.bind_vertex_array(None);
             gl.use_program(None);
         }
@@ -494,5 +592,30 @@ out vec4 o_color;
 void main() {
     float alpha = texture(u_atlas, v_uv).r;
     o_color = vec4(v_color.rgb, v_color.a * alpha);
+}
+"#;
+
+const IMG_VERT_BODY: &str = r#"
+layout(location = 0) in vec4 i_rect;
+
+uniform vec2 u_viewport;
+out vec2 v_uv;
+
+void main() {
+    vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+    vec2 px = i_rect.xy + corner * i_rect.zw;
+    vec2 ndc = (px / u_viewport) * 2.0 - 1.0;
+    gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
+    v_uv = corner;
+}
+"#;
+
+const IMG_FRAG_BODY: &str = r#"
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 o_color;
+
+void main() {
+    o_color = texture(u_tex, v_uv);
 }
 "#;

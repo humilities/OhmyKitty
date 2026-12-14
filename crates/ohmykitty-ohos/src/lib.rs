@@ -41,6 +41,8 @@ enum EngineMsg {
     DisconnectSsh,
     SetFontSize(f32),
     ScrollLines(i32),
+    SetTheme(String),
+    DemoKittyImage,
 }
 
 static ENGINE_TX: OnceLock<Sender<EngineMsg>> = OnceLock::new();
@@ -324,6 +326,35 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     engine.scroll_display(delta);
                     needs_redraw = true;
                 }
+                EngineMsg::SetTheme(name) => {
+                    engine.set_theme(&name);
+                    needs_redraw = true;
+                }
+                EngineMsg::DemoKittyImage => {
+                    // Generate a 64x64 RGBA Kitty-style gradient & ring graphic and feed it
+                    // through the REAL Kitty Graphics Protocol APC sequence!
+                    let w: usize = 64;
+                    let h: usize = 64;
+                    let mut rgba = Vec::with_capacity(w * h * 4);
+                    for y in 0..h {
+                        for x in 0..w {
+                            let dx = x as f32 - 31.5;
+                            let dy = y as f32 - 31.5;
+                            let dist = (dx * dx + dy * dy).sqrt();
+                            let ring = (dist - 22.0).abs() < 4.5;
+                            let r = if ring { 245 } else { (100 + x * 2) as u8 };
+                            let g = if ring { 194 } else { (120 + y * 2) as u8 };
+                            let b = if ring { 231 } else { 250 };
+                            let a = if dist <= 30.0 { 255 } else { 0 };
+                            rgba.extend_from_slice(&[r, g, b, a]);
+                        }
+                    }
+                    use base64::Engine;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&rgba);
+                    let apc = format!("\r\n\x1b_Ga=T,f=32,s={w},v={h},c=14,r=6;{b64}\x1b\\\r\n\r\n\r\n\r\n\r\n\r\n");
+                    engine.feed_output(apc.as_bytes());
+                    needs_redraw = true;
+                }
             }
         }
 
@@ -490,4 +521,16 @@ pub fn set_font_size(size_px: f64) {
 #[napi]
 pub fn scroll_lines(delta: i32) {
     let _ = engine_tx().send(EngineMsg::ScrollLines(delta));
+}
+
+/// Switch active Kitty color theme (`catppuccin`, `dracula`, `tokyo-night`, `nord`, `gruvbox`).
+#[napi]
+pub fn set_theme(name: String) {
+    let _ = engine_tx().send(EngineMsg::SetTheme(name));
+}
+
+/// Render a sample inline graphic via the Kitty Graphics Protocol APC pipeline.
+#[napi]
+pub fn demo_kitty_image() {
+    let _ = engine_tx().send(EngineMsg::DemoKittyImage);
 }
