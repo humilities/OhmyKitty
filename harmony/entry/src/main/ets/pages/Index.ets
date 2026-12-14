@@ -15,6 +15,8 @@ interface ThemePreset {
   swatch: string;
 }
 
+const IME_SENTINEL: string = ' ';
+
 @Entry
 @Component
 struct Index {
@@ -22,7 +24,7 @@ struct Index {
   @State altActive: boolean = false;
   @State keyboardVisible: boolean = false;
   @StorageProp('keyboardHeightPx') @Watch('onKeyboardHeightChange') keyboardHeightPx: number = 0;
-  @State imeBuffer: string = '';
+  @State imeBuffer: string = IME_SENTINEL;
 
   @State showConnectBar: boolean = false;
   @State showAddForm: boolean = false;
@@ -254,7 +256,8 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      // Nearly-invisible focusable IME proxy
+      // Nearly-invisible focusable IME proxy with 1-char sentinel so Backspace works
+      // and PreviewText guard so Chinese/symbol IME composing never duplicates characters.
       TextInput({ text: this.imeBuffer })
         .id('ohmykitty_ime')
         .width(24)
@@ -267,18 +270,41 @@ struct Index {
         .enterKeyType(EnterKeyType.Send)
         .onFocus(() => {
           this.keyboardVisible = true;
+          if (this.imeBuffer.length === 0) {
+            this.imeBuffer = IME_SENTINEL;
+          }
         })
         .onBlur(() => {
           this.keyboardVisible = false;
         })
-        .onChange((val: string) => {
-          if (val.length > 0) {
-            this.dispatchCommittedText(val);
-            this.imeBuffer = '';
+        .onChange((val: string, previewText?: PreviewText) => {
+          // Wait while Chinese/symbol IME is still composing pre-edit text
+          if (previewText && previewText.value.length > 0) {
+            return;
           }
+          if (val === IME_SENTINEL) {
+            return;
+          }
+          if (val.length === 0) {
+            // Sentinel was deleted -> user pressed Backspace on soft keyboard
+            ohmykitty.sendRawBytes([0x7f]);
+            this.imeBuffer = IME_SENTINEL;
+            return;
+          }
+          let committed = val;
+          if (val.startsWith(IME_SENTINEL)) {
+            committed = val.slice(1);
+          } else if (val.endsWith(IME_SENTINEL)) {
+            committed = val.slice(0, val.length - 1);
+          }
+          if (committed.length > 0) {
+            this.dispatchCommittedText(committed);
+          }
+          this.imeBuffer = IME_SENTINEL;
         })
         .onSubmit(() => {
           ohmykitty.sendRawBytes([0x0d]);
+          this.imeBuffer = IME_SENTINEL;
           this.showKeyboard();
         })
 
