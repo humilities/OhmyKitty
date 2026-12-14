@@ -8,6 +8,7 @@ crates/ohmykitty-ohos/dist/
 # HarmonyOS / DevEco Studio / Hvigor
 harmony/.hvigor/
 harmony/.idea/
+harmony/.sign/
 harmony/oh_modules/
 harmony/build/
 harmony/**/build/
