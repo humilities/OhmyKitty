@@ -371,7 +371,7 @@ impl PaneState {
         self.engine.feed_output(seq.as_bytes());
     }
 
-    fn handle_local_input(&mut self, bytes: &[u8]) {
+    fn handle_local_input(&mut self, bytes: &[u8], meta: &FastfetchMeta<'_>) {
         if bytes == b"\x03" {
             self.local_chars.clear();
             self.local_cursor = 0;
@@ -445,7 +445,7 @@ impl PaneState {
         }
         if bytes == b"\t" {
             let prefix: String = self.local_chars.iter().collect();
-            let cmds = ["help", "clear", "date", "uname", "img"];
+            let cmds = ["help", "fastfetch", "clear", "date", "uname", "img"];
             if let Some(matched) = cmds.iter().find(|c| c.starts_with(prefix.as_str())) {
                 self.local_chars = matched.chars().collect();
                 self.local_cursor = self.local_chars.len();
@@ -500,9 +500,17 @@ impl PaneState {
                 }
                 "help" => {
                     let out = format!(
-                        "\r\n\x1b[38;2;137;180;250mLocal:\x1b[0m help | clear | date | uname | img\r\n\
+                        "\r\n\x1b[38;2;137;180;250mLocal:\x1b[0m help | fastfetch | clear | date | uname | img\r\n\
                          \x1b[38;2;148;226;213mRepo:\x1b[0m  https://github.com/humilities/OhmyKitty\r\n\
                          \x1b[38;2;166;173;200mTip: Double-tap URL to open; Long-press+drag to copy.\x1b[0m\r\n\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "fastfetch" | "neofetch" | "ff" => {
+                    let out = format!(
+                        "{}{}",
+                        format_fastfetch(self.last_cols, self.last_rows, meta),
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -553,6 +561,99 @@ impl PaneState {
             }
         }
     }
+}
+
+struct FastfetchMeta<'a> {
+    theme: &'a str,
+    font_px: u32,
+    uptime_secs: u64,
+    tab_count: usize,
+    viewport_w: u32,
+    viewport_h: u32,
+}
+
+fn format_uptime(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}h {m}m {s}s")
+    } else if m > 0 {
+        format!("{m}m {s}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+fn format_fastfetch(cols: usize, rows: usize, meta: &FastfetchMeta<'_>) -> String {
+    let mauve = "\x1b[38;2;203;166;247m";
+    let pink = "\x1b[38;2;245;194;231m";
+    let yellow = "\x1b[1;38;2;249;226;175m";
+    let subtext = "\x1b[38;2;147;153;178m";
+    let blue = "\x1b[38;2;137;180;250m";
+    let text = "\x1b[38;2;205;214;244m";
+    let dim = "\x1b[38;2;88;91;112m";
+    let reset = "\x1b[0m";
+
+    // Pure-ASCII Kitty mascot — every line is strictly 17 visible cells wide
+    let art: [String; 7] = [
+        format!("   {mauve}/\\_____/\\{reset}     "),
+        format!("  {mauve}/{reset}  {yellow}o{reset}   {yellow}o{reset}  {mauve}\\{reset}    "),
+        format!(" {mauve}({reset} {subtext}=={reset}  {pink}^{reset}  {subtext}=={reset} {mauve}){reset}   "),
+        format!("  {mauve}){reset}         {mauve}({reset}    "),
+        format!(" {mauve}({reset}           {mauve}){reset} {pink}~{reset} "),
+        format!(" {mauve}( (  ) (  ) )/{reset}  "),
+        format!("  {pink}(__){reset}   {pink}(__){reset}    "),
+    ];
+    let blank_art = "                 ";
+
+    let info: [String; 10] = [
+        format!("\x1b[1m{mauve}ohmykitty{reset}{dim}@{reset}\x1b[1m{blue}harmony{reset}"),
+        format!("{dim}─────────────────{reset}"),
+        format!("{blue}OS{reset}      {text}HarmonyOS NEXT{reset}"),
+        format!("{blue}Term{reset}    {text}OhmyKitty v{ENGINE_VERSION}{reset}"),
+        format!("{blue}GPU{reset}     {text}OpenGL ES 3.0{reset}"),
+        format!(
+            "{blue}Grid{reset}    {text}{cols}x{rows} · {}px{reset}",
+            meta.font_px
+        ),
+        format!(
+            "{blue}Display{reset} {text}{}x{} ({} tab){reset}",
+            meta.viewport_w, meta.viewport_h, meta.tab_count
+        ),
+        format!("{blue}Theme{reset}   {text}{}{reset}", meta.theme),
+        format!(
+            "{blue}Net{reset}     {text}SSH + Mosh · {}{reset}",
+            format_uptime(meta.uptime_secs)
+        ),
+        format!(
+            "\x1b[38;2;243;139;168m██\x1b[38;2;250;179;135m██\x1b[38;2;249;226;175m██\x1b[38;2;166;227;161m██\x1b[38;2;148;226;213m██\x1b[38;2;137;180;250m██\x1b[38;2;203;166;247m██\x1b[38;2;245;194;231m██{reset}"
+        ),
+    ];
+
+    let mut out = String::from("\r\n");
+    if cols >= 45 {
+        for (i, line) in info.iter().enumerate() {
+            let left = art.get(i).map(|s| s.as_str()).unwrap_or(blank_art);
+            out.push_str(left);
+            out.push_str("  ");
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    } else {
+        for line in &art {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+        out.push_str("\r\n");
+        for line in &info {
+            out.push(' ');
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("\r\n");
+    out
 }
 
 struct TabSession {
@@ -791,6 +892,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
     let mut viewport_w: u32 = 1080;
     let mut viewport_h: u32 = 1920;
     let mut needs_redraw = false;
+    let started_at = std::time::Instant::now();
 
     loop {
         let first_msg = if needs_redraw {
@@ -847,6 +949,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     }
                 }
                 EngineMsg::SendInput(bytes) => {
+                    let tabs_len_hint = tabs.len();
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         let pane = tab.active_pane_mut();
                         pane.selection = None;
@@ -856,7 +959,19 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                                 translate_ssh_arrows(bytes, pane.engine.app_cursor_mode());
                             let _ = h.write(translated);
                         } else {
-                            pane.handle_local_input(&bytes);
+                            let font_px = fonts
+                                .as_ref()
+                                .map(|f| f.metrics().font_size.round() as u32)
+                                .unwrap_or(36);
+                            let meta = FastfetchMeta {
+                                theme: &active_theme,
+                                font_px,
+                                uptime_secs: started_at.elapsed().as_secs(),
+                                tab_count: tabs_len_hint,
+                                viewport_w,
+                                viewport_h,
+                            };
+                            pane.handle_local_input(&bytes, &meta);
                             needs_redraw = true;
                         }
                     }
