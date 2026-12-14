@@ -13,6 +13,8 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onDestroy');
   }
 
+  private keyboardListenerAttached: boolean = false;
+
   private applyImmersiveFullscreen(mainWindow: window.Window): void {
     try {
       mainWindow.setWindowBackgroundColor('#1E1E2E');
@@ -20,6 +22,13 @@ export default class EntryAbility extends UIAbility {
       // Hide both top status bar (clock/battery/signal) and bottom nav bar like Termux
       mainWindow.setWindowSystemBarEnable([]);
       mainWindow.setSpecificSystemBarEnabled('navigationIndicator', false);
+      if (!this.keyboardListenerAttached) {
+        this.keyboardListenerAttached = true;
+        AppStorage.setOrCreate('keyboardHeightPx', 0);
+        mainWindow.on('keyboardHeightChange', (heightPx: number) => {
+          AppStorage.setOrCreate('keyboardHeightPx', heightPx);
+        });
+      }
     } catch (err) {
       hilog.error(DOMAIN, 'OhmyKitty', 'Failed to enable immersive fullscreen: %{public}s', JSON.stringify(err));
     }

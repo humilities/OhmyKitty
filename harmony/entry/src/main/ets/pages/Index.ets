@@ -21,6 +21,7 @@ struct Index {
   @State ctrlActive: boolean = false;
   @State altActive: boolean = false;
   @State keyboardVisible: boolean = false;
+  @StorageProp('keyboardHeightPx') @Watch('onKeyboardHeightChange') keyboardHeightPx: number = 0;
   @State imeBuffer: string = '';
 
   @State showConnectBar: boolean = false;
@@ -83,6 +84,17 @@ struct Index {
     } catch (_) {
       this.savedHosts = [];
     }
+  }
+
+  private onKeyboardHeightChange(): void {
+    this.keyboardVisible = this.keyboardHeightPx > 0;
+  }
+
+  private dockBottomMarginVp(): number {
+    if (this.keyboardHeightPx > 0) {
+      return Math.round(this.getUIContext().px2vp(this.keyboardHeightPx)) + 10;
+    }
+    return 24;
   }
 
   private hideKeyboard(): void {
@@ -279,23 +291,14 @@ struct Index {
         .width('100%')
         .height('100%')
         .gesture(
-          GestureGroup(GestureMode.Parallel,
-            TapGesture({ count: 1 })
-              .onAction(() => {
-                if (this.showConnectBar) {
-                  this.showConnectBar = false;
-                  this.hideKeyboard();
-                } else {
-                  this.toggleKeyboard();
-                }
-              }),
+          GestureGroup(GestureMode.Exclusive,
             PinchGesture({ fingers: 2 })
               .onActionUpdate((event: GestureEvent) => {
                 const next = Math.min(64, Math.max(22, this.fontSizePx * (event.scale > 1 ? 1.015 : 0.985)));
                 this.fontSizePx = next;
                 ohmykitty.setFontSize(this.fontSizePx);
               }),
-            PanGesture({ fingers: 1, direction: PanDirection.Vertical })
+            PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 12 })
               .onActionStart((event: GestureEvent) => {
                 this.lastPanY = event.offsetY;
               })
@@ -306,6 +309,15 @@ struct Index {
                   const lines = Math.trunc(dy / step);
                   ohmykitty.scrollLines(lines);
                   this.lastPanY = event.offsetY;
+                }
+              }),
+            TapGesture({ count: 1 })
+              .onAction(() => {
+                if (this.showConnectBar) {
+                  this.showConnectBar = false;
+                  this.hideKeyboard();
+                } else {
+                  this.toggleKeyboard();
                 }
               })
           )
@@ -385,12 +397,13 @@ struct Index {
         .height(42)
         .padding({ left: 7, right: 7 })
         .position({ x: '5%', y: '100%' })
-        .markAnchor({ x: 0, y: 66 })
+        .markAnchor({ x: 0, y: 42 + this.dockBottomMarginVp() })
+        .animation({ duration: 160, curve: Curve.EaseOut })
         .backgroundColor('#E6181825')
         .border({ width: 1, color: '#45475A', radius: 15 })
         .shadow({ radius: 18, color: '#80000000', offsetX: 0, offsetY: 6 })
       } else {
-        // Collapsed mini floating trigger pill (safe inset from right & bottom edges)
+        // Collapsed mini floating trigger pill (glides above keyboard too!)
         Button('⌘', { type: ButtonType.Normal })
           .width(40)
           .height(34)
@@ -400,7 +413,8 @@ struct Index {
           .border({ width: 1, color: '#45475A', radius: 12 })
           .shadow({ radius: 12, color: '#66000000', offsetX: 0, offsetY: 4 })
           .position({ x: '100%', y: '100%' })
-          .markAnchor({ x: 58, y: 62 })
+          .markAnchor({ x: 58, y: 34 + this.dockBottomMarginVp() })
+          .animation({ duration: 160, curve: Curve.EaseOut })
           .onClick(() => {
             this.dockExpanded = true;
           })
