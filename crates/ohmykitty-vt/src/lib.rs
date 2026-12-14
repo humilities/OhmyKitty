@@ -85,6 +85,38 @@ impl ColorPalette {
         }
     }
 
+    /// Parse standard desktop `kitty.conf` color directives (`foreground`, `background`,
+    /// `cursor`, `color0`..`color15`). Missing entries fall back to Catppuccin Mocha.
+    pub fn parse_kitty_conf(conf: &str) -> Self {
+        let mut pal = Self::catppuccin_mocha();
+        for raw_line in conf.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let mut parts = trimmed.split_whitespace();
+            let Some(key) = parts.next() else { continue };
+            let Some(val) = parts.next() else { continue };
+            let Some(rgb) = parse_hex_rgb(val) else {
+                continue;
+            };
+            match key {
+                "foreground" => pal.foreground = rgb,
+                "background" => pal.background = rgb,
+                "cursor" => pal.cursor = rgb,
+                k if k.starts_with("color") => {
+                    if let Ok(idx) = k[5..].parse::<usize>() {
+                        if idx < 16 {
+                            pal.ansi[idx] = rgb;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        pal
+    }
+
     pub const fn dracula() -> Self {
         Self {
             foreground: Rgb::new(0xF8, 0xF8, 0xF2),
@@ -260,6 +292,17 @@ impl ColorPalette {
         let gray = 8 + (idx - 232) * 10;
         Rgb::new(gray, gray, gray)
     }
+}
+
+fn parse_hex_rgb(s: &str) -> Option<Rgb> {
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(Rgb::new(r, g, b))
 }
 
 /// Platform-agnostic snapshot of a single terminal cell for the GPU renderer.

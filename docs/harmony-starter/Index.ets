@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import ohmykitty from 'libohmykitty_ohos.so';
+import { BiometricAuth } from '../model/BiometricAuth';
 import { AuthType, CommandSnippet, HostProfile, HostStore } from '../model/HostStore';
 import { KeyVault } from '../model/KeyVault';
 
@@ -8,7 +9,6 @@ interface VirtualKey {
   label: string;
   bytes?: number[];
   modifier?: 'ctrl' | 'alt';
-  action?: 'paste';
 }
 
 interface ThemePreset {
@@ -31,10 +31,33 @@ interface HostKeyChallengeInfo {
   changed: boolean;
 }
 
-type DrawerTab = 'hosts' | 'snippets' | 'forward';
+interface SftpEntryInfo {
+  name: string;
+  isDir: boolean;
+  size: number;
+}
 
-// Lowercase multi-char anchor so HarmonyOS IME never auto-capitalizes, never triggers
-// double-space-to-period, and always has characters before caret for onWillDelete (Backspace).
+interface SftpListResponse {
+  ok: boolean;
+  path?: string;
+  entries?: SftpEntryInfo[];
+  error?: string;
+}
+
+interface SftpReadResponse {
+  ok: boolean;
+  content?: string;
+  error?: string;
+}
+
+interface SftpTransferResponse {
+  ok: boolean;
+  bytes?: number;
+  error?: string;
+}
+
+type DrawerTab = 'hosts' | 'sftp' | 'snippets' | 'forward';
+
 const IME_ANCHOR: string = 'ohmykittyanchor';
 
 @Entry
@@ -61,14 +84,28 @@ struct Index {
   @State password: string = '';
   @State privateKeyPem: string = '';
 
+  // SFTP browser state
+  @State sftpPath: string = '.';
+  @State sftpEntries: SftpEntryInfo[] = [];
+  @State sftpBusy: boolean = false;
+  @State sftpPreviewPath: string = '';
+  @State sftpPreviewContent: string = '';
+
   // Snippet form state
   @State newSnippetLabel: string = '';
   @State newSnippetCmd: string = '';
 
-  // Local Port Forward form state (-L localPort:remoteHost:remotePort)
+  // Local Port Forward form state
   @State fwdLocalPort: string = '8080';
   @State fwdRemoteHost: string = '127.0.0.1';
   @State fwdRemotePort: string = '80';
+
+  // Custom kitty.conf importer modal state
+  @State showKittyConfModal: boolean = false;
+  @State customKittyConf: string = '';
+
+  // Biometric unlock gate for HUKS vault
+  @State biometricLock: boolean = false;
 
   // TOFU host key verification modal state
   @State pendingChallenge: HostKeyChallengeInfo | null = null;
@@ -90,6 +127,7 @@ struct Index {
 
   private lastPanY: number = 0;
   private hostStore?: HostStore;
+  private hostContext?: common.Context;
   private tofuPollTimer: number = -1;
 
   private readonly keys: VirtualKey[] = [
@@ -97,7 +135,6 @@ struct Index {
     { label: 'TAB', bytes: [0x09] },
     { label: 'CTRL', modifier: 'ctrl' },
     { label: 'ALT', modifier: 'alt' },
-    { label: 'PASTE', action: 'paste' },
     { label: '^C', bytes: [0x03] },
     { label: '^D', bytes: [0x04] },
     { label: '^L', bytes: [0x0c] },
@@ -117,11 +154,18 @@ struct Index {
     try {
       const ctx = this.getUIContext().getHostContext() as common.Context;
       if (ctx) {
+        this.hostContext = ctx;
         this.hostStore = new HostStore(ctx);
         this.savedHosts = this.hostStore.list();
         this.snippets = this.hostStore.listSnippets();
         this.activeTheme = this.hostStore.getTheme();
-        ohmykitty.setTheme(this.activeTheme);
+        this.biometricLock = this.hostStore.getBiometricLock();
+        this.customKittyConf = this.hostStore.getCustomKittyConf();
+        if (this.activeTheme === 'custom' && this.customKittyConf.length > 0) {
+          ohmykitty.applyKittyConf(this.customKittyConf);
+        } else {
+          ohmykitty.setTheme(this.activeTheme);
+        }
       }
     } catch (_) {
       this.savedHosts = [];
@@ -150,7 +194,7 @@ struct Index {
           this.pendingChallenge = JSON.parse(raw) as HostKeyChallengeInfo;
           this.hideKeyboard();
         } catch (_) {
-          // ignore malformed challenge
+          // ignore
         }
       }
     }, 250);
@@ -203,6 +247,111 @@ struct Index {
     this.tabs = remaining;
     if (this.activeTabId === id && remaining.length > 0) {
       this.activeTabId = remaining[remaining.length - 1].id;
+    }
+  }
+
+  private formatBytes(size: number): string {
+    if (size < 1024) {
+      return `${size}B`;
+    }
+    if (size < 1024 * 1024) {
+      return `${(size / 1024).toFixed(1)}K`;
+    }
+    return `${(size / (1024 * 1024)).toFixed(1)}M`;
+  }
+
+  private joinRemotePath(base: string, name: string): string {
+    if (base === '/' || base === '') {
+      return `/${name}`;
+    }
+    return base.endsWith('/') ? `${base}${name}` : `${base}/${name}`;
+  }
+
+  private parentRemotePath(path: string): string {
+    if (!path || path === '/' || path === '.') {
+      return '/';
+    }
+    const clean = path.endsWith('/') ? path.slice(0, -1) : path;
+    const idx = clean.lastIndexOf('/');
+    if (idx <= 0) {
+      return '/';
+    }
+    return clean.slice(0, idx);
+  }
+
+  private loadSftpDir(targetPath: string): void {
+    this.sftpBusy = true;
+    this.statusNotice = '';
+    try {
+      const raw = ohmykitty.sftpListDir(targetPath);
+      const res = JSON.parse(raw) as SftpListResponse;
+      if (res.ok) {
+        this.sftpPath = res.path ?? targetPath;
+        this.sftpEntries = res.entries ?? [];
+      } else {
+        this.statusNotice = res.error ?? 'SFTP error';
+      }
+    } catch (err) {
+      this.statusNotice = `SFTP parse error: ${JSON.stringify(err)}`;
+    }
+    this.sftpBusy = false;
+  }
+
+  private openSftpEntry(entry: SftpEntryInfo): void {
+    const full = this.joinRemotePath(this.sftpPath, entry.name);
+    if (entry.isDir) {
+      this.loadSftpDir(full);
+      return;
+    }
+    this.sftpBusy = true;
+    try {
+      const raw = ohmykitty.sftpReadFile(full);
+      const res = JSON.parse(raw) as SftpReadResponse;
+      if (res.ok) {
+        this.sftpPreviewPath = full;
+        this.sftpPreviewContent = res.content ?? '';
+      } else {
+        this.statusNotice = res.error ?? 'SFTP read failed';
+      }
+    } catch (_) {
+      this.statusNotice = 'SFTP preview failed';
+    }
+    this.sftpBusy = false;
+  }
+
+  private downloadPreviewFile(): void {
+    if (!this.sftpPreviewPath || !this.hostContext) {
+      return;
+    }
+    const baseName = this.sftpPreviewPath.split('/').pop() ?? 'download.txt';
+    const localDest = `${this.hostContext.filesDir}/${baseName}`;
+    try {
+      const raw = ohmykitty.sftpDownloadFile(this.sftpPreviewPath, localDest);
+      const res = JSON.parse(raw) as SftpTransferResponse;
+      if (res.ok) {
+        this.statusNotice = `Saved ${baseName} (${res.bytes ?? 0}B) to sandbox`;
+      } else {
+        this.statusNotice = res.error ?? 'Download failed';
+      }
+    } catch (_) {
+      this.statusNotice = 'Download failed';
+    }
+  }
+
+  private savePreviewFileToServer(): void {
+    if (!this.sftpPreviewPath) {
+      return;
+    }
+    try {
+      const raw = ohmykitty.sftpUploadText(this.sftpPreviewPath, this.sftpPreviewContent);
+      const res = JSON.parse(raw) as SftpTransferResponse;
+      if (res.ok) {
+        this.statusNotice = `Uploaded ${res.bytes ?? 0}B to ${this.sftpPreviewPath}`;
+      } else {
+        this.statusNotice = res.error ?? 'Upload failed';
+      }
+    } catch (_) {
+      this.statusNotice = 'Upload failed';
     }
   }
 
@@ -278,6 +427,21 @@ struct Index {
     }
   }
 
+  private applyCustomKittyConf(): void {
+    const conf = this.customKittyConf.trim();
+    if (!conf) {
+      return;
+    }
+    this.activeTheme = 'custom';
+    ohmykitty.applyKittyConf(conf);
+    if (this.hostStore) {
+      this.hostStore.setCustomKittyConf(conf);
+      this.hostStore.setTheme('custom');
+    }
+    this.showKittyConfModal = false;
+    this.statusNotice = 'Applied custom kitty.conf palette';
+  }
+
   private dispatchCommittedText(text: string): void {
     if (!text) {
       return;
@@ -315,10 +479,6 @@ struct Index {
       this.altActive = !this.altActive;
       return;
     }
-    if (key.action === 'paste') {
-      this.pasteFromClipboard();
-      return;
-    }
     if (key.bytes) {
       if (this.altActive && key.bytes[0] !== 0x1b) {
         ohmykitty.sendRawBytes([0x1b, ...key.bytes]);
@@ -338,6 +498,15 @@ struct Index {
   }
 
   private async connectSavedHost(profile: HostProfile): Promise<void> {
+    if (this.biometricLock) {
+      this.statusNotice = 'Verifying Face / Fingerprint...';
+      const passed = await BiometricAuth.verify(`Unlock SSH key for ${profile.name}`);
+      if (!passed) {
+        this.statusNotice = 'Biometric verification cancelled';
+        return;
+      }
+    }
+
     this.statusNotice = 'Unlocking HUKS vault...';
     try {
       const secret = await KeyVault.decryptSecret(profile.encryptedSecret);
@@ -428,9 +597,8 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      // Synchronous IME proxy using onWillInsert + onWillDelete (API 12+):
-      // Returning false prevents any buffer mutation -> ZERO async race conditions,
-      // ZERO duplicate/garbled symbols, ZERO broken Backspace, and clean Chinese IME commits!
+      // Synchronous IME proxy using onWillInsert + onWillDelete + SubmitEvent.keepEditableState():
+      // Keeps keyboard open on Enter/Send with ZERO flicker, ZERO buffer race, and clean Backspace!
       TextInput({ text: IME_ANCHOR })
         .id('ohmykitty_ime')
         .width(24)
@@ -461,9 +629,9 @@ struct Index {
           }
           return false;
         })
-        .onSubmit(() => {
+        .onSubmit((_enterKey: EnterKeyType, event: SubmitEvent) => {
+          event.keepEditableState();
           ohmykitty.sendRawBytes([0x0d]);
-          this.showKeyboard();
         })
 
       // Main 100% Fullscreen Terminal Canvas
@@ -507,7 +675,7 @@ struct Index {
           )
         )
 
-      // Floating Frosted Capsule Dock (glides smoothly above soft keyboard)
+      // Floating Frosted Capsule Dock (responsive for phone, foldable, tablet & landscape)
       if (this.dockExpanded) {
         Row({ space: 5 }) {
           Button(`T${this.activeTabId}`, { type: ButtonType.Normal })
@@ -537,6 +705,19 @@ struct Index {
             .borderRadius(9)
             .onClick(() => this.toggleKeyboard())
 
+          PasteButton({ icon: PasteIconStyle.LINES, buttonType: ButtonType.Normal })
+            .height(30)
+            .padding({ left: 7, right: 7 })
+            .backgroundColor('#242536')
+            .iconColor('#F9E2AF')
+            .iconSize(14)
+            .borderRadius(9)
+            .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+              if (result === PasteButtonOnClickResult.SUCCESS) {
+                this.pasteFromClipboard();
+              }
+            })
+
           Scroll() {
             Row({ space: 5 }) {
               ForEach(this.keys, (k: VirtualKey) => {
@@ -554,7 +735,7 @@ struct Index {
                   .fontColor(
                     (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
                       ? '#11111B'
-                      : (k.action === 'paste' ? '#F9E2AF' : '#CDD6F4')
+                      : '#CDD6F4'
                   )
                   .borderRadius(9)
                   .onClick(() => this.onVirtualKeyClick(k))
@@ -578,10 +759,11 @@ struct Index {
             })
         }
         .width('90%')
+        .constraintSize({ maxWidth: 680 })
         .height(42)
         .padding({ left: 7, right: 7 })
-        .position({ x: '5%', y: '100%' })
-        .markAnchor({ x: 0, y: 42 + this.dockBottomMarginVp() })
+        .position({ x: '50%', y: '100%' })
+        .markAnchor({ x: '50%', y: 42 + this.dockBottomMarginVp() })
         .animation({ duration: 160, curve: Curve.EaseOut })
         .backgroundColor('#E6181825')
         .border({ width: 1, color: '#45475A', radius: 15 })
@@ -603,7 +785,7 @@ struct Index {
           })
       }
 
-      // Floating Frosted Control Drawer: Multi-Tab + Hosts + Snippets + Port Forward
+      // Floating Frosted Control Drawer: Multi-Tab + Hosts + SFTP + Snippets + Port Forward
       if (this.showConnectBar) {
         Column({ space: 9 }) {
           // Drawer Header
@@ -624,7 +806,7 @@ struct Index {
             if (this.activeTab()?.lastHost) {
               Button('Reconn', { type: ButtonType.Normal })
                 .height(24)
-                .padding({ left: 7, right: 7 })
+                .padding({ left: 6, right: 6 })
                 .fontSize(10)
                 .fontColor('#A6E3A1')
                 .backgroundColor('#1E1E2E')
@@ -639,7 +821,7 @@ struct Index {
 
             Button('Copy', { type: ButtonType.Normal })
               .height(24)
-              .padding({ left: 7, right: 7 })
+              .padding({ left: 6, right: 6 })
               .fontSize(10)
               .fontColor('#F9E2AF')
               .backgroundColor('#1E1E2E')
@@ -651,7 +833,7 @@ struct Index {
             if (this.activeTabLabel() !== 'local' && !this.activeTabLabel().startsWith('tab#')) {
               Button('Disc', { type: ButtonType.Normal })
                 .height(24)
-                .padding({ left: 7, right: 7 })
+                .padding({ left: 6, right: 6 })
                 .fontSize(10)
                 .fontColor('#F38BA8')
                 .backgroundColor('#1E1E2E')
@@ -720,8 +902,8 @@ struct Index {
           .scrollBar(BarState.Off)
           .width('100%')
 
-          // Section Switcher: Hosts | Snippets | Port Forward (-L)
-          Row({ space: 6 }) {
+          // Section Switcher: Hosts | SFTP | Snippets | Fwd
+          Row({ space: 5 }) {
             Button('Hosts', { type: ButtonType.Normal })
               .layoutWeight(1)
               .height(26)
@@ -731,6 +913,21 @@ struct Index {
               .backgroundColor(this.drawerTab === 'hosts' ? '#89B4FA' : '#1E1E2E')
               .border({ width: 1, color: '#313244', radius: 6 })
               .onClick(() => { this.drawerTab = 'hosts'; })
+
+            Button('SFTP', { type: ButtonType.Normal })
+              .layoutWeight(1)
+              .height(26)
+              .fontSize(11)
+              .fontFamily('monospace')
+              .fontColor(this.drawerTab === 'sftp' ? '#11111B' : '#BAC2DE')
+              .backgroundColor(this.drawerTab === 'sftp' ? '#F9E2AF' : '#1E1E2E')
+              .border({ width: 1, color: '#313244', radius: 6 })
+              .onClick(() => {
+                this.drawerTab = 'sftp';
+                if (this.sftpEntries.length === 0) {
+                  this.loadSftpDir(this.sftpPath);
+                }
+              })
 
             Button('Snippets', { type: ButtonType.Normal })
               .layoutWeight(1)
@@ -742,7 +939,7 @@ struct Index {
               .border({ width: 1, color: '#313244', radius: 6 })
               .onClick(() => { this.drawerTab = 'snippets'; })
 
-            Button('Forward -L', { type: ButtonType.Normal })
+            Button('Fwd -L', { type: ButtonType.Normal })
               .layoutWeight(1)
               .height(26)
               .fontSize(11)
@@ -760,7 +957,7 @@ struct Index {
               .width('100%')
           }
 
-          // Kitty Theme Swatches + CSI-u + Graphics Demo
+          // Themes + kitty.conf Import + Biometric Lock + CSI-u + Graphics Demo
           Scroll() {
             Row({ space: 6 }) {
               ForEach(this.themes, (t: ThemePreset) => {
@@ -774,6 +971,36 @@ struct Index {
                   .border({ width: 1, color: t.swatch, radius: 6 })
                   .onClick(() => this.selectTheme(t.id))
               })
+
+              Button('kitty.conf', { type: ButtonType.Normal })
+                .height(24)
+                .padding({ left: 8, right: 8 })
+                .fontSize(10)
+                .fontFamily('monospace')
+                .fontColor(this.activeTheme === 'custom' ? '#11111B' : '#F5E0DC')
+                .backgroundColor(this.activeTheme === 'custom' ? '#F5E0DC' : '#1E1E2E')
+                .border({ width: 1, color: '#45475A', radius: 6 })
+                .onClick(() => {
+                  this.showKittyConfModal = true;
+                })
+
+              Button(this.biometricLock ? 'Bio ON' : 'Bio', { type: ButtonType.Normal })
+                .height(24)
+                .padding({ left: 8, right: 8 })
+                .fontSize(10)
+                .fontFamily('monospace')
+                .fontColor(this.biometricLock ? '#11111B' : '#F38BA8')
+                .backgroundColor(this.biometricLock ? '#F38BA8' : '#1E1E2E')
+                .border({ width: 1, color: '#313244', radius: 6 })
+                .onClick(() => {
+                  this.biometricLock = !this.biometricLock;
+                  if (this.hostStore) {
+                    this.hostStore.setBiometricLock(this.biometricLock);
+                  }
+                  this.statusNotice = this.biometricLock
+                    ? 'Biometric Lock enabled for HUKS keys'
+                    : 'Biometric Lock disabled';
+                })
 
               Button(this.kittyKeyboard ? 'CSI-u ON' : 'CSI-u', { type: ButtonType.Normal })
                 .height(24)
@@ -981,7 +1208,83 @@ struct Index {
             }
           }
 
-          // TAB 2: SNIPPETS (One-Tap Dev Commands)
+          // TAB 2: SFTP REMOTE FILE BROWSER
+          if (this.drawerTab === 'sftp') {
+            Column({ space: 6 }) {
+              Row({ space: 6 }) {
+                Button('..', { type: ButtonType.Normal })
+                  .height(26)
+                  .padding({ left: 8, right: 8 })
+                  .fontSize(11)
+                  .fontFamily('monospace')
+                  .fontColor('#CDD6F4')
+                  .backgroundColor('#1E1E2E')
+                  .border({ width: 1, color: '#313244', radius: 5 })
+                  .onClick(() => this.loadSftpDir(this.parentRemotePath(this.sftpPath)))
+
+                Text(this.sftpPath)
+                  .fontColor('#F9E2AF')
+                  .fontSize(11)
+                  .fontFamily('monospace')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+
+                Button(this.sftpBusy ? '...' : 'Reload', { type: ButtonType.Normal })
+                  .height(26)
+                  .padding({ left: 8, right: 8 })
+                  .fontSize(10)
+                  .fontColor('#11111B')
+                  .backgroundColor('#F9E2AF')
+                  .borderRadius(5)
+                  .onClick(() => this.loadSftpDir(this.sftpPath))
+              }
+              .width('100%')
+
+              if (this.sftpEntries.length === 0) {
+                Text('Connect SSH and tap Reload to browse remote files.')
+                  .fontColor('#6C7086')
+                  .fontSize(11)
+                  .padding(10)
+              } else {
+                Scroll() {
+                  Column({ space: 4 }) {
+                    ForEach(this.sftpEntries, (entry: SftpEntryInfo) => {
+                      Row({ space: 8 }) {
+                        Text(entry.isDir ? '[D]' : ' · ')
+                          .fontColor(entry.isDir ? '#89B4FA' : '#6C7086')
+                          .fontSize(11)
+                          .fontFamily('monospace')
+
+                        Text(entry.name)
+                          .fontColor(entry.isDir ? '#89B4FA' : '#CDD6F4')
+                          .fontSize(12)
+                          .fontFamily('monospace')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+
+                        if (!entry.isDir) {
+                          Text(this.formatBytes(entry.size))
+                            .fontColor('#6C7086')
+                            .fontSize(10)
+                            .fontFamily('monospace')
+                        }
+                      }
+                      .width('100%')
+                      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                      .backgroundColor('#1E1E2E')
+                      .border({ width: 1, color: '#313244', radius: 6 })
+                      .onClick(() => this.openSftpEntry(entry))
+                    })
+                  }
+                }
+                .constraintSize({ maxHeight: 200 })
+              }
+            }
+          }
+
+          // TAB 3: SNIPPETS
           if (this.drawerTab === 'snippets') {
             Column({ space: 8 }) {
               Scroll() {
@@ -1076,7 +1379,7 @@ struct Index {
             }
           }
 
-          // TAB 3: SSH LOCAL PORT FORWARDING (-L)
+          // TAB 4: SSH LOCAL PORT FORWARDING (-L)
           if (this.drawerTab === 'forward') {
             Column({ space: 8 }) {
               Text('SSH Local Port Forward (-L 127.0.0.1:Local -> Remote:Port)')
@@ -1126,10 +1429,125 @@ struct Index {
           }
         }
         .width('92%')
+        .constraintSize({ maxWidth: 520 })
         .margin({ top: 14 })
         .padding(12)
         .backgroundColor('#F2181825')
         .border({ width: 1, color: '#45475A', radius: 10 })
+      }
+
+      // SFTP Remote File Preview & Quick-Edit Modal
+      if (this.sftpPreviewPath.length > 0) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            Text(this.sftpPreviewPath)
+              .fontColor('#F9E2AF')
+              .fontSize(11)
+              .fontFamily('monospace')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+
+            Button('Save', { type: ButtonType.Normal })
+              .height(26)
+              .padding({ left: 8, right: 8 })
+              .fontSize(11)
+              .fontColor('#11111B')
+              .backgroundColor('#A6E3A1')
+              .borderRadius(5)
+              .onClick(() => this.savePreviewFileToServer())
+
+            Button('Down', { type: ButtonType.Normal })
+              .height(26)
+              .padding({ left: 8, right: 8 })
+              .fontSize(11)
+              .fontColor('#11111B')
+              .backgroundColor('#89B4FA')
+              .borderRadius(5)
+              .onClick(() => this.downloadPreviewFile())
+
+            Button('✕', { type: ButtonType.Normal })
+              .height(26)
+              .width(26)
+              .fontSize(11)
+              .fontColor('#CDD6F4')
+              .backgroundColor('#313244')
+              .borderRadius(5)
+              .onClick(() => {
+                this.sftpPreviewPath = '';
+                this.sftpPreviewContent = '';
+              })
+          }
+
+          TextArea({ text: this.sftpPreviewContent })
+            .width('100%')
+            .height(260)
+            .fontSize(11)
+            .fontFamily('monospace')
+            .fontColor('#CDD6F4')
+            .backgroundColor('#11111B')
+            .border({ width: 1, color: '#313244', radius: 6 })
+            .onChange((v) => { this.sftpPreviewContent = v; })
+        }
+        .width('92%')
+        .constraintSize({ maxWidth: 520 })
+        .margin({ top: 44 })
+        .padding(12)
+        .backgroundColor('#FA181825')
+        .border({ width: 1.5, color: '#F9E2AF', radius: 12 })
+        .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
+      }
+
+      // Custom kitty.conf Theme Importer Modal
+      if (this.showKittyConfModal) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('Import kitty.conf Palette')
+              .fontColor('#F5E0DC')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .layoutWeight(1)
+            Button('✕', { type: ButtonType.Normal })
+              .height(24)
+              .width(24)
+              .fontSize(11)
+              .fontColor('#CDD6F4')
+              .backgroundColor('#313244')
+              .borderRadius(5)
+              .onClick(() => { this.showKittyConfModal = false; })
+          }
+
+          TextArea({
+            placeholder: 'foreground #cdd6f4\nbackground #1e1e2e\ncursor #f5e0dc\ncolor0 #45475a\n...',
+            text: this.customKittyConf
+          })
+            .width('100%')
+            .height(160)
+            .fontSize(11)
+            .fontFamily('monospace')
+            .fontColor('#CDD6F4')
+            .placeholderColor('#6C7086')
+            .backgroundColor('#11111B')
+            .border({ width: 1, color: '#313244', radius: 6 })
+            .onChange((v) => { this.customKittyConf = v; })
+
+          Button('Apply kitty.conf Theme', { type: ButtonType.Normal })
+            .width('100%')
+            .height(34)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#11111B')
+            .backgroundColor('#F5E0DC')
+            .borderRadius(6)
+            .onClick(() => this.applyCustomKittyConf())
+        }
+        .width('90%')
+        .constraintSize({ maxWidth: 480 })
+        .margin({ top: 70 })
+        .padding(12)
+        .backgroundColor('#FA181825')
+        .border({ width: 1.5, color: '#F5E0DC', radius: 12 })
+        .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
       }
 
       // SSH TOFU Host Key Verification Security Modal
@@ -1181,6 +1599,7 @@ struct Index {
           }
         }
         .width('90%')
+        .constraintSize({ maxWidth: 480 })
         .margin({ top: 80 })
         .padding(14)
         .backgroundColor('#FA181825')

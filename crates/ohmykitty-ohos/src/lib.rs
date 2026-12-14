@@ -19,7 +19,7 @@ use napi_ohos::bindgen_prelude::Object;
 use napi_ohos::Env;
 use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, HostKeyChallenge,
-    SessionEngine, SshConfig, SshSessionHandle, TransportEvent, spawn_ssh_session,
+    SessionEngine, SftpDirListing, SshConfig, SshSessionHandle, TransportEvent, spawn_ssh_session,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -54,11 +54,30 @@ enum EngineMsg {
     SetFontSize(f32),
     ScrollLines(i32),
     SetTheme(String),
+    ApplyKittyConf(String),
     DemoKittyImage,
     CreateTab(u32),
     SwitchTab(u32),
     CloseTab(u32),
     CopyVisibleText(Sender<String>),
+    SftpListDir {
+        path: String,
+        reply: Sender<Result<SftpDirListing, String>>,
+    },
+    SftpReadText {
+        path: String,
+        reply: Sender<Result<String, String>>,
+    },
+    SftpDownload {
+        remote_path: String,
+        local_path: String,
+        reply: Sender<Result<u64, String>>,
+    },
+    SftpUploadText {
+        remote_path: String,
+        content: String,
+        reply: Sender<Result<u64, String>>,
+    },
 }
 
 static ENGINE_TX: OnceLock<Sender<EngineMsg>> = OnceLock::new();
@@ -643,6 +662,12 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     }
                     needs_redraw = true;
                 }
+                EngineMsg::ApplyKittyConf(conf) => {
+                    for tab in &mut tabs {
+                        tab.engine.apply_kitty_conf(&conf);
+                    }
+                    needs_redraw = true;
+                }
                 EngineMsg::DemoKittyImage => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         let apc = build_demo_kitty_apc();
@@ -702,6 +727,62 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                     let _ = reply_tx.send(text.trim_end().to_string());
+                }
+                EngineMsg::SftpListDir { path, reply } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.ssh_handle {
+                            if h.sftp_list_dir(path, reply.clone()).is_err() {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
+                }
+                EngineMsg::SftpReadText { path, reply } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.ssh_handle {
+                            if h.sftp_read_text(path, 128 * 1024, reply.clone()).is_err() {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
+                }
+                EngineMsg::SftpDownload {
+                    remote_path,
+                    local_path,
+                    reply,
+                } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.ssh_handle {
+                            if h.sftp_download(remote_path, local_path, reply.clone())
+                                .is_err()
+                            {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
+                }
+                EngineMsg::SftpUploadText {
+                    remote_path,
+                    content,
+                    reply,
+                } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.ssh_handle {
+                            if h.sftp_upload_text(remote_path, content, reply.clone())
+                                .is_err()
+                            {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
                 }
             }
         }
@@ -966,4 +1047,100 @@ pub fn copy_visible_text() -> String {
     let _ = engine_tx().send(EngineMsg::CopyVisibleText(tx));
     rx.recv_timeout(Duration::from_millis(500))
         .unwrap_or_default()
+}
+
+/// Apply custom colors parsed from standard `kitty.conf` syntax.
+#[napi]
+pub fn apply_kitty_conf(conf: String) {
+    let _ = engine_tx().send(EngineMsg::ApplyKittyConf(conf));
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// List a remote directory via SFTP on the active SSH tab.
+/// Returns JSON `{"ok":true,"path":"...","entries":[{"name","isDir","size"}]}` or `{"ok":false,"error":"..."}`.
+#[napi]
+pub fn sftp_list_dir(path: String) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpListDir { path, reply: tx });
+    match rx.recv_timeout(Duration::from_secs(12)) {
+        Ok(Ok(listing)) => {
+            let mut items = String::new();
+            for (i, e) in listing.entries.iter().enumerate() {
+                if i > 0 {
+                    items.push(',');
+                }
+                items.push_str(&format!(
+                    "{{\"name\":\"{}\",\"isDir\":{},\"size\":{}}}",
+                    json_escape(&e.name),
+                    e.is_dir,
+                    e.size
+                ));
+            }
+            format!(
+                "{{\"ok\":true,\"path\":\"{}\",\"entries\":[{items}]}}",
+                json_escape(&listing.path)
+            )
+        }
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP request timed out\"}".to_string(),
+    }
+}
+
+/// Read up to 128KB of a remote UTF-8 text file via SFTP for quick preview/editing.
+#[napi]
+pub fn sftp_read_file(path: String) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpReadText { path, reply: tx });
+    match rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(Ok(content)) => format!("{{\"ok\":true,\"content\":\"{}\"}}", json_escape(&content)),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP read timed out\"}".to_string(),
+    }
+}
+
+/// Download a remote file via SFTP to a local sandbox path.
+#[napi]
+pub fn sftp_download_file(remote_path: String, local_path: String) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpDownload {
+        remote_path,
+        local_path,
+        reply: tx,
+    });
+    match rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(Ok(bytes)) => format!("{{\"ok\":true,\"bytes\":{bytes}}}"),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP download timed out\"}".to_string(),
+    }
+}
+
+/// Upload/save UTF-8 text content back to a remote file via SFTP.
+#[napi]
+pub fn sftp_upload_text(remote_path: String, content: String) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpUploadText {
+        remote_path,
+        content,
+        reply: tx,
+    });
+    match rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(Ok(bytes)) => format!("{{\"ok\":true,\"bytes\":{bytes}}}"),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP upload timed out\"}".to_string(),
+    }
 }

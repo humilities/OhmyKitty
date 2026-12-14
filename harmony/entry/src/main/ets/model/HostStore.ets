@@ -24,6 +24,8 @@ const HOSTS_KEY = 'saved_hosts_json';
 const THEME_KEY = 'active_theme_name';
 const KNOWN_HOSTS_KEY = 'known_hosts_json';
 const SNIPPETS_KEY = 'snippets_json';
+const BIOMETRIC_KEY = 'biometric_lock_enabled';
+const KITTY_CONF_KEY = 'custom_kitty_conf';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -139,5 +141,31 @@ export class HostStore {
     this.pref.putSync(SNIPPETS_KEY, JSON.stringify(list));
     this.pref.flush();
     return list;
+  }
+
+  public getBiometricLock(): boolean {
+    try {
+      return this.pref.getSync(BIOMETRIC_KEY, false) as boolean;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  public setBiometricLock(enabled: boolean): void {
+    this.pref.putSync(BIOMETRIC_KEY, enabled);
+    this.pref.flush();
+  }
+
+  public getCustomKittyConf(): string {
+    try {
+      return this.pref.getSync(KITTY_CONF_KEY, '') as string;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  public setCustomKittyConf(conf: string): void {
+    this.pref.putSync(KITTY_CONF_KEY, conf);
+    this.pref.flush();
   }
 }

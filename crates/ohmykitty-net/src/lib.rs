@@ -1,6 +1,7 @@
-//! Async remote transport layer (SSHv2 via `russh`; Mosh UDP/SSP planned for v1.1).
+//! Async remote transport layer (SSHv2 via `russh`; SFTP via `russh-sftp`; Mosh planned for v1.1).
 //!
-//! Includes TOFU SHA-256 `known_hosts` host-key verification and Local Port Forwarding (`-L`).
+//! Includes TOFU SHA-256 `known_hosts` host-key verification, Local Port Forwarding (`-L`),
+//! and lazy SFTP subsystem directory listing / preview / download / upload.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,6 +10,7 @@ use crossbeam_channel::Sender;
 use russh::client::{self, AuthResult};
 use russh::keys::{PrivateKeyWithHashAlg, decode_secret_key, load_secret_key, ssh_key};
 use russh::{ChannelMsg, Disconnect};
+use russh_sftp::client::SftpSession;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -62,6 +64,21 @@ pub struct HostKeyChallenge {
     pub expected_fingerprint: Option<String>,
 }
 
+/// Single remote entry returned by SFTP `read_dir`.
+#[derive(Debug, Clone)]
+pub struct SftpEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+/// Resolved directory listing returned by SFTP.
+#[derive(Debug, Clone)]
+pub struct SftpDirListing {
+    pub path: String,
+    pub entries: Vec<SftpEntry>,
+}
+
 /// Events emitted by the remote transport back to the terminal engine/UI.
 #[derive(Debug)]
 pub enum TransportEvent {
@@ -73,7 +90,6 @@ pub enum TransportEvent {
 }
 
 /// Commands sent from the UI/engine thread to the async SSH task.
-#[derive(Debug)]
 pub enum TransportCommand {
     Write(Vec<u8>),
     Resize {
@@ -84,6 +100,25 @@ pub enum TransportCommand {
         local_port: u16,
         remote_host: String,
         remote_port: u16,
+    },
+    SftpListDir {
+        path: String,
+        reply: crossbeam_channel::Sender<Result<SftpDirListing, String>>,
+    },
+    SftpReadText {
+        path: String,
+        max_bytes: usize,
+        reply: crossbeam_channel::Sender<Result<String, String>>,
+    },
+    SftpDownload {
+        remote_path: String,
+        local_path: String,
+        reply: crossbeam_channel::Sender<Result<u64, String>>,
+    },
+    SftpUploadText {
+        remote_path: String,
+        content: String,
+        reply: crossbeam_channel::Sender<Result<u64, String>>,
     },
     Disconnect,
 }
@@ -119,6 +154,61 @@ impl SshSessionHandle {
                 local_port,
                 remote_host,
                 remote_port,
+            })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_list_dir(
+        &self,
+        path: String,
+        reply: crossbeam_channel::Sender<Result<SftpDirListing, String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpListDir { path, reply })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_read_text(
+        &self,
+        path: String,
+        max_bytes: usize,
+        reply: crossbeam_channel::Sender<Result<String, String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpReadText {
+                path,
+                max_bytes,
+                reply,
+            })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_download(
+        &self,
+        remote_path: String,
+        local_path: String,
+        reply: crossbeam_channel::Sender<Result<u64, String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpDownload {
+                remote_path,
+                local_path,
+                reply,
+            })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_upload_text(
+        &self,
+        remote_path: String,
+        content: String,
+        reply: crossbeam_channel::Sender<Result<u64, String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpUploadText {
+                remote_path,
+                content,
+                reply,
             })
             .map_err(|_| NetError::Closed)
     }
@@ -163,7 +253,6 @@ impl client::Handler for ClientHandler {
             }
         }
 
-        // Unknown or changed host key -> pause handshake and prompt user (TOFU)
         let (tx, rx) = oneshot::channel();
         {
             let mut slot = self.decision_slot.lock().await;
@@ -187,7 +276,6 @@ impl client::Handler for ClientHandler {
 }
 
 /// Spawn an async SSHv2 session on the provided Tokio runtime handle.
-/// Returns a non-blocking [`SshSessionHandle`] immediately while connection proceeds in background.
 pub fn spawn_ssh_session(
     rt: &tokio::runtime::Handle,
     cfg: SshConfig,
@@ -209,6 +297,29 @@ pub fn spawn_ssh_session(
         cmd_tx,
         host_key_decision,
     }
+}
+
+async fn ensure_sftp(
+    session: &Arc<client::Handle<ClientHandler>>,
+    slot: &Arc<Mutex<Option<Arc<SftpSession>>>>,
+) -> Result<Arc<SftpSession>, String> {
+    let mut guard = slot.lock().await;
+    if let Some(existing) = guard.as_ref() {
+        return Ok(existing.clone());
+    }
+    let ch = session
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("open sftp channel failed: {e}"))?;
+    ch.request_subsystem(true, "sftp")
+        .await
+        .map_err(|e| format!("request sftp subsystem failed: {e}"))?;
+    let sftp = SftpSession::new(ch.into_stream())
+        .await
+        .map_err(|e| format!("init sftp session failed: {e}"))?;
+    let arc = Arc::new(sftp);
+    *guard = Some(arc.clone());
+    Ok(arc)
 }
 
 async fn run_ssh_loop(
@@ -282,6 +393,8 @@ async fn run_ssh_loop(
     }
 
     let session = Arc::new(session);
+    let sftp_slot: Arc<Mutex<Option<Arc<SftpSession>>>> = Arc::new(Mutex::new(None));
+
     let mut channel = session
         .channel_open_session()
         .await
@@ -349,6 +462,108 @@ async fn run_ssh_loop(
                                 )));
                             }
                         }
+                    }
+                    Some(TransportCommand::SftpListDir { path, reply }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                let target = if path.is_empty() { ".".to_string() } else { path };
+                                let resolved = sftp
+                                    .canonicalize(target.as_str())
+                                    .await
+                                    .map(|s| s.to_string())
+                                    .unwrap_or(target);
+                                let dir = sftp
+                                    .read_dir(resolved.as_str())
+                                    .await
+                                    .map_err(|e| format!("read_dir failed: {e}"))?;
+                                let mut entries = Vec::new();
+                                for entry in dir {
+                                    let name = entry.file_name();
+                                    if name == "." || name == ".." {
+                                        continue;
+                                    }
+                                    let is_dir = entry.file_type().is_dir();
+                                    let size = entry.metadata().len();
+                                    entries.push(SftpEntry { name, is_dir, size });
+                                }
+                                entries.sort_by(|a, b| {
+                                    b.is_dir
+                                        .cmp(&a.is_dir)
+                                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                                });
+                                Ok(SftpDirListing {
+                                    path: resolved,
+                                    entries,
+                                })
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpReadText { path, max_bytes, reply }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                let data = sftp
+                                    .read(path.as_str())
+                                    .await
+                                    .map_err(|e| format!("read failed: {e}"))?;
+                                let slice = if data.len() > max_bytes {
+                                    &data[..max_bytes]
+                                } else {
+                                    &data[..]
+                                };
+                                let mut text = String::from_utf8_lossy(slice).to_string();
+                                if data.len() > max_bytes {
+                                    text.push_str(&format!(
+                                        "\n\n... [truncated, total {} bytes]",
+                                        data.len()
+                                    ));
+                                }
+                                Ok(text)
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpDownload { remote_path, local_path, reply }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                let data = sftp
+                                    .read(remote_path.as_str())
+                                    .await
+                                    .map_err(|e| format!("download read failed: {e}"))?;
+                                std::fs::write(&local_path, &data)
+                                    .map_err(|e| format!("write local file failed: {e}"))?;
+                                Ok(data.len() as u64)
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpUploadText { remote_path, content, reply }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                let bytes = content.as_bytes();
+                                sftp.write(remote_path.as_str(), bytes)
+                                    .await
+                                    .map_err(|e| format!("upload failed: {e}"))?;
+                                Ok(bytes.len() as u64)
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
                     }
                     Some(TransportCommand::Disconnect) | None => {
                         let _ = channel.eof().await;
