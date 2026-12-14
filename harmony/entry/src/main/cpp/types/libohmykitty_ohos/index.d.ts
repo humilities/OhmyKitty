@@ -67,8 +67,11 @@ export declare function splitPane(vertical: boolean): void
 
 export declare function startLocalForward(localPort: number, remoteHost: string, remotePort: number): void
 
-/** Begin free-selection text highlight at physical pixel `(xPx, yPx)`. */
-export declare function startSelection(xPx: number, yPx: number): void
+/**
+  * Begin free-selection text highlight at physical pixel `(xPx, yPx)`.
+  * Returns `true` only if the touch landed on an actual text cell; returns `false` on empty space.
+  */
+export declare function startSelection(xPx: number, yPx: number): boolean
 
 export declare function switchTab(tabId: number): void
 

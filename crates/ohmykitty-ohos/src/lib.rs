@@ -93,6 +93,7 @@ enum EngineMsg {
     StartSelection {
         x_px: f32,
         y_px: f32,
+        reply: Sender<bool>,
     },
     UpdateSelection {
         x_px: f32,
@@ -210,6 +211,56 @@ impl PaneState {
                 }
             }
         }
+    }
+
+    fn pixel_to_cell_checked(
+        &self,
+        local_x: f32,
+        local_y: f32,
+        fonts: &Option<FontCollection>,
+    ) -> Option<(usize, usize)> {
+        let fc = fonts.as_ref()?;
+        let m = fc.metrics();
+        let pad = self.engine.renderer().padding_px();
+        if local_x < pad || local_y < pad || m.cell_width <= 0.0 || m.cell_height <= 0.0 {
+            return None;
+        }
+        let col = ((local_x - pad) / m.cell_width).floor() as usize;
+        let row = ((local_y - pad) / m.cell_height).floor() as usize;
+        if col >= self.last_cols || row >= self.last_rows {
+            return None;
+        }
+        Some((col, row))
+    }
+
+    /// Return a snapped `(col, row)` only if the touched cell (or an immediately
+    /// adjacent cell within ±1 column on the same row) actually holds visible text.
+    /// Prevents long-pressing empty black terminal areas from starting a selection.
+    fn find_text_cell_near(&mut self, col: usize, row: usize) -> Option<(usize, usize)> {
+        let snap = self.engine.take_snapshot();
+        if row >= snap.size.rows || col >= snap.size.cols {
+            return None;
+        }
+        let mut occupied = vec![false; snap.size.cols];
+        for cell in &snap.cells {
+            if cell.row == row && cell.col < snap.size.cols {
+                if cell.wide_spacer
+                    || (!cell.ch.is_whitespace() && !cell.ch.is_control() && cell.ch != '\0')
+                {
+                    occupied[cell.col] = true;
+                }
+            }
+        }
+        if occupied[col] {
+            return Some((col, row));
+        }
+        if col > 0 && occupied[col - 1] {
+            return Some((col - 1, row));
+        }
+        if col + 1 < snap.size.cols && occupied[col + 1] {
+            return Some((col + 1, row));
+        }
+        None
     }
 
     fn pixel_to_cell(
@@ -1001,26 +1052,32 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
-                EngineMsg::StartSelection { x_px, y_px } => {
+                EngineMsg::StartSelection { x_px, y_px, reply } => {
+                    let mut started = false;
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, viewport_h);
                         if hit < tab.panes.len() {
-                            tab.active_pane = hit;
                             let pane = &mut tab.panes[hit];
-                            let (c, r) = pane.pixel_to_cell(
+                            if let Some((raw_c, raw_r)) = pane.pixel_to_cell_checked(
                                 x_px - rect.x as f32,
                                 y_px - rect.y as f32,
                                 &fonts,
-                            );
-                            pane.selection = Some(SelectionRange {
-                                start_col: c,
-                                start_row: r,
-                                end_col: c,
-                                end_row: r,
-                            });
-                            needs_redraw = true;
+                            ) {
+                                if let Some((c, r)) = pane.find_text_cell_near(raw_c, raw_r) {
+                                    tab.active_pane = hit;
+                                    pane.selection = Some(SelectionRange {
+                                        start_col: c,
+                                        start_row: r,
+                                        end_col: c,
+                                        end_row: r,
+                                    });
+                                    started = true;
+                                    needs_redraw = true;
+                                }
+                            }
                         }
                     }
+                    let _ = reply.send(started);
                 }
                 EngineMsg::UpdateSelection { x_px, y_px } => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
@@ -1508,12 +1565,16 @@ pub fn focus_pane_at(x_px: f64, y_px: f64) {
 }
 
 /// Begin free-selection text highlight at physical pixel `(xPx, yPx)`.
+/// Returns `true` only if the touch landed on an actual text cell; returns `false` on empty space.
 #[napi]
-pub fn start_selection(x_px: f64, y_px: f64) {
+pub fn start_selection(x_px: f64, y_px: f64) -> bool {
+    let (tx, rx) = unbounded();
     let _ = engine_tx().send(EngineMsg::StartSelection {
         x_px: x_px as f32,
         y_px: y_px as f32,
+        reply: tx,
     });
+    rx.recv_timeout(Duration::from_millis(250)).unwrap_or(false)
 }
 
 /// Extend free-selection highlight to physical pixel `(xPx, yPx)`.

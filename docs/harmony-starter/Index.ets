@@ -56,7 +56,7 @@ interface SftpTransferResponse {
   error?: string;
 }
 
-type DrawerTab = 'hosts' | 'sftp' | 'snippets' | 'forward';
+type DrawerTab = 'hosts' | 'sftp' | 'snippets' | 'forward' | 'style';
 
 const IME_ANCHOR: string = 'ohmykittyanchor';
 
@@ -721,7 +721,7 @@ struct Index {
                 this.fontSizePx = next;
                 ohmykitty.setFontSize(this.fontSizePx);
               }),
-            // Long-press + drag for GPU free-selection text copy
+            // Long-press + drag for GPU free-selection text copy (only starts on actual text)
             GestureGroup(GestureMode.Sequence,
               LongPressGesture({ fingers: 1, duration: 360 })
                 .onAction((event: GestureEvent) => {
@@ -729,9 +729,11 @@ struct Index {
                   if (finger) {
                     const xPx = this.getUIContext().vp2px(finger.localX);
                     const yPx = this.getUIContext().vp2px(finger.localY);
-                    this.isSelecting = true;
-                    ohmykitty.startSelection(xPx, yPx);
-                    this.showToast('Drag to select · release to copy');
+                    const started = ohmykitty.startSelection(xPx, yPx);
+                    this.isSelecting = started;
+                    if (started) {
+                      this.showToast('Drag to select · release to copy');
+                    }
                   }
                 })
                 .onActionEnd(() => {
@@ -935,32 +937,33 @@ struct Index {
           })
       }
 
-      // Floating Frosted Control Drawer: Multi-Tab + Hosts + SFTP + Snippets + Port Forward
+      // Floating Frosted Control Sheet: Cleanly zoned Workspace + Segmented Tabs + Content
       if (this.showConnectBar) {
-        Column({ space: 9 }) {
-          // Drawer Header
-          Row({ space: 6 }) {
+        Column({ space: 12 }) {
+          // ZONE 1: Header Bar (Session status + quick actions + close)
+          Row({ space: 8 }) {
             Row()
-              .width(6)
-              .height(6)
-              .borderRadius(3)
+              .width(7)
+              .height(7)
+              .borderRadius(4)
               .backgroundColor(this.activeTabLabel() === 'local' ? '#A6E3A1' : '#89B4FA')
             Text(this.activeTabLabel())
-              .fontColor('#CDD6F4')
-              .fontSize(12)
+              .fontColor('#E2E8F8')
+              .fontSize(13)
               .fontFamily('monospace')
+              .fontWeight(FontWeight.Medium)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
 
             if (this.activeTab()?.lastHost) {
               Button('Reconn', { type: ButtonType.Normal })
-                .height(24)
-                .padding({ left: 6, right: 6 })
+                .height(26)
+                .padding({ left: 8, right: 8 })
                 .fontSize(10)
                 .fontColor('#A6E3A1')
-                .backgroundColor('#1E1E2E')
-                .border({ width: 1, color: '#313244', radius: 5 })
+                .backgroundColor('#1E2030')
+                .border({ width: 1, color: '#2F3248', radius: 7 })
                 .onClick(() => {
                   const last = this.activeTab()?.lastHost;
                   if (last) {
@@ -970,105 +973,76 @@ struct Index {
             }
 
             Button('Copy', { type: ButtonType.Normal })
-              .height(24)
-              .padding({ left: 6, right: 6 })
+              .height(26)
+              .padding({ left: 8, right: 8 })
               .fontSize(10)
-              .fontColor('#F9E2AF')
-              .backgroundColor('#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 5 })
+              .fontColor('#BAC2DE')
+              .backgroundColor('#1E2030')
+              .border({ width: 1, color: '#2F3248', radius: 7 })
               .onClick(() => {
                 this.copyScreenToClipboard();
               })
 
             if (this.activeTabLabel() !== 'local' && !this.activeTabLabel().startsWith('tab#')) {
               Button('Disc', { type: ButtonType.Normal })
-                .height(24)
-                .padding({ left: 6, right: 6 })
+                .height(26)
+                .padding({ left: 8, right: 8 })
                 .fontSize(10)
                 .fontColor('#F38BA8')
-                .backgroundColor('#1E1E2E')
-                .border({ width: 1, color: '#313244', radius: 5 })
+                .backgroundColor('#1E2030')
+                .border({ width: 1, color: '#2F3248', radius: 7 })
                 .onClick(() => {
                   ohmykitty.disconnectSsh();
                   this.updateActiveTab('local');
                 })
             }
 
-            Button('A-', { type: ButtonType.Normal })
-              .height(24)
-              .padding({ left: 6, right: 6 })
+            Button('✕', { type: ButtonType.Normal })
+              .width(26)
+              .height(26)
               .fontSize(11)
-              .fontColor('#BAC2DE')
-              .backgroundColor('#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 5 })
-              .onClick(() => this.adjustFontSize(-3))
-
-            Button('A+', { type: ButtonType.Normal })
-              .height(24)
-              .padding({ left: 6, right: 6 })
-              .fontSize(11)
-              .fontColor('#BAC2DE')
-              .backgroundColor('#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 5 })
-              .onClick(() => this.adjustFontSize(3))
-          }
-
-          // Multi-Tab Strip
-          Scroll() {
-            Row({ space: 6 }) {
-              ForEach(this.tabs, (tab: TabItem) => {
-                Row({ space: 4 }) {
-                  Text(`#${tab.id} ${tab.label}`)
-                    .fontSize(11)
-                    .fontFamily('monospace')
-                    .fontColor(this.activeTabId === tab.id ? '#11111B' : '#CDD6F4')
-                    .onClick(() => this.onSwitchTab(tab.id))
-                  if (this.tabs.length > 1) {
-                    Text('✕')
-                      .fontSize(10)
-                      .fontColor(this.activeTabId === tab.id ? '#11111B' : '#F38BA8')
-                      .padding({ left: 2 })
-                      .onClick(() => this.onCloseTab(tab.id))
-                  }
-                }
-                .height(26)
-                .padding({ left: 8, right: 8 })
-                .backgroundColor(this.activeTabId === tab.id ? '#A6E3A1' : '#1E1E2E')
-                .border({ width: 1, color: '#313244', radius: 6 })
+              .fontColor('#9399B2')
+              .backgroundColor('#1E2030')
+              .border({ width: 1, color: '#2F3248', radius: 7 })
+              .onClick(() => {
+                this.showConnectBar = false;
               })
+          }
+          .width('100%')
 
-              Button('+ Tab', { type: ButtonType.Normal })
-                .height(26)
-                .padding({ left: 8, right: 8 })
-                .fontSize(11)
+          // ZONE 2: Workspace Card (Tabs + Split Panes cleanly grouped)
+          Column({ space: 8 }) {
+            Row({ space: 6 }) {
+              Text('WORKSPACE')
+                .fontColor('#6C7086')
+                .fontSize(10)
                 .fontFamily('monospace')
-                .fontColor('#89B4FA')
-                .backgroundColor('#1E1E2E')
-                .border({ width: 1, color: '#45475A', radius: 6 })
-                .onClick(() => this.onCreateTab())
+                .fontWeight(FontWeight.Medium)
+                .letterSpacing(1)
+                .layoutWeight(1)
 
-              Button('Split H', { type: ButtonType.Normal })
-                .height(26)
+              Button('◫ H', { type: ButtonType.Normal })
+                .height(22)
                 .padding({ left: 7, right: 7 })
                 .fontSize(10)
                 .fontFamily('monospace')
-                .fontColor('#F5C2E7')
-                .backgroundColor('#1E1E2E')
-                .border({ width: 1, color: '#45475A', radius: 6 })
+                .fontColor('#BAC2DE')
+                .backgroundColor('#242638')
+                .border({ width: 1, color: '#34374E', radius: 6 })
                 .onClick(() => {
                   ohmykitty.splitPane(false);
                   this.isSplit = true;
                   this.showConnectBar = false;
                 })
 
-              Button('Split V', { type: ButtonType.Normal })
-                .height(26)
+              Button('⬓ V', { type: ButtonType.Normal })
+                .height(22)
                 .padding({ left: 7, right: 7 })
                 .fontSize(10)
                 .fontFamily('monospace')
-                .fontColor('#F5C2E7')
-                .backgroundColor('#1E1E2E')
-                .border({ width: 1, color: '#45475A', radius: 6 })
+                .fontColor('#BAC2DE')
+                .backgroundColor('#242638')
+                .border({ width: 1, color: '#34374E', radius: 6 })
                 .onClick(() => {
                   ohmykitty.splitPane(true);
                   this.isSplit = true;
@@ -1076,45 +1050,92 @@ struct Index {
                 })
 
               if (this.isSplit) {
-                Button('Unsplit', { type: ButtonType.Normal })
-                  .height(26)
+                Button('Single', { type: ButtonType.Normal })
+                  .height(22)
                   .padding({ left: 7, right: 7 })
                   .fontSize(10)
                   .fontFamily('monospace')
                   .fontColor('#F38BA8')
-                  .backgroundColor('#1E1E2E')
-                  .border({ width: 1, color: '#45475A', radius: 6 })
+                  .backgroundColor('#2B1F29')
+                  .border({ width: 1, color: '#5A3444', radius: 6 })
                   .onClick(() => {
                     ohmykitty.closeSplit();
                     this.isSplit = false;
                   })
               }
             }
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%')
+            .width('100%')
 
-          // Section Switcher: Hosts | SFTP | Snippets | Fwd
-          Row({ space: 5 }) {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.tabs, (tab: TabItem) => {
+                  Row({ space: 5 }) {
+                    Text(`#${tab.id} ${tab.label}`)
+                      .fontSize(11)
+                      .fontFamily('monospace')
+                      .fontWeight(this.activeTabId === tab.id ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.activeTabId === tab.id ? '#89B4FA' : '#A6ADC8')
+                      .onClick(() => this.onSwitchTab(tab.id))
+                    if (this.tabs.length > 1) {
+                      Text('✕')
+                        .fontSize(10)
+                        .fontColor('#7F849C')
+                        .padding({ left: 2 })
+                        .onClick(() => this.onCloseTab(tab.id))
+                    }
+                  }
+                  .height(28)
+                  .padding({ left: 10, right: 10 })
+                  .backgroundColor(this.activeTabId === tab.id ? '#24304A' : '#161724')
+                  .border({
+                    width: 1,
+                    color: this.activeTabId === tab.id ? '#89B4FA' : '#2A2C3E',
+                    radius: 8
+                  })
+                })
+
+                Button('+ Tab', { type: ButtonType.Normal })
+                  .height(28)
+                  .padding({ left: 10, right: 10 })
+                  .fontSize(11)
+                  .fontFamily('monospace')
+                  .fontColor('#9399B2')
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2F3248', radius: 8 })
+                  .onClick(() => this.onCreateTab())
+              }
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
+          }
+          .width('100%')
+          .padding(10)
+          .backgroundColor('#1B1C2A')
+          .border({ width: 1, color: '#282A3D', radius: 12 })
+
+          // ZONE 3: Unified Segmented Control (5 crisp tabs, zero truncation)
+          Row({ space: 2 }) {
             Button('Hosts', { type: ButtonType.Normal })
               .layoutWeight(1)
-              .height(26)
+              .height(28)
+              .padding(0)
               .fontSize(11)
-              .fontFamily('monospace')
-              .fontColor(this.drawerTab === 'hosts' ? '#11111B' : '#BAC2DE')
-              .backgroundColor(this.drawerTab === 'hosts' ? '#89B4FA' : '#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 6 })
+              .fontWeight(this.drawerTab === 'hosts' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.drawerTab === 'hosts' ? '#E2E8F8' : '#7F849C')
+              .backgroundColor(this.drawerTab === 'hosts' ? '#2A2D42' : Color.Transparent)
+              .borderRadius(8)
               .onClick(() => { this.drawerTab = 'hosts'; })
 
             Button('SFTP', { type: ButtonType.Normal })
               .layoutWeight(1)
-              .height(26)
+              .height(28)
+              .padding(0)
               .fontSize(11)
-              .fontFamily('monospace')
-              .fontColor(this.drawerTab === 'sftp' ? '#11111B' : '#BAC2DE')
-              .backgroundColor(this.drawerTab === 'sftp' ? '#F9E2AF' : '#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 6 })
+              .fontWeight(this.drawerTab === 'sftp' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.drawerTab === 'sftp' ? '#E2E8F8' : '#7F849C')
+              .backgroundColor(this.drawerTab === 'sftp' ? '#2A2D42' : Color.Transparent)
+              .borderRadius(8)
               .onClick(() => {
                 this.drawerTab = 'sftp';
                 if (this.sftpEntries.length === 0) {
@@ -1122,319 +1143,307 @@ struct Index {
                 }
               })
 
-            Button('Snippets', { type: ButtonType.Normal })
+            Button('Snip', { type: ButtonType.Normal })
               .layoutWeight(1)
-              .height(26)
+              .height(28)
+              .padding(0)
               .fontSize(11)
-              .fontFamily('monospace')
-              .fontColor(this.drawerTab === 'snippets' ? '#11111B' : '#BAC2DE')
-              .backgroundColor(this.drawerTab === 'snippets' ? '#CBA6F7' : '#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 6 })
+              .fontWeight(this.drawerTab === 'snippets' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.drawerTab === 'snippets' ? '#E2E8F8' : '#7F849C')
+              .backgroundColor(this.drawerTab === 'snippets' ? '#2A2D42' : Color.Transparent)
+              .borderRadius(8)
               .onClick(() => { this.drawerTab = 'snippets'; })
 
-            Button('Fwd -L', { type: ButtonType.Normal })
+            Button('Fwd', { type: ButtonType.Normal })
               .layoutWeight(1)
-              .height(26)
+              .height(28)
+              .padding(0)
               .fontSize(11)
-              .fontFamily('monospace')
-              .fontColor(this.drawerTab === 'forward' ? '#11111B' : '#BAC2DE')
-              .backgroundColor(this.drawerTab === 'forward' ? '#94E2D5' : '#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 6 })
+              .fontWeight(this.drawerTab === 'forward' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.drawerTab === 'forward' ? '#E2E8F8' : '#7F849C')
+              .backgroundColor(this.drawerTab === 'forward' ? '#2A2D42' : Color.Transparent)
+              .borderRadius(8)
               .onClick(() => { this.drawerTab = 'forward'; })
+
+            Button('Style', { type: ButtonType.Normal })
+              .layoutWeight(1)
+              .height(28)
+              .padding(0)
+              .fontSize(11)
+              .fontWeight(this.drawerTab === 'style' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.drawerTab === 'style' ? '#E2E8F8' : '#7F849C')
+              .backgroundColor(this.drawerTab === 'style' ? '#2A2D42' : Color.Transparent)
+              .borderRadius(8)
+              .onClick(() => { this.drawerTab = 'style'; })
           }
+          .width('100%')
+          .padding(3)
+          .backgroundColor('#11121B')
+          .border({ width: 1, color: '#26283A', radius: 11 })
 
           if (this.statusNotice.length > 0) {
             Text(this.statusNotice)
               .fontColor('#A6E3A1')
               .fontSize(11)
               .width('100%')
+              .padding({ left: 4, right: 4 })
           }
 
-          // Themes + kitty.conf Import + Biometric Lock + CSI-u + Graphics Demo
-          Scroll() {
-            Row({ space: 6 }) {
-              ForEach(this.themes, (t: ThemePreset) => {
-                Button(t.label, { type: ButtonType.Normal })
-                  .height(24)
-                  .padding({ left: 8, right: 8 })
-                  .fontSize(10)
-                  .fontFamily('monospace')
-                  .fontColor(this.activeTheme === t.id ? '#11111B' : '#CDD6F4')
-                  .backgroundColor(this.activeTheme === t.id ? t.swatch : '#1E1E2E')
-                  .border({ width: 1, color: t.swatch, radius: 6 })
-                  .onClick(() => this.selectTheme(t.id))
-              })
-
-              Button('kitty.conf', { type: ButtonType.Normal })
-                .height(24)
-                .padding({ left: 8, right: 8 })
-                .fontSize(10)
-                .fontFamily('monospace')
-                .fontColor(this.activeTheme === 'custom' ? '#11111B' : '#F5E0DC')
-                .backgroundColor(this.activeTheme === 'custom' ? '#F5E0DC' : '#1E1E2E')
-                .border({ width: 1, color: '#45475A', radius: 6 })
-                .onClick(() => {
-                  this.showKittyConfModal = true;
-                })
-
-              Button(this.biometricLock ? 'Bio ON' : 'Bio', { type: ButtonType.Normal })
-                .height(24)
-                .padding({ left: 8, right: 8 })
-                .fontSize(10)
-                .fontFamily('monospace')
-                .fontColor(this.biometricLock ? '#11111B' : '#F38BA8')
-                .backgroundColor(this.biometricLock ? '#F38BA8' : '#1E1E2E')
-                .border({ width: 1, color: '#313244', radius: 6 })
-                .onClick(() => {
-                  this.biometricLock = !this.biometricLock;
-                  if (this.hostStore) {
-                    this.hostStore.setBiometricLock(this.biometricLock);
-                  }
-                  this.statusNotice = this.biometricLock
-                    ? 'Biometric Lock enabled for HUKS keys'
-                    : 'Biometric Lock disabled';
-                })
-
-              Button(this.kittyKeyboard ? 'CSI-u ON' : 'CSI-u', { type: ButtonType.Normal })
-                .height(24)
-                .padding({ left: 8, right: 8 })
-                .fontSize(10)
-                .fontFamily('monospace')
-                .fontColor(this.kittyKeyboard ? '#11111B' : '#A6E3A1')
-                .backgroundColor(this.kittyKeyboard ? '#A6E3A1' : '#1E1E2E')
-                .border({ width: 1, color: '#313244', radius: 6 })
-                .onClick(() => {
-                  this.kittyKeyboard = !this.kittyKeyboard;
-                })
-
-              Button('Img Demo', { type: ButtonType.Normal })
-                .height(24)
-                .padding({ left: 8, right: 8 })
-                .fontSize(10)
-                .fontFamily('monospace')
-                .fontColor('#F5C2E7')
-                .backgroundColor('#1E1E2E')
-                .border({ width: 1, color: '#313244', radius: 6 })
-                .onClick(() => {
-                  ohmykitty.demoKittyImage();
-                  this.showConnectBar = false;
-                })
-            }
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%')
-
+          // ZONE 4: Tab Content
           // TAB 1: HOSTS
           if (this.drawerTab === 'hosts') {
-            if (this.savedHosts.length > 0) {
-              Row() {
-                Text('Saved Servers (HUKS)')
-                  .fontColor('#9399B2')
-                  .fontSize(11)
-                  .layoutWeight(1)
-                Button(this.showAddForm ? 'Back to List' : '+ New Host', { type: ButtonType.Normal })
-                  .height(24)
-                  .padding({ left: 8, right: 8 })
-                  .fontSize(10)
-                  .fontColor('#11111B')
-                  .backgroundColor('#89B4FA')
-                  .borderRadius(5)
-                  .onClick(() => {
-                    this.showAddForm = !this.showAddForm;
-                  })
+            Column({ space: 10 }) {
+              if (this.savedHosts.length > 0) {
+                Row() {
+                  Text('SAVED SERVERS · HUKS')
+                    .fontColor('#6C7086')
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .letterSpacing(0.8)
+                    .layoutWeight(1)
+                  Button(this.showAddForm ? 'Saved List' : '+ New Host', { type: ButtonType.Normal })
+                    .height(24)
+                    .padding({ left: 9, right: 9 })
+                    .fontSize(10)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#89B4FA')
+                    .backgroundColor('#24304A')
+                    .border({ width: 1, color: '#3B4E75', radius: 6 })
+                    .onClick(() => {
+                      this.showAddForm = !this.showAddForm;
+                    })
+                }
+                .width('100%')
               }
-              .width('100%')
-            }
 
-            if (!this.showAddForm && this.savedHosts.length > 0) {
-              Scroll() {
-                Column({ space: 6 }) {
-                  ForEach(this.savedHosts, (item: HostProfile) => {
-                    Row({ space: 8 }) {
-                      Column({ space: 2 }) {
-                        Text(item.name)
-                          .fontColor('#CDD6F4')
-                          .fontSize(13)
-                          .fontWeight(FontWeight.Medium)
-                        Text(`${item.protocol === 'mosh' ? '[Mosh] ' : ''}${item.username}@${item.host}:${item.port} · ${item.authType === 'key' ? 'HUKS Key' : 'HUKS Pass'}`)
-                          .fontColor('#9399B2')
+              if (!this.showAddForm && this.savedHosts.length > 0) {
+                Scroll() {
+                  Column({ space: 6 }) {
+                    ForEach(this.savedHosts, (item: HostProfile) => {
+                      Row({ space: 8 }) {
+                        Column({ space: 3 }) {
+                          Row({ space: 6 }) {
+                            Text(item.name)
+                              .fontColor('#E2E8F8')
+                              .fontSize(13)
+                              .fontWeight(FontWeight.Medium)
+                            Text(item.protocol === 'mosh' ? 'MOSH' : 'SSH')
+                              .fontColor(item.protocol === 'mosh' ? '#94E2D5' : '#89B4FA')
+                              .fontSize(9)
+                              .fontFamily('monospace')
+                              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                              .backgroundColor('#141520')
+                              .borderRadius(4)
+                          }
+                          Text(`${item.username}@${item.host}:${item.port} · ${item.authType === 'key' ? 'Key' : 'Pass'}`)
+                            .fontColor('#7F849C')
+                            .fontSize(11)
+                            .fontFamily('monospace')
+                        }
+                        .alignItems(HorizontalAlign.Start)
+                        .layoutWeight(1)
+
+                        Button('Connect', { type: ButtonType.Normal })
+                          .height(28)
+                          .padding({ left: 11, right: 11 })
                           .fontSize(11)
-                          .fontFamily('monospace')
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#11111B')
+                          .backgroundColor('#89B4FA')
+                          .borderRadius(7)
+                          .onClick(() => {
+                            this.connectSavedHost(item);
+                          })
+
+                        Button('✕', { type: ButtonType.Normal })
+                          .height(28)
+                          .width(28)
+                          .fontSize(11)
+                          .fontColor('#9399B2')
+                          .backgroundColor('#161724')
+                          .border({ width: 1, color: '#2A2C3E', radius: 7 })
+                          .onClick(() => this.deleteHost(item.id))
                       }
-                      .alignItems(HorizontalAlign.Start)
-                      .layoutWeight(1)
-
-                      Button('Conn', { type: ButtonType.Normal })
-                        .height(28)
-                        .padding({ left: 10, right: 10 })
-                        .fontSize(11)
-                        .fontColor('#11111B')
-                        .backgroundColor('#A6E3A1')
-                        .borderRadius(6)
-                        .onClick(() => {
-                          this.connectSavedHost(item);
-                        })
-
-                      Button('✕', { type: ButtonType.Normal })
-                        .height(28)
-                        .width(28)
-                        .fontSize(11)
-                        .fontColor('#F38BA8')
-                        .backgroundColor('#1E1E2E')
-                        .border({ width: 1, color: '#313244', radius: 6 })
-                        .onClick(() => this.deleteHost(item.id))
-                    }
-                    .width('100%')
-                    .padding(8)
-                    .backgroundColor('#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 8 })
-                  })
-                }
-              }
-              .constraintSize({ maxHeight: 170 })
-            }
-
-            if (this.showAddForm || this.savedHosts.length === 0) {
-              Column({ space: 8 }) {
-                Row({ space: 6 }) {
-                  TextInput({ placeholder: 'Alias (optional)', text: this.aliasName })
-                    .layoutWeight(2)
-                    .height(34)
-                    .fontSize(12)
-                    .fontColor('#CDD6F4')
-                    .placeholderColor('#6C7086')
-                    .backgroundColor('#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 6 })
-                    .onChange((v) => { this.aliasName = v; })
-
-                  Button('SSH', { type: ButtonType.Normal })
-                    .height(34)
-                    .padding({ left: 7, right: 7 })
-                    .fontSize(10)
-                    .fontColor(this.protocolType === 'ssh' ? '#11111B' : '#BAC2DE')
-                    .backgroundColor(this.protocolType === 'ssh' ? '#89B4FA' : '#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 6 })
-                    .onClick(() => { this.protocolType = 'ssh'; })
-
-                  Button('Mosh', { type: ButtonType.Normal })
-                    .height(34)
-                    .padding({ left: 7, right: 7 })
-                    .fontSize(10)
-                    .fontColor(this.protocolType === 'mosh' ? '#11111B' : '#BAC2DE')
-                    .backgroundColor(this.protocolType === 'mosh' ? '#94E2D5' : '#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 6 })
-                    .onClick(() => { this.protocolType = 'mosh'; })
-
-                  Button('Pass', { type: ButtonType.Normal })
-                    .height(34)
-                    .padding({ left: 7, right: 7 })
-                    .fontSize(10)
-                    .fontColor(this.authType === 'password' ? '#11111B' : '#BAC2DE')
-                    .backgroundColor(this.authType === 'password' ? '#CBA6F7' : '#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 6 })
-                    .onClick(() => { this.authType = 'password'; })
-
-                  Button('Key', { type: ButtonType.Normal })
-                    .height(34)
-                    .padding({ left: 7, right: 7 })
-                    .fontSize(10)
-                    .fontColor(this.authType === 'key' ? '#11111B' : '#BAC2DE')
-                    .backgroundColor(this.authType === 'key' ? '#CBA6F7' : '#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 6 })
-                    .onClick(() => { this.authType = 'key'; })
-                }
-
-                Row({ space: 8 }) {
-                  TextInput({ placeholder: 'Host / IP', text: this.host })
-                    .layoutWeight(3)
-                    .height(34)
-                    .fontSize(13)
-                    .fontColor('#CDD6F4')
-                    .placeholderColor('#6C7086')
-                    .backgroundColor('#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 6 })
-                    .onChange((v) => { this.host = v; })
-
-                  TextInput({ placeholder: '22', text: this.port })
-                    .layoutWeight(1)
-                    .height(34)
-                    .fontSize(13)
-                    .fontColor('#CDD6F4')
-                    .backgroundColor('#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 6 })
-                    .onChange((v) => { this.port = v; })
-                }
-
-                Row({ space: 8 }) {
-                  TextInput({ placeholder: 'User', text: this.username })
-                    .layoutWeight(1)
-                    .height(34)
-                    .fontSize(13)
-                    .fontColor('#CDD6F4')
-                    .placeholderColor('#6C7086')
-                    .backgroundColor('#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 6 })
-                    .onChange((v) => { this.username = v; })
-
-                  if (this.authType === 'password') {
-                    TextInput({ placeholder: 'Password (HUKS encrypted)', text: this.password })
-                      .type(InputType.Password)
-                      .layoutWeight(2)
-                      .height(34)
-                      .fontSize(12)
-                      .fontColor('#CDD6F4')
-                      .placeholderColor('#6C7086')
-                      .backgroundColor('#1E1E2E')
-                      .border({ width: 1, color: '#313244', radius: 6 })
-                      .onChange((v) => { this.password = v; })
+                      .width('100%')
+                      .padding(10)
+                      .backgroundColor('#1B1C2A')
+                      .border({ width: 1, color: '#282A3D', radius: 10 })
+                    })
                   }
                 }
+                .constraintSize({ maxHeight: 185 })
+              }
 
-                if (this.authType === 'key') {
-                  TextArea({ placeholder: 'Paste OpenSSH / PEM Private Key (stored in HUKS)...', text: this.privateKeyPem })
-                    .width('100%')
-                    .height(72)
-                    .fontSize(11)
-                    .fontFamily('monospace')
-                    .fontColor('#CDD6F4')
-                    .placeholderColor('#6C7086')
-                    .backgroundColor('#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 6 })
-                    .onChange((v) => { this.privateKeyPem = v; })
-                }
+              if (this.showAddForm || this.savedHosts.length === 0) {
+                Column({ space: 9 }) {
+                  // Row 1: Protocol & Auth segmented toggles cleanly separated
+                  Row({ space: 8 }) {
+                    Row({ space: 2 }) {
+                      Button('SSH', { type: ButtonType.Normal })
+                        .layoutWeight(1)
+                        .height(26)
+                        .padding(0)
+                        .fontSize(11)
+                        .fontWeight(this.protocolType === 'ssh' ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(this.protocolType === 'ssh' ? '#E2E8F8' : '#7F849C')
+                        .backgroundColor(this.protocolType === 'ssh' ? '#2A2D42' : Color.Transparent)
+                        .borderRadius(7)
+                        .onClick(() => { this.protocolType = 'ssh'; })
 
-                Button('Save to HUKS & Connect', { type: ButtonType.Normal })
+                      Button('Mosh', { type: ButtonType.Normal })
+                        .layoutWeight(1)
+                        .height(26)
+                        .padding(0)
+                        .fontSize(11)
+                        .fontWeight(this.protocolType === 'mosh' ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(this.protocolType === 'mosh' ? '#94E2D5' : '#7F849C')
+                        .backgroundColor(this.protocolType === 'mosh' ? '#22363A' : Color.Transparent)
+                        .borderRadius(7)
+                        .onClick(() => { this.protocolType = 'mosh'; })
+                    }
+                    .layoutWeight(1)
+                    .padding(3)
+                    .backgroundColor('#11121B')
+                    .border({ width: 1, color: '#26283A', radius: 9 })
+
+                    Row({ space: 2 }) {
+                      Button('Pass', { type: ButtonType.Normal })
+                        .layoutWeight(1)
+                        .height(26)
+                        .padding(0)
+                        .fontSize(11)
+                        .fontWeight(this.authType === 'password' ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(this.authType === 'password' ? '#E2E8F8' : '#7F849C')
+                        .backgroundColor(this.authType === 'password' ? '#2A2D42' : Color.Transparent)
+                        .borderRadius(7)
+                        .onClick(() => { this.authType = 'password'; })
+
+                      Button('Key', { type: ButtonType.Normal })
+                        .layoutWeight(1)
+                        .height(26)
+                        .padding(0)
+                        .fontSize(11)
+                        .fontWeight(this.authType === 'key' ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(this.authType === 'key' ? '#E2E8F8' : '#7F849C')
+                        .backgroundColor(this.authType === 'key' ? '#2A2D42' : Color.Transparent)
+                        .borderRadius(7)
+                        .onClick(() => { this.authType = 'key'; })
+                    }
+                    .layoutWeight(1)
+                    .padding(3)
+                    .backgroundColor('#11121B')
+                    .border({ width: 1, color: '#26283A', radius: 9 })
+                  }
                   .width('100%')
-                  .height(34)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .backgroundColor('#A6E3A1')
-                  .fontColor('#11111B')
-                  .borderRadius(6)
-                  .onClick(() => {
-                    this.saveAndConnect();
-                  })
+
+                  // Row 2: Alias
+                  TextInput({ placeholder: 'Alias (optional, e.g. Prod Server)', text: this.aliasName })
+                    .width('100%')
+                    .height(36)
+                    .fontSize(12)
+                    .fontColor('#E2E8F8')
+                    .placeholderColor('#6C7086')
+                    .backgroundColor('#161724')
+                    .border({ width: 1, color: '#2A2C3E', radius: 9 })
+                    .onChange((v) => { this.aliasName = v; })
+
+                  // Row 3: Host + Port
+                  Row({ space: 8 }) {
+                    TextInput({ placeholder: 'Host / IP', text: this.host })
+                      .layoutWeight(3)
+                      .height(36)
+                      .fontSize(13)
+                      .fontColor('#E2E8F8')
+                      .placeholderColor('#6C7086')
+                      .backgroundColor('#161724')
+                      .border({ width: 1, color: '#2A2C3E', radius: 9 })
+                      .onChange((v) => { this.host = v; })
+
+                    TextInput({ placeholder: '22', text: this.port })
+                      .layoutWeight(1)
+                      .height(36)
+                      .fontSize(13)
+                      .fontColor('#E2E8F8')
+                      .backgroundColor('#161724')
+                      .border({ width: 1, color: '#2A2C3E', radius: 9 })
+                      .onChange((v) => { this.port = v; })
+                  }
+
+                  // Row 4: Username + Password
+                  Row({ space: 8 }) {
+                    TextInput({ placeholder: 'User', text: this.username })
+                      .layoutWeight(1)
+                      .height(36)
+                      .fontSize(13)
+                      .fontColor('#E2E8F8')
+                      .placeholderColor('#6C7086')
+                      .backgroundColor('#161724')
+                      .border({ width: 1, color: '#2A2C3E', radius: 9 })
+                      .onChange((v) => { this.username = v; })
+
+                    if (this.authType === 'password') {
+                      TextInput({ placeholder: 'Password', text: this.password })
+                        .type(InputType.Password)
+                        .layoutWeight(2)
+                        .height(36)
+                        .fontSize(12)
+                        .fontColor('#E2E8F8')
+                        .placeholderColor('#6C7086')
+                        .backgroundColor('#161724')
+                        .border({ width: 1, color: '#2A2C3E', radius: 9 })
+                        .onChange((v) => { this.password = v; })
+                    }
+                  }
+
+                  if (this.authType === 'key') {
+                    TextArea({ placeholder: 'Paste OpenSSH / PEM Private Key (HUKS encrypted)...', text: this.privateKeyPem })
+                      .width('100%')
+                      .height(72)
+                      .fontSize(11)
+                      .fontFamily('monospace')
+                      .fontColor('#E2E8F8')
+                      .placeholderColor('#6C7086')
+                      .backgroundColor('#161724')
+                      .border({ width: 1, color: '#2A2C3E', radius: 9 })
+                      .onChange((v) => { this.privateKeyPem = v; })
+                  }
+
+                  Button(this.protocolType === 'mosh' ? 'Save & Connect via Mosh' : 'Save to HUKS & Connect', { type: ButtonType.Normal })
+                    .width('100%')
+                    .height(38)
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .backgroundColor('#89B4FA')
+                    .fontColor('#11111B')
+                    .borderRadius(10)
+                    .onClick(() => {
+                      this.saveAndConnect();
+                    })
+                }
+                .width('100%')
+                .padding(10)
+                .backgroundColor('#1B1C2A')
+                .border({ width: 1, color: '#282A3D', radius: 12 })
               }
             }
           }
 
           // TAB 2: SFTP REMOTE FILE BROWSER
           if (this.drawerTab === 'sftp') {
-            Column({ space: 6 }) {
+            Column({ space: 8 }) {
               Row({ space: 6 }) {
                 Button('..', { type: ButtonType.Normal })
-                  .height(26)
-                  .padding({ left: 8, right: 8 })
+                  .height(28)
+                  .padding({ left: 10, right: 10 })
                   .fontSize(11)
                   .fontFamily('monospace')
                   .fontColor('#CDD6F4')
-                  .backgroundColor('#1E1E2E')
-                  .border({ width: 1, color: '#313244', radius: 5 })
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2A2C3E', radius: 7 })
                   .onClick(() => this.loadSftpDir(this.parentRemotePath(this.sftpPath)))
 
                 Text(this.sftpPath)
-                  .fontColor('#F9E2AF')
+                  .fontColor('#BAC2DE')
                   .fontSize(11)
                   .fontFamily('monospace')
                   .maxLines(1)
@@ -1442,12 +1451,13 @@ struct Index {
                   .layoutWeight(1)
 
                 Button(this.sftpBusy ? '...' : 'Reload', { type: ButtonType.Normal })
-                  .height(26)
-                  .padding({ left: 8, right: 8 })
-                  .fontSize(10)
+                  .height(28)
+                  .padding({ left: 10, right: 10 })
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor('#11111B')
-                  .backgroundColor('#F9E2AF')
-                  .borderRadius(5)
+                  .backgroundColor('#89B4FA')
+                  .borderRadius(7)
                   .onClick(() => this.loadSftpDir(this.sftpPath))
               }
               .width('100%')
@@ -1456,7 +1466,7 @@ struct Index {
                 Text('Connect SSH and tap Reload to browse remote files.')
                   .fontColor('#6C7086')
                   .fontSize(11)
-                  .padding(10)
+                  .padding(12)
               } else {
                 Scroll() {
                   Column({ space: 4 }) {
@@ -1468,7 +1478,7 @@ struct Index {
                           .fontFamily('monospace')
 
                         Text(entry.name)
-                          .fontColor(entry.isDir ? '#89B4FA' : '#CDD6F4')
+                          .fontColor(entry.isDir ? '#89B4FA' : '#E2E8F8')
                           .fontSize(12)
                           .fontFamily('monospace')
                           .maxLines(1)
@@ -1483,16 +1493,20 @@ struct Index {
                         }
                       }
                       .width('100%')
-                      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                      .backgroundColor('#1E1E2E')
-                      .border({ width: 1, color: '#313244', radius: 6 })
+                      .padding({ left: 9, right: 9, top: 7, bottom: 7 })
+                      .backgroundColor('#161724')
+                      .border({ width: 1, color: '#26283A', radius: 7 })
                       .onClick(() => this.openSftpEntry(entry))
                     })
                   }
                 }
-                .constraintSize({ maxHeight: 200 })
+                .constraintSize({ maxHeight: 210 })
               }
             }
+            .width('100%')
+            .padding(10)
+            .backgroundColor('#1B1C2A')
+            .border({ width: 1, color: '#282A3D', radius: 12 })
           }
 
           // TAB 3: SNIPPETS
@@ -1504,11 +1518,11 @@ struct Index {
                     Row({ space: 8 }) {
                       Column({ space: 2 }) {
                         Text(s.label)
-                          .fontColor('#CDD6F4')
+                          .fontColor('#E2E8F8')
                           .fontSize(12)
                           .fontWeight(FontWeight.Medium)
                         Text(s.command.trim())
-                          .fontColor('#9399B2')
+                          .fontColor('#7F849C')
                           .fontSize(11)
                           .fontFamily('monospace')
                           .maxLines(1)
@@ -1521,9 +1535,10 @@ struct Index {
                         .height(26)
                         .padding({ left: 10, right: 10 })
                         .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
                         .fontColor('#11111B')
-                        .backgroundColor('#CBA6F7')
-                        .borderRadius(6)
+                        .backgroundColor('#89B4FA')
+                        .borderRadius(7)
                         .onClick(() => {
                           ohmykitty.sendInput(s.command);
                           this.showConnectBar = false;
@@ -1533,9 +1548,9 @@ struct Index {
                         .height(26)
                         .width(26)
                         .fontSize(10)
-                        .fontColor('#F38BA8')
-                        .backgroundColor('#1E1E2E')
-                        .border({ width: 1, color: '#313244', radius: 6 })
+                        .fontColor('#9399B2')
+                        .backgroundColor('#161724')
+                        .border({ width: 1, color: '#2A2C3E', radius: 7 })
                         .onClick(() => {
                           if (this.hostStore) {
                             this.snippets = this.hostStore.removeSnippet(s.id);
@@ -1543,42 +1558,43 @@ struct Index {
                         })
                     }
                     .width('100%')
-                    .padding(7)
-                    .backgroundColor('#1E1E2E')
-                    .border({ width: 1, color: '#313244', radius: 7 })
+                    .padding(8)
+                    .backgroundColor('#161724')
+                    .border({ width: 1, color: '#26283A', radius: 8 })
                   })
                 }
               }
-              .constraintSize({ maxHeight: 150 })
+              .constraintSize({ maxHeight: 160 })
 
               Row({ space: 6 }) {
                 TextInput({ placeholder: 'Label', text: this.newSnippetLabel })
                   .layoutWeight(1)
-                  .height(32)
+                  .height(34)
                   .fontSize(12)
-                  .fontColor('#CDD6F4')
+                  .fontColor('#E2E8F8')
                   .placeholderColor('#6C7086')
-                  .backgroundColor('#1E1E2E')
-                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2A2C3E', radius: 8 })
                   .onChange((v) => { this.newSnippetLabel = v; })
 
-                TextInput({ placeholder: 'Command (e.g. tail -f app.log)', text: this.newSnippetCmd })
+                TextInput({ placeholder: 'Command', text: this.newSnippetCmd })
                   .layoutWeight(2)
-                  .height(32)
+                  .height(34)
                   .fontSize(12)
-                  .fontColor('#CDD6F4')
+                  .fontColor('#E2E8F8')
                   .placeholderColor('#6C7086')
-                  .backgroundColor('#1E1E2E')
-                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2A2C3E', radius: 8 })
                   .onChange((v) => { this.newSnippetCmd = v; })
 
                 Button('Add', { type: ButtonType.Normal })
-                  .height(32)
+                  .height(34)
                   .padding({ left: 10, right: 10 })
                   .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor('#11111B')
-                  .backgroundColor('#A6E3A1')
-                  .borderRadius(6)
+                  .backgroundColor('#89B4FA')
+                  .borderRadius(8)
                   .onClick(() => {
                     if (this.newSnippetCmd.trim().length > 0 && this.hostStore) {
                       this.snippets = this.hostStore.addSnippet(this.newSnippetLabel, this.newSnippetCmd);
@@ -1588,63 +1604,244 @@ struct Index {
                   })
               }
             }
+            .width('100%')
+            .padding(10)
+            .backgroundColor('#1B1C2A')
+            .border({ width: 1, color: '#282A3D', radius: 12 })
           }
 
           // TAB 4: SSH LOCAL PORT FORWARDING (-L)
           if (this.drawerTab === 'forward') {
-            Column({ space: 8 }) {
-              Text('SSH Local Port Forward (-L 127.0.0.1:Local -> Remote:Port)')
-                .fontColor('#9399B2')
-                .fontSize(11)
+            Column({ space: 10 }) {
+              Text('LOCAL PORT FORWARD · -L 127.0.0.1:LOCAL → REMOTE:PORT')
+                .fontColor('#6C7086')
+                .fontSize(10)
+                .fontFamily('monospace')
                 .width('100%')
 
               Row({ space: 6 }) {
-                TextInput({ placeholder: 'Local (8080)', text: this.fwdLocalPort })
+                TextInput({ placeholder: 'Local', text: this.fwdLocalPort })
                   .layoutWeight(1)
-                  .height(34)
+                  .height(36)
                   .fontSize(12)
-                  .fontColor('#CDD6F4')
-                  .backgroundColor('#1E1E2E')
-                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .fontColor('#E2E8F8')
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2A2C3E', radius: 8 })
                   .onChange((v) => { this.fwdLocalPort = v; })
 
                 TextInput({ placeholder: 'Remote Host', text: this.fwdRemoteHost })
                   .layoutWeight(2)
-                  .height(34)
+                  .height(36)
                   .fontSize(12)
-                  .fontColor('#CDD6F4')
-                  .backgroundColor('#1E1E2E')
-                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .fontColor('#E2E8F8')
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2A2C3E', radius: 8 })
                   .onChange((v) => { this.fwdRemoteHost = v; })
 
                 TextInput({ placeholder: 'Port', text: this.fwdRemotePort })
                   .layoutWeight(1)
-                  .height(34)
+                  .height(36)
                   .fontSize(12)
-                  .fontColor('#CDD6F4')
-                  .backgroundColor('#1E1E2E')
-                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .fontColor('#E2E8F8')
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2A2C3E', radius: 8 })
                   .onChange((v) => { this.fwdRemotePort = v; })
               }
 
               Button('Start Local Tunnel', { type: ButtonType.Normal })
                 .width('100%')
-                .height(34)
+                .height(36)
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .backgroundColor('#94E2D5')
+                .backgroundColor('#89B4FA')
                 .fontColor('#11111B')
-                .borderRadius(6)
+                .borderRadius(9)
                 .onClick(() => this.startPortForward())
+            }
+            .width('100%')
+            .padding(10)
+            .backgroundColor('#1B1C2A')
+            .border({ width: 1, color: '#282A3D', radius: 12 })
+          }
+
+          // TAB 5: STYLE & TERMINAL PREFERENCES (Font + Themes + Security + Kitty Engine)
+          if (this.drawerTab === 'style') {
+            Column({ space: 10 }) {
+              // Font Size Row
+              Row({ space: 8 }) {
+                Text('Font Size')
+                  .fontColor('#CDD6F4')
+                  .fontSize(12)
+                  .layoutWeight(1)
+
+                Button('A-', { type: ButtonType.Normal })
+                  .width(34)
+                  .height(28)
+                  .fontSize(11)
+                  .fontColor('#CDD6F4')
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2A2C3E', radius: 7 })
+                  .onClick(() => this.adjustFontSize(-3))
+
+                Text(`${Math.round(this.fontSizePx)}px`)
+                  .fontColor('#89B4FA')
+                  .fontSize(11)
+                  .fontFamily('monospace')
+                  .width(38)
+                  .textAlign(TextAlign.Center)
+
+                Button('A+', { type: ButtonType.Normal })
+                  .width(34)
+                  .height(28)
+                  .fontSize(11)
+                  .fontColor('#CDD6F4')
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2A2C3E', radius: 7 })
+                  .onClick(() => this.adjustFontSize(3))
+              }
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .backgroundColor('#1B1C2A')
+              .border({ width: 1, color: '#282A3D', radius: 11 })
+
+              // Theme Palette Card (Clean wrapping layout, nothing cut off)
+              Column({ space: 8 }) {
+                Row() {
+                  Text('COLOR THEME')
+                    .fontColor('#6C7086')
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .letterSpacing(0.8)
+                    .layoutWeight(1)
+
+                  Button('kitty.conf', { type: ButtonType.Normal })
+                    .height(22)
+                    .padding({ left: 8, right: 8 })
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .fontColor(this.activeTheme === 'custom' ? '#11111B' : '#BAC2DE')
+                    .backgroundColor(this.activeTheme === 'custom' ? '#F5E0DC' : '#242638')
+                    .border({ width: 1, color: '#34374E', radius: 6 })
+                    .onClick(() => {
+                      this.showKittyConfModal = true;
+                    })
+                }
+                .width('100%')
+
+                Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                  ForEach(this.themes, (t: ThemePreset) => {
+                    Row({ space: 6 }) {
+                      Row()
+                        .width(8)
+                        .height(8)
+                        .borderRadius(4)
+                        .backgroundColor(t.swatch)
+                      Text(t.label)
+                        .fontSize(11)
+                        .fontFamily('monospace')
+                        .fontColor(this.activeTheme === t.id ? '#E2E8F8' : '#9399B2')
+                    }
+                    .height(28)
+                    .padding({ left: 10, right: 10 })
+                    .margin({ right: 6, bottom: 6 })
+                    .backgroundColor(this.activeTheme === t.id ? '#24304A' : '#161724')
+                    .border({
+                      width: 1,
+                      color: this.activeTheme === t.id ? '#89B4FA' : '#2A2C3E',
+                      radius: 8
+                    })
+                    .onClick(() => this.selectTheme(t.id))
+                  })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor('#1B1C2A')
+              .border({ width: 1, color: '#282A3D', radius: 11 })
+
+              // Security & Kitty Engine Card
+              Column({ space: 8 }) {
+                Row() {
+                  Text('HUKS Biometric Lock')
+                    .fontColor('#CDD6F4')
+                    .fontSize(12)
+                    .layoutWeight(1)
+                  Button(this.biometricLock ? 'ON' : 'OFF', { type: ButtonType.Normal })
+                    .height(24)
+                    .padding({ left: 10, right: 10 })
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.biometricLock ? '#11111B' : '#9399B2')
+                    .backgroundColor(this.biometricLock ? '#A6E3A1' : '#161724')
+                    .border({ width: 1, color: this.biometricLock ? '#A6E3A1' : '#2A2C3E', radius: 6 })
+                    .onClick(() => {
+                      this.biometricLock = !this.biometricLock;
+                      if (this.hostStore) {
+                        this.hostStore.setBiometricLock(this.biometricLock);
+                      }
+                      this.statusNotice = this.biometricLock
+                        ? 'Biometric Lock enabled for HUKS keys'
+                        : 'Biometric Lock disabled';
+                    })
+                }
+                .width('100%')
+
+                Row() {
+                  Text('Kitty Keyboard (CSI-u)')
+                    .fontColor('#CDD6F4')
+                    .fontSize(12)
+                    .layoutWeight(1)
+                  Button(this.kittyKeyboard ? 'ON' : 'OFF', { type: ButtonType.Normal })
+                    .height(24)
+                    .padding({ left: 10, right: 10 })
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.kittyKeyboard ? '#11111B' : '#9399B2')
+                    .backgroundColor(this.kittyKeyboard ? '#89B4FA' : '#161724')
+                    .border({ width: 1, color: this.kittyKeyboard ? '#89B4FA' : '#2A2C3E', radius: 6 })
+                    .onClick(() => {
+                      this.kittyKeyboard = !this.kittyKeyboard;
+                    })
+                }
+                .width('100%')
+
+                Row() {
+                  Text('Kitty Graphics Protocol')
+                    .fontColor('#CDD6F4')
+                    .fontSize(12)
+                    .layoutWeight(1)
+                  Button('Img Demo', { type: ButtonType.Normal })
+                    .height(24)
+                    .padding({ left: 10, right: 10 })
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .fontColor('#BAC2DE')
+                    .backgroundColor('#242638')
+                    .border({ width: 1, color: '#34374E', radius: 6 })
+                    .onClick(() => {
+                      ohmykitty.demoKittyImage();
+                      this.showConnectBar = false;
+                    })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor('#1B1C2A')
+              .border({ width: 1, color: '#282A3D', radius: 11 })
             }
           }
         }
         .width('92%')
-        .constraintSize({ maxWidth: 520 })
+        .constraintSize({ maxWidth: 500 })
         .margin({ top: 14 })
-        .padding(12)
-        .backgroundColor('#F2181825')
-        .border({ width: 1, color: '#45475A', radius: 10 })
+        .padding(14)
+        .backgroundColor('#F513141F')
+        .border({ width: 1, color: '#2D3045', radius: 18 })
+        .shadow({ radius: 28, color: '#99000000', offsetX: 0, offsetY: 10 })
       }
 
       // SFTP Remote File Preview & Quick-Edit Modal
