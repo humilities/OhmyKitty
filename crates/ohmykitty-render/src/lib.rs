@@ -57,6 +57,9 @@ pub struct GlRenderer {
     pipeline: Option<GlPipeline>,
     bg_instances: Vec<BgInstance>,
     glyph_instances: Vec<GlyphInstance>,
+    grid_index_buf: Vec<Option<usize>>,
+    run_text_buf: String,
+    shaped_scratch: Vec<font::ShapedGlyph>,
 }
 
 impl GlRenderer {
@@ -68,6 +71,9 @@ impl GlRenderer {
             pipeline: None,
             bg_instances: Vec::with_capacity(4096),
             glyph_instances: Vec::with_capacity(4096),
+            grid_index_buf: Vec::with_capacity(4096),
+            run_text_buf: String::with_capacity(256),
+            shaped_scratch: Vec::with_capacity(256),
         }
     }
 
@@ -217,22 +223,25 @@ impl GlRenderer {
         self.bg_instances.clear();
         self.glyph_instances.clear();
 
-        // Organize cells into rows for ligature shaping across adjacent ASCII cells.
+        // Reuse flat grid lookup buffer (zero heap allocations per frame!)
         let rows = snapshot.size.rows;
         let cols = snapshot.size.cols;
-        let mut grid_rows: Vec<Vec<Option<usize>>> = vec![vec![None; cols]; rows];
+        let total = rows * cols;
+        self.grid_index_buf.clear();
+        self.grid_index_buf.resize(total, None);
         for (idx, cell) in snapshot.cells.iter().enumerate() {
             if cell.row < rows && cell.col < cols {
-                grid_rows[cell.row][cell.col] = Some(idx);
+                self.grid_index_buf[cell.row * cols + cell.col] = Some(idx);
             }
         }
 
         for row in 0..rows {
+            let row_base = row * cols;
             let y = pad + row as f32 * metrics.cell_height;
             let mut col = 0usize;
 
             while col < cols {
-                let Some(cell_idx) = grid_rows[row][col] else {
+                let Some(cell_idx) = self.grid_index_buf[row_base + col] else {
                     col += 1;
                     continue;
                 };
@@ -257,13 +266,13 @@ impl GlRenderer {
                     continue;
                 }
 
-                // Batch contiguous printable ASCII cells with identical fg color for ligatures!
+                // Batch contiguous printable ASCII cells with identical fg color.
                 if cell.ch.is_ascii_graphic() && !cell.wide {
                     let run_start = col;
                     let run_fg = cell.fg;
-                    let mut run_text = String::new();
+                    self.run_text_buf.clear();
                     while col < cols {
-                        let Some(next_idx) = grid_rows[row][col] else {
+                        let Some(next_idx) = self.grid_index_buf[row_base + col] else {
                             break;
                         };
                         let next = &snapshot.cells[next_idx];
@@ -281,35 +290,68 @@ impl GlRenderer {
                                 color: next.bg.to_rgba_f32(1.0),
                             });
                         }
-                        run_text.push(next.ch);
+                        self.run_text_buf.push(next.ch);
                         col += 1;
                     }
 
-                    let shaped = fonts.shape_primary_run(&run_text, run_start);
                     let fg_rgba = run_fg.to_rgba_f32(1.0);
-                    for sg in shaped {
-                        let key = GlyphKey {
-                            font_slot: sg.font_slot,
-                            glyph_id: sg.glyph_id,
-                            size_px_x4,
-                        };
-                        if let Some(entry) = unsafe { pipe.atlas.get_or_insert(gl, fonts, key) } {
-                            if entry.width > 0.0 && entry.height > 0.0 {
-                                let gx = pad
-                                    + sg.col_start as f32 * metrics.cell_width
-                                    + sg.x_offset
-                                    + entry.left;
-                                let gy = y + metrics.baseline - entry.top - sg.y_offset;
-                                self.glyph_instances.push(GlyphInstance {
-                                    rect: [gx, gy, entry.width, entry.height],
-                                    uv: [entry.u0, entry.v0, entry.u1, entry.v1],
-                                    color: fg_rgba,
-                                });
+                    if FontCollection::may_contain_ligature(&self.run_text_buf) {
+                        // Cached rustybuzz shaping for programming ligatures
+                        self.shaped_scratch.clear();
+                        self.shaped_scratch
+                            .extend_from_slice(fonts.shape_primary_run_cached(&self.run_text_buf));
+                        for sg in &self.shaped_scratch {
+                            let key = GlyphKey {
+                                font_slot: sg.font_slot,
+                                glyph_id: sg.glyph_id,
+                                size_px_x4,
+                            };
+                            if let Some(entry) = unsafe { pipe.atlas.get_or_insert(gl, fonts, key) }
+                            {
+                                if entry.width > 0.0 && entry.height > 0.0 {
+                                    let gx = pad
+                                        + (run_start + sg.col_offset) as f32 * metrics.cell_width
+                                        + sg.x_offset
+                                        + entry.left;
+                                    let gy = y + metrics.baseline - entry.top - sg.y_offset;
+                                    self.glyph_instances.push(GlyphInstance {
+                                        rect: [gx, gy, entry.width, entry.height],
+                                        uv: [entry.u0, entry.v0, entry.u1, entry.v1],
+                                        color: fg_rgba,
+                                    });
+                                }
+                            }
+                        }
+                    } else {
+                        // O(1) zero-shaping fast path for regular ASCII text!
+                        for (offset, ch) in self.run_text_buf.bytes().enumerate() {
+                            let gid = fonts.primary_ascii_glyph(ch as char);
+                            if gid == 0 {
+                                continue;
+                            }
+                            let key = GlyphKey {
+                                font_slot: 0,
+                                glyph_id: gid,
+                                size_px_x4,
+                            };
+                            if let Some(entry) = unsafe { pipe.atlas.get_or_insert(gl, fonts, key) }
+                            {
+                                if entry.width > 0.0 && entry.height > 0.0 {
+                                    let gx = pad
+                                        + (run_start + offset) as f32 * metrics.cell_width
+                                        + entry.left;
+                                    let gy = y + metrics.baseline - entry.top;
+                                    self.glyph_instances.push(GlyphInstance {
+                                        rect: [gx, gy, entry.width, entry.height],
+                                        uv: [entry.u0, entry.v0, entry.u1, entry.v1],
+                                        color: fg_rgba,
+                                    });
+                                }
                             }
                         }
                     }
                 } else {
-                    // Non-ASCII (CJK, box drawing, symbols, emoji) -> font fallback chain.
+                    // Non-ASCII (CJK, box drawing, symbols, emoji) -> cached font fallback chain.
                     if let Some((font_slot, glyph_id)) = fonts.resolve_char(cell.ch) {
                         let key = GlyphKey {
                             font_slot,
@@ -319,7 +361,6 @@ impl GlRenderer {
                         if let Some(entry) = unsafe { pipe.atlas.get_or_insert(gl, fonts, key) } {
                             if entry.width > 0.0 && entry.height > 0.0 {
                                 let gx = if cell.wide {
-                                    // Center wide CJK glyph nicely inside 2 * cell_width
                                     let slot_w = metrics.cell_width * 2.0;
                                     pad + col as f32 * metrics.cell_width
                                         + ((slot_w - entry.width) * 0.5).max(0.0)

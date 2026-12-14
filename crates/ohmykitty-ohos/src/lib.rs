@@ -344,7 +344,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
         let first_msg = if needs_redraw {
             rx.try_recv().ok()
         } else {
-            rx.recv_timeout(Duration::from_millis(8)).ok()
+            rx.recv_timeout(Duration::from_millis(4)).ok()
         };
 
         let mut msgs = Vec::new();

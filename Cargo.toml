@@ -31,3 +31,9 @@ ohmykitty-vt = { path = "crates/ohmykitty-vt" }
 ohmykitty-net = { path = "crates/ohmykitty-net" }
 ohmykitty-render = { path = "crates/ohmykitty-render" }
 ohmykitty-engine = { path = "crates/ohmykitty-engine" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

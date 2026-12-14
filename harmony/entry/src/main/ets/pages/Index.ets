@@ -409,17 +409,17 @@ struct Index {
                 this.fontSizePx = next;
                 ohmykitty.setFontSize(this.fontSizePx);
               }),
-            PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 12 })
+            PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 8 })
               .onActionStart((event: GestureEvent) => {
                 this.lastPanY = event.offsetY;
               })
               .onActionUpdate((event: GestureEvent) => {
                 const dy = event.offsetY - this.lastPanY;
-                const step = 18;
+                const step = 10;
                 if (Math.abs(dy) >= step) {
                   const lines = Math.trunc(dy / step);
                   ohmykitty.scrollLines(lines);
-                  this.lastPanY = event.offsetY;
+                  this.lastPanY += lines * step;
                 }
               }),
             TapGesture({ count: 1 })

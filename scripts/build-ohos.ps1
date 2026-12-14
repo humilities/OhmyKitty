@@ -1,6 +1,6 @@
 param(
     [string]$OhosSdk = "D:\harmony\DevEco Studio\sdk\default\openharmony",
-    [switch]$Release
+    [switch]$DebugBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,10 +24,10 @@ $crateDir = Join-Path $repoRoot "crates\ohmykitty-ohos"
 Push-Location $crateDir
 try {
     $args = @("build", "--arch", "arm64")
-    if ($Release) {
+    if (-not $DebugBuild) {
         $args += "--release"
     }
-    Write-Host "Building ohmykitty-ohos with OHOS_NDK_HOME=$shortSdk ..."
+    Write-Host "Building ohmykitty-ohos ($(if ($DebugBuild) { 'debug' } else { 'release' })) with OHOS_NDK_HOME=$shortSdk ..."
     & ohrs @args
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE

@@ -1,5 +1,7 @@
-//! Pure-Rust font collection with ligature shaping (`rustybuzz`),
-//! multi-font fallback (primary monospace + CJK), and rasterization (`swash`).
+//! Pure-Rust font collection with fast-path ASCII glyph table, cached ligature shaping
+//! (`rustybuzz`), multi-font fallback (primary monospace + CJK), and rasterization (`swash`).
+
+use std::collections::HashMap;
 
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::Format;
@@ -34,12 +36,12 @@ pub struct RasterizedGlyph {
     pub data: Vec<u8>,
 }
 
-/// A shaped glyph positioned in terminal cell coordinates.
+/// A shaped glyph positioned relative to a run's starting column.
 #[derive(Debug, Clone, Copy)]
 pub struct ShapedGlyph {
     pub font_slot: u16,
     pub glyph_id: u16,
-    pub col_start: usize,
+    pub col_offset: usize,
     pub x_offset: f32,
     pub y_offset: f32,
 }
@@ -54,6 +56,12 @@ pub struct FontCollection {
     fonts: Vec<FontEntry>,
     scale_ctx: ScaleContext,
     metrics: FontMetrics,
+    /// O(1) lookup table for printable ASCII codepoints 0..128 in the primary font.
+    ascii_glyphs: [u16; 128],
+    /// O(1) cache for resolved non-ASCII (CJK / symbol) characters -> `(font_slot, glyph_id)`.
+    char_cache: HashMap<char, Option<(u16, u16)>>,
+    /// Cache of `rustybuzz` shaped runs containing ligature candidates (cleared on font-size change).
+    shape_cache: HashMap<String, Vec<ShapedGlyph>>,
 }
 
 impl FontCollection {
@@ -61,9 +69,15 @@ impl FontCollection {
     /// `primary` is slot 0 (monospace/Nerd Font); `fallbacks` are slots 1..N (e.g. CJK).
     pub fn new(primary: Vec<u8>, fallbacks: Vec<Vec<u8>>, font_size: f32) -> Result<Self, String> {
         let mut fonts = Vec::with_capacity(1 + fallbacks.len());
-        if FontRef::from_index(&primary, 0).is_none() {
-            return Err("Failed to parse primary font".to_string());
+        let primary_ref = FontRef::from_index(&primary, 0)
+            .ok_or_else(|| "Failed to parse primary font".to_string())?;
+
+        let mut ascii_glyphs = [0u16; 128];
+        let charmap = primary_ref.charmap();
+        for b in 32u8..127u8 {
+            ascii_glyphs[b as usize] = charmap.map(b as char);
         }
+
         fonts.push(FontEntry {
             data: primary,
             index: 0,
@@ -82,6 +96,9 @@ impl FontCollection {
             fonts,
             scale_ctx: ScaleContext::new(),
             metrics,
+            ascii_glyphs,
+            char_cache: HashMap::with_capacity(1024),
+            shape_cache: HashMap::with_capacity(256),
         })
     }
 
@@ -91,12 +108,75 @@ impl FontCollection {
 
     pub fn set_font_size(&mut self, font_size: f32) {
         let clamped = font_size.clamp(8.0, 72.0);
-        self.metrics = compute_metrics(&self.fonts[0], clamped);
+        if (clamped - self.metrics.font_size).abs() > 0.05 {
+            self.metrics = compute_metrics(&self.fonts[0], clamped);
+            self.shape_cache.clear();
+        }
     }
 
-    /// Shape a contiguous run of ASCII/programming characters using the primary font
-    /// so programming ligatures (`->`, `=>`, `!=`, `===`, `<=`, `>=`, `::`) are preserved.
-    pub fn shape_primary_run(&self, text: &str, start_col: usize) -> Vec<ShapedGlyph> {
+    /// Fast O(1) ASCII glyph ID lookup in the primary font.
+    #[inline]
+    pub fn primary_ascii_glyph(&self, ch: char) -> u16 {
+        let code = ch as u32;
+        if code < 128 {
+            self.ascii_glyphs[code as usize]
+        } else {
+            0
+        }
+    }
+
+    /// Returns true only if `text` contains at least 2 adjacent operator/punctuation
+    /// characters that could form a JetBrains Mono programming ligature (`->`, `=>`, `!=`, etc.).
+    #[inline]
+    pub fn may_contain_ligature(text: &str) -> bool {
+        let mut prev_op = false;
+        for b in text.bytes() {
+            let is_op = matches!(
+                b,
+                b'-' | b'='
+                    | b'<'
+                    | b'>'
+                    | b'!'
+                    | b':'
+                    | b'|'
+                    | b'&'
+                    | b'/'
+                    | b'*'
+                    | b'+'
+                    | b'~'
+                    | b'.'
+                    | b'#'
+                    | b'?'
+                    | b'^'
+                    | b'['
+                    | b']'
+                    | b'{'
+                    | b'}'
+                    | b'('
+                    | b')'
+            );
+            if is_op && prev_op {
+                return true;
+            }
+            prev_op = is_op;
+        }
+        false
+    }
+
+    /// Shape a contiguous ASCII run containing ligature candidates using `rustybuzz`,
+    /// backed by an in-memory cache so scrolling never re-shapes identical runs.
+    pub fn shape_primary_run_cached(&mut self, text: &str) -> &[ShapedGlyph] {
+        if !self.shape_cache.contains_key(text) {
+            if self.shape_cache.len() > 2048 {
+                self.shape_cache.clear();
+            }
+            let shaped = self.shape_primary_run_uncached(text);
+            self.shape_cache.insert(text.to_string(), shaped);
+        }
+        self.shape_cache.get(text).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    fn shape_primary_run_uncached(&self, text: &str) -> Vec<ShapedGlyph> {
         let entry = &self.fonts[0];
         let Some(face) = rustybuzz::Face::from_slice(&entry.data, entry.index) else {
             return Vec::new();
@@ -110,32 +190,19 @@ impl FontCollection {
         let infos = output.glyph_infos();
         let positions = output.glyph_positions();
 
-        // Map byte offsets in `text` back to cell column offsets.
-        let mut byte_to_col = Vec::with_capacity(text.len() + 1);
-        let mut col_idx = 0usize;
-        for ch in text.chars() {
-            for _ in 0..ch.len_utf8() {
-                byte_to_col.push(col_idx);
-            }
-            col_idx += 1;
-        }
-        byte_to_col.push(col_idx);
-
         let mut out = Vec::with_capacity(infos.len());
         let mut pen_x = 0.0f32;
         for (info, pos) in infos.iter().zip(positions.iter()) {
             let gid = info.glyph_id as u16;
             if gid != 0 {
-                let cluster_col = byte_to_col
-                    .get(info.cluster as usize)
-                    .copied()
-                    .unwrap_or(0);
-                let expected_x = cluster_col as f32 * self.metrics.cell_width;
+                // `text` is pure ASCII so byte cluster offset == cell column offset!
+                let col_offset = info.cluster as usize;
+                let expected_x = col_offset as f32 * self.metrics.cell_width;
                 let actual_x = pen_x + pos.x_offset as f32 * scale;
                 out.push(ShapedGlyph {
                     font_slot: 0,
                     glyph_id: gid,
-                    col_start: start_col + cluster_col,
+                    col_offset,
                     x_offset: actual_x - expected_x,
                     y_offset: pos.y_offset as f32 * scale,
                 });
@@ -145,17 +212,26 @@ impl FontCollection {
         out
     }
 
-    /// Resolve a single character (e.g. CJK or symbol) across primary and fallback fonts.
-    pub fn resolve_char(&self, ch: char) -> Option<(u16, u16)> {
+    /// Resolve a single non-ASCII character (e.g. CJK or box drawing) across primary & fallback fonts (cached).
+    pub fn resolve_char(&mut self, ch: char) -> Option<(u16, u16)> {
+        if let Some(&cached) = self.char_cache.get(&ch) {
+            return cached;
+        }
+        let mut resolved = None;
         for (slot, entry) in self.fonts.iter().enumerate() {
             if let Some(font) = FontRef::from_index(&entry.data, entry.index as usize) {
                 let gid = font.charmap().map(ch);
                 if gid != 0 {
-                    return Some((slot as u16, gid));
+                    resolved = Some((slot as u16, gid));
+                    break;
                 }
             }
         }
-        None
+        if self.char_cache.len() > 8192 {
+            self.char_cache.clear();
+        }
+        self.char_cache.insert(ch, resolved);
+        resolved
     }
 
     /// Rasterize a glyph into an 8-bit alpha mask.
@@ -190,7 +266,8 @@ impl FontCollection {
 }
 
 fn compute_metrics(primary: &FontEntry, font_size: f32) -> FontMetrics {
-    let font = FontRef::from_index(&primary.data, primary.index as usize).expect("validated primary font");
+    let font =
+        FontRef::from_index(&primary.data, primary.index as usize).expect("validated primary font");
     let m: Metrics = font.metrics(&[]).scale(font_size);
     let glyph_metrics = font.glyph_metrics(&[]).scale(font_size);
     let m_gid = font.charmap().map('M');
