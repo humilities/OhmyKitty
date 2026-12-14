@@ -32,6 +32,7 @@ struct Index {
 
   @State activeTarget: string = 'local';
   @State fontSizePx: number = 36;
+  @State dockExpanded: boolean = true;
 
   private lastPanY: number = 0;
   private hostStore?: HostStore;
@@ -234,59 +235,59 @@ struct Index {
           this.showKeyboard();
         })
 
-      // Main 100% Fullscreen Terminal + Slim Bottom Keycap Bar
-      Column() {
-        XComponent({
-          id: 'ohmykitty_surface',
-          type: XComponentType.SURFACE,
-          libraryname: 'ohmykitty_ohos'
-        })
-          .layoutWeight(1)
-          .width('100%')
-          .gesture(
-            GestureGroup(GestureMode.Parallel,
-              TapGesture({ count: 1 })
-                .onAction(() => {
-                  if (this.showConnectBar) {
-                    this.showConnectBar = false;
-                    this.hideKeyboard();
-                  } else {
-                    this.toggleKeyboard();
-                  }
-                }),
-              PinchGesture({ fingers: 2 })
-                .onActionUpdate((event: GestureEvent) => {
-                  const next = Math.min(64, Math.max(22, this.fontSizePx * (event.scale > 1 ? 1.015 : 0.985)));
-                  this.fontSizePx = next;
-                  ohmykitty.setFontSize(this.fontSizePx);
-                }),
-              PanGesture({ fingers: 1, direction: PanDirection.Vertical })
-                .onActionStart((event: GestureEvent) => {
+      // Main 100% Fullscreen Terminal Canvas (fills entire screen edge-to-edge)
+      XComponent({
+        id: 'ohmykitty_surface',
+        type: XComponentType.SURFACE,
+        libraryname: 'ohmykitty_ohos'
+      })
+        .width('100%')
+        .height('100%')
+        .gesture(
+          GestureGroup(GestureMode.Parallel,
+            TapGesture({ count: 1 })
+              .onAction(() => {
+                if (this.showConnectBar) {
+                  this.showConnectBar = false;
+                  this.hideKeyboard();
+                } else {
+                  this.toggleKeyboard();
+                }
+              }),
+            PinchGesture({ fingers: 2 })
+              .onActionUpdate((event: GestureEvent) => {
+                const next = Math.min(64, Math.max(22, this.fontSizePx * (event.scale > 1 ? 1.015 : 0.985)));
+                this.fontSizePx = next;
+                ohmykitty.setFontSize(this.fontSizePx);
+              }),
+            PanGesture({ fingers: 1, direction: PanDirection.Vertical })
+              .onActionStart((event: GestureEvent) => {
+                this.lastPanY = event.offsetY;
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                const dy = event.offsetY - this.lastPanY;
+                const step = 18;
+                if (Math.abs(dy) >= step) {
+                  const lines = Math.trunc(dy / step);
+                  ohmykitty.scrollLines(lines);
                   this.lastPanY = event.offsetY;
-                })
-                .onActionUpdate((event: GestureEvent) => {
-                  const dy = event.offsetY - this.lastPanY;
-                  const step = 18;
-                  if (Math.abs(dy) >= step) {
-                    const lines = Math.trunc(dy / step);
-                    ohmykitty.scrollLines(lines);
-                    this.lastPanY = event.offsetY;
-                  }
-                })
-            )
+                }
+              })
           )
+        )
 
-        // Ultra-slim single-row bottom bar
-        Row({ space: 4 }) {
+      // Floating Frosted Capsule Dock (inset from screen edges to avoid side-back & bottom-home gestures)
+      if (this.dockExpanded) {
+        Row({ space: 5 }) {
           Button('SSH', { type: ButtonType.Normal })
-            .height(28)
-            .padding({ left: 8, right: 8 })
+            .height(30)
+            .padding({ left: 9, right: 9 })
             .fontSize(11)
             .fontFamily('monospace')
             .fontWeight(FontWeight.Medium)
-            .backgroundColor(this.showConnectBar ? '#89B4FA' : '#181825')
+            .backgroundColor(this.showConnectBar ? '#89B4FA' : '#242536')
             .fontColor(this.showConnectBar ? '#11111B' : '#89B4FA')
-            .border({ width: 1, color: '#313244', radius: 6 })
+            .borderRadius(9)
             .onClick(() => {
               this.showConnectBar = !this.showConnectBar;
               if (this.showConnectBar) {
@@ -295,59 +296,80 @@ struct Index {
             })
 
           Button('KB', { type: ButtonType.Normal })
-            .height(28)
-            .padding({ left: 8, right: 8 })
+            .height(30)
+            .padding({ left: 9, right: 9 })
             .fontSize(11)
             .fontFamily('monospace')
             .fontWeight(FontWeight.Medium)
-            .backgroundColor(this.keyboardVisible ? '#A6E3A1' : '#181825')
+            .backgroundColor(this.keyboardVisible ? '#A6E3A1' : '#242536')
             .fontColor(this.keyboardVisible ? '#11111B' : '#A6E3A1')
-            .border({ width: 1, color: '#313244', radius: 6 })
+            .borderRadius(9)
             .onClick(() => this.toggleKeyboard())
 
           Scroll() {
-            Row({ space: 4 }) {
+            Row({ space: 5 }) {
               ForEach(this.keys, (k: VirtualKey) => {
                 Button(k.label, { type: ButtonType.Normal })
-                  .height(28)
-                  .padding({ left: 9, right: 9 })
+                  .height(30)
+                  .padding({ left: 10, right: 10 })
                   .fontSize(11)
                   .fontFamily('monospace')
                   .fontWeight(FontWeight.Medium)
                   .backgroundColor(
                     (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
                       ? '#89B4FA'
-                      : '#181825'
+                      : '#242536'
                   )
                   .fontColor(
                     (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
                       ? '#11111B'
                       : '#CDD6F4'
                   )
-                  .border({
-                    width: 1,
-                    color: (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
-                      ? '#89B4FA'
-                      : '#313244',
-                    radius: 6
-                  })
+                  .borderRadius(9)
                   .onClick(() => this.onVirtualKeyClick(k))
               })
             }
+            .padding({ left: 2, right: 4 })
           }
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
           .layoutWeight(1)
+
+          Button('▾', { type: ButtonType.Normal })
+            .height(30)
+            .width(28)
+            .fontSize(12)
+            .backgroundColor('#242536')
+            .fontColor('#9399B2')
+            .borderRadius(9)
+            .onClick(() => {
+              this.dockExpanded = false;
+            })
         }
-        .width('100%')
-        .height(36)
-        .padding({ left: 6, right: 6 })
-        .backgroundColor('#11111B')
-        .border({ width: { top: 1 }, color: '#262637' })
+        .width('90%')
+        .height(42)
+        .padding({ left: 7, right: 7 })
+        .position({ x: '5%', y: '100%' })
+        .markAnchor({ x: 0, y: 66 })
+        .backgroundColor('#E6181825')
+        .border({ width: 1, color: '#45475A', radius: 15 })
+        .shadow({ radius: 18, color: '#80000000', offsetX: 0, offsetY: 6 })
+      } else {
+        // Collapsed mini floating trigger pill (safe inset from right & bottom edges)
+        Button('⌘', { type: ButtonType.Normal })
+          .width(40)
+          .height(34)
+          .fontSize(15)
+          .fontColor('#CDD6F4')
+          .backgroundColor('#CC181825')
+          .border({ width: 1, color: '#45475A', radius: 12 })
+          .shadow({ radius: 12, color: '#66000000', offsetX: 0, offsetY: 4 })
+          .position({ x: '100%', y: '100%' })
+          .markAnchor({ x: 58, y: 62 })
+          .onClick(() => {
+            this.dockExpanded = true;
+          })
       }
-      .width('100%')
-      .height('100%')
-      .backgroundColor('#1E1E2E')
 
       // Floating Frosted SSH Host Manager & HUKS Key Vault Drawer
       if (this.showConnectBar) {
