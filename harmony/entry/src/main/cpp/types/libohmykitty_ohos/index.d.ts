@@ -52,6 +52,9 @@ export declare function sendRawBytes(bytes: Array<number>): void
 
 export declare function setFontSize(sizePx: number): void
 
+/** Adjust active split pane ratio (`0.2`..=`0.8`, default `0.5`). */
+export declare function setSplitRatio(ratio: number): void
+
 export declare function setTheme(name: string): void
 
 export declare function sftpDownloadFile(remotePath: string, localPath: string): string

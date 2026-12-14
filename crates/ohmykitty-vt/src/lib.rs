@@ -435,6 +435,13 @@ impl TerminalBackend for AlacrittyBackend {
             cursor.line.0.max(0) as usize,
         );
         if !clean_vt.is_empty() {
+            // Clear inline Kitty Graphics placements when a full screen/scrollback clear or reset arrives
+            if contains_subslice(&clean_vt, b"\x1b[2J")
+                || contains_subslice(&clean_vt, b"\x1b[3J")
+                || contains_subslice(&clean_vt, b"\x1bc")
+            {
+                self.graphics.clear();
+            }
             self.parser.advance(&mut self.term, &clean_vt);
             self.dirty = true;
         }
@@ -521,5 +528,43 @@ impl TerminalBackend for AlacrittyBackend {
 
     fn app_cursor_mode(&self) -> bool {
         self.term.mode().contains(TermMode::APP_CURSOR)
+    }
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_wipes_viewport_scrollback_and_images() {
+        let mut vt = AlacrittyBackend::new(TerminalSize { cols: 20, rows: 4 });
+        for i in 0..10 {
+            vt.advance_bytes(format!("line-{i}\r\n").as_bytes());
+        }
+        // Full clear sequence: clear screen + clear scrollback + home cursor
+        vt.scroll_to_bottom();
+        vt.advance_bytes(b"\x1b[2J\x1b[3J\x1b[Hfresh");
+
+        let snap = vt.take_snapshot();
+        let row0: String = snap
+            .cells
+            .iter()
+            .filter(|c| c.row == 0)
+            .map(|c| c.ch)
+            .collect();
+        assert!(row0.starts_with("fresh"), "expected row0 to start with fresh, got: {row0:?}");
+
+        // Scrolling up into history should yield no old "line-" content
+        vt.scroll_display(10);
+        let hist = vt.take_snapshot();
+        let all_text: String = hist.cells.iter().map(|c| c.ch).collect();
+        assert!(
+            !all_text.contains("line-"),
+            "old scrollback lines should be completely cleared, got: {all_text:?}"
+        );
     }
 }

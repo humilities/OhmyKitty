@@ -17,10 +17,14 @@ interface ThemePreset {
   swatch: string;
 }
 
+type SplitDirection = 'none' | 'h' | 'v';
+
 interface TabItem {
   id: number;
   label: string;
   lastHost?: HostProfile;
+  splitMode?: SplitDirection;
+  splitRatio?: number;
 }
 
 interface HostKeyChallengeInfo {
@@ -85,9 +89,13 @@ struct Index {
   @State password: string = '';
   @State privateKeyPem: string = '';
 
-  // Selection & Toast feedback state
+  // Selection, Split Pane & Toast feedback state
   @State toastText: string = '';
-  @State isSplit: boolean = false;
+  @State splitMode: SplitDirection = 'none';
+  @State splitRatio: number = 0.5;
+  @State isDraggingSplit: boolean = false;
+  @State canvasWidthVp: number = 360;
+  @State canvasHeightVp: number = 780;
 
   // SFTP browser state
   @State sftpPath: string = '.';
@@ -131,6 +139,7 @@ struct Index {
   ];
 
   private lastPanY: number = 0;
+  private dragStartRatio: number = 0.5;
   private isSelecting: boolean = false;
   private toastTimer: number = -1;
   private hostStore?: HostStore;
@@ -273,21 +282,59 @@ struct Index {
   private updateActiveTab(label: string, lastHost?: HostProfile): void {
     this.tabs = this.tabs.map((t) => {
       if (t.id === this.activeTabId) {
-        return { id: t.id, label: label, lastHost: lastHost ?? t.lastHost };
+        return {
+          id: t.id,
+          label: label,
+          lastHost: lastHost ?? t.lastHost,
+          splitMode: t.splitMode,
+          splitRatio: t.splitRatio,
+        };
       }
       return t;
     });
   }
 
+  private syncActiveTabSplit(): void {
+    const active = this.activeTab();
+    this.splitMode = active?.splitMode ?? 'none';
+    this.splitRatio = active?.splitRatio ?? 0.5;
+  }
+
+  private updateActiveTabSplit(mode: SplitDirection, ratio: number): void {
+    const clamped = Math.min(0.8, Math.max(0.2, ratio));
+    this.splitMode = mode;
+    this.splitRatio = clamped;
+    this.tabs = this.tabs.map((t) => {
+      if (t.id === this.activeTabId) {
+        return {
+          id: t.id,
+          label: t.label,
+          lastHost: t.lastHost,
+          splitMode: mode,
+          splitRatio: clamped,
+        };
+      }
+      return t;
+    });
+  }
+
+  private applySplitRatio(nextRatio: number): void {
+    const clamped = Math.min(0.8, Math.max(0.2, Math.round(nextRatio * 1000) / 1000));
+    this.updateActiveTabSplit(this.splitMode, clamped);
+    ohmykitty.setSplitRatio(clamped);
+  }
+
   private onCreateTab(): void {
     const newId = ohmykitty.createTab();
-    this.tabs = [...this.tabs, { id: newId, label: `tab#${newId}` }];
+    this.tabs = [...this.tabs, { id: newId, label: `tab#${newId}`, splitMode: 'none', splitRatio: 0.5 }];
     this.activeTabId = newId;
+    this.syncActiveTabSplit();
   }
 
   private onSwitchTab(id: number): void {
     this.activeTabId = id;
     ohmykitty.switchTab(id);
+    this.syncActiveTabSplit();
   }
 
   private onCloseTab(id: number): void {
@@ -300,6 +347,7 @@ struct Index {
     if (this.activeTabId === id && remaining.length > 0) {
       this.activeTabId = remaining[remaining.length - 1].id;
     }
+    this.syncActiveTabSplit();
   }
 
   private formatBytes(size: number): string {
@@ -814,6 +862,117 @@ struct Index {
           )
         )
 
+      // Interactive Draggable Split Divider Handle (drag to resize panes, double-tap to reset 50/50)
+      if (this.splitMode === 'h') {
+        Stack({ alignContent: Alignment.Center }) {
+          Row()
+            .width('100%')
+            .height(this.isDraggingSplit ? 3 : 2)
+            .backgroundColor(this.isDraggingSplit ? '#89B4FA' : '#3B3E54')
+          Row()
+            .width(48)
+            .height(6)
+            .borderRadius(3)
+            .backgroundColor(this.isDraggingSplit ? '#89B4FA' : '#6C7086')
+            .border({ width: 1, color: '#11111B' })
+          if (this.isDraggingSplit) {
+            Text(`${Math.round(this.splitRatio * 100)}% / ${100 - Math.round(this.splitRatio * 100)}%`)
+              .fontColor('#11111B')
+              .fontSize(10)
+              .fontFamily('monospace')
+              .fontWeight(FontWeight.Medium)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor('#E689B4FA')
+              .borderRadius(8)
+              .offset({ y: -22 })
+          }
+        }
+        .width('100%')
+        .height(30)
+        .position({ x: 0, y: Math.round(this.canvasHeightVp * this.splitRatio) })
+        .markAnchor({ x: 0, y: 15 })
+        .gesture(
+          GestureGroup(GestureMode.Exclusive,
+            TapGesture({ count: 2 })
+              .onAction(() => {
+                this.applySplitRatio(0.5);
+                this.showToast('Split reset · 50% / 50%');
+              }),
+            PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 1 })
+              .onActionStart(() => {
+                this.isDraggingSplit = true;
+                this.dragStartRatio = this.splitRatio;
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                if (this.canvasHeightVp > 0) {
+                  this.applySplitRatio(this.dragStartRatio + event.offsetY / this.canvasHeightVp);
+                }
+              })
+              .onActionEnd(() => {
+                this.isDraggingSplit = false;
+              })
+              .onActionCancel(() => {
+                this.isDraggingSplit = false;
+              })
+          )
+        )
+      }
+
+      if (this.splitMode === 'v') {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width(this.isDraggingSplit ? 3 : 2)
+            .height('100%')
+            .backgroundColor(this.isDraggingSplit ? '#89B4FA' : '#3B3E54')
+          Column()
+            .width(6)
+            .height(48)
+            .borderRadius(3)
+            .backgroundColor(this.isDraggingSplit ? '#89B4FA' : '#6C7086')
+            .border({ width: 1, color: '#11111B' })
+          if (this.isDraggingSplit) {
+            Text(`${Math.round(this.splitRatio * 100)}% / ${100 - Math.round(this.splitRatio * 100)}%`)
+              .fontColor('#11111B')
+              .fontSize(10)
+              .fontFamily('monospace')
+              .fontWeight(FontWeight.Medium)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor('#E689B4FA')
+              .borderRadius(8)
+              .offset({ y: -38 })
+          }
+        }
+        .width(30)
+        .height('100%')
+        .position({ x: Math.round(this.canvasWidthVp * this.splitRatio), y: 0 })
+        .markAnchor({ x: 15, y: 0 })
+        .gesture(
+          GestureGroup(GestureMode.Exclusive,
+            TapGesture({ count: 2 })
+              .onAction(() => {
+                this.applySplitRatio(0.5);
+                this.showToast('Split reset · 50% / 50%');
+              }),
+            PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 1 })
+              .onActionStart(() => {
+                this.isDraggingSplit = true;
+                this.dragStartRatio = this.splitRatio;
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                if (this.canvasWidthVp > 0) {
+                  this.applySplitRatio(this.dragStartRatio + event.offsetX / this.canvasWidthVp);
+                }
+              })
+              .onActionEnd(() => {
+                this.isDraggingSplit = false;
+              })
+              .onActionCancel(() => {
+                this.isDraggingSplit = false;
+              })
+          )
+        )
+      }
+
       // Subtle floating toast pill (selection copy / URL opened feedback)
       if (this.toastText.length > 0) {
         Text(this.toastText)
@@ -1026,12 +1185,12 @@ struct Index {
                 .padding({ left: 7, right: 7 })
                 .fontSize(10)
                 .fontFamily('monospace')
-                .fontColor('#BAC2DE')
-                .backgroundColor('#242638')
-                .border({ width: 1, color: '#34374E', radius: 6 })
+                .fontColor(this.splitMode === 'h' ? '#89B4FA' : '#BAC2DE')
+                .backgroundColor(this.splitMode === 'h' ? '#24304A' : '#242638')
+                .border({ width: 1, color: this.splitMode === 'h' ? '#89B4FA' : '#34374E', radius: 6 })
                 .onClick(() => {
                   ohmykitty.splitPane(false);
-                  this.isSplit = true;
+                  this.updateActiveTabSplit('h', this.splitMode === 'h' ? this.splitRatio : 0.5);
                   this.showConnectBar = false;
                 })
 
@@ -1040,16 +1199,16 @@ struct Index {
                 .padding({ left: 7, right: 7 })
                 .fontSize(10)
                 .fontFamily('monospace')
-                .fontColor('#BAC2DE')
-                .backgroundColor('#242638')
-                .border({ width: 1, color: '#34374E', radius: 6 })
+                .fontColor(this.splitMode === 'v' ? '#89B4FA' : '#BAC2DE')
+                .backgroundColor(this.splitMode === 'v' ? '#24304A' : '#242638')
+                .border({ width: 1, color: this.splitMode === 'v' ? '#89B4FA' : '#34374E', radius: 6 })
                 .onClick(() => {
                   ohmykitty.splitPane(true);
-                  this.isSplit = true;
+                  this.updateActiveTabSplit('v', this.splitMode === 'v' ? this.splitRatio : 0.5);
                   this.showConnectBar = false;
                 })
 
-              if (this.isSplit) {
+              if (this.splitMode !== 'none') {
                 Button('Single', { type: ButtonType.Normal })
                   .height(22)
                   .padding({ left: 7, right: 7 })
@@ -1060,7 +1219,7 @@ struct Index {
                   .border({ width: 1, color: '#5A3444', radius: 6 })
                   .onClick(() => {
                     ohmykitty.closeSplit();
-                    this.isSplit = false;
+                    this.updateActiveTabSplit('none', 0.5);
                   })
               }
             }
@@ -2018,5 +2177,15 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor('#1E1E2E')
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      const w = Number(newArea.width);
+      const h = Number(newArea.height);
+      if (w > 0) {
+        this.canvasWidthVp = w;
+      }
+      if (h > 0) {
+        this.canvasHeightVp = h;
+      }
+    })
   }
 }

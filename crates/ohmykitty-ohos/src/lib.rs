@@ -85,6 +85,7 @@ enum EngineMsg {
     SplitPane {
         vertical: bool,
     },
+    SetSplitRatio(f32),
     CloseSplit,
     FocusPaneAt {
         x_px: f32,
@@ -385,8 +386,10 @@ impl PaneState {
         if bytes == b"\x0c" {
             self.local_chars.clear();
             self.local_cursor = 0;
+            self.selection = None;
+            self.engine.scroll_to_bottom();
             let out = format!(
-                "\x1b[2J\x1b[H{}",
+                "\x1b[2J\x1b[3J\x1b[H{}",
                 format_starship_prompt(self.last_cols, self.label_id)
             );
             self.engine.feed_output(out.as_bytes());
@@ -487,8 +490,10 @@ impl PaneState {
                     self.engine.feed_output(out.as_bytes());
                 }
                 "clear" | "cls" => {
+                    self.selection = None;
+                    self.engine.scroll_to_bottom();
                     let out = format!(
-                        "\x1b[2J\x1b[H{}",
+                        "\x1b[2J\x1b[3J\x1b[H{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -553,6 +558,7 @@ impl PaneState {
 struct TabSession {
     id: u32,
     split_mode: SplitMode,
+    split_ratio: f32,
     panes: Vec<PaneState>,
     active_pane: usize,
 }
@@ -562,6 +568,7 @@ impl TabSession {
         Self {
             id,
             split_mode: SplitMode::None,
+            split_ratio: 0.5,
             panes: vec![PaneState::new(id, cols, rows, theme, custom_conf)],
             active_pane: 0,
         }
@@ -576,11 +583,14 @@ impl TabSession {
                 h: vh,
             }];
         }
-        let gap = 3u32;
+        let gap = 4u32;
+        let ratio = self.split_ratio.clamp(0.2, 0.8);
         match self.split_mode {
             SplitMode::Horizontal => {
-                let h1 = vh.saturating_sub(gap) / 2;
-                let h2 = vh.saturating_sub(gap + h1);
+                let usable = vh.saturating_sub(gap);
+                let h1 = ((usable as f32) * ratio).round() as u32;
+                let h1 = h1.clamp(1, usable.saturating_sub(1).max(1));
+                let h2 = usable.saturating_sub(h1);
                 vec![
                     PaneRect {
                         x: 0,
@@ -597,8 +607,10 @@ impl TabSession {
                 ]
             }
             SplitMode::Vertical => {
-                let w1 = vw.saturating_sub(gap) / 2;
-                let w2 = vw.saturating_sub(gap + w1);
+                let usable = vw.saturating_sub(gap);
+                let w1 = ((usable as f32) * ratio).round() as u32;
+                let w1 = w1.clamp(1, usable.saturating_sub(1).max(1));
+                let w2 = usable.saturating_sub(w1);
                 vec![
                     PaneRect {
                         x: 0,
@@ -1005,11 +1017,15 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::SplitPane { vertical } => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        tab.split_mode = if vertical {
+                        let next_mode = if vertical {
                             SplitMode::Vertical
                         } else {
                             SplitMode::Horizontal
                         };
+                        if tab.split_mode != next_mode {
+                            tab.split_ratio = 0.5;
+                        }
+                        tab.split_mode = next_mode;
                         if tab.panes.len() < 2 {
                             let new_pane = PaneState::new(
                                 tab.id * 10 + 2,
@@ -1028,6 +1044,15 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         needs_redraw = true;
                     }
                 }
+                EngineMsg::SetSplitRatio(ratio) => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        if tab.split_mode != SplitMode::None && tab.panes.len() > 1 {
+                            tab.split_ratio = ratio.clamp(0.2, 0.8);
+                            tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                            needs_redraw = true;
+                        }
+                    }
+                }
                 EngineMsg::CloseSplit => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         if tab.panes.len() > 1 {
@@ -1038,6 +1063,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             }
                         }
                         tab.split_mode = SplitMode::None;
+                        tab.split_ratio = 0.5;
                         tab.active_pane = 0;
                         tab.update_all_grids(viewport_w, viewport_h, &fonts);
                         needs_redraw = true;
@@ -1547,6 +1573,12 @@ pub fn close_tab(tab_id: u32) {
 #[napi]
 pub fn split_pane(vertical: bool) {
     let _ = engine_tx().send(EngineMsg::SplitPane { vertical });
+}
+
+/// Adjust active split pane ratio (`0.2`..=`0.8`, default `0.5`).
+#[napi]
+pub fn set_split_ratio(ratio: f64) {
+    let _ = engine_tx().send(EngineMsg::SetSplitRatio(ratio as f32));
 }
 
 /// Close the secondary split pane and restore single-pane fullscreen.
