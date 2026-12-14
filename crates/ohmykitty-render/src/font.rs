@@ -5,6 +5,9 @@ use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::Format;
 use swash::{FontRef, Metrics};
 
+/// Bundled JetBrains Mono Regular (SIL OFL 1.1) for pixel-identical monospace & ligatures.
+pub const BUNDLED_JETBRAINS_MONO: &[u8] = include_bytes!("../assets/JetBrainsMono-Regular.ttf");
+
 /// Cache key for the multi-font Glyph Atlas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlyphKey {

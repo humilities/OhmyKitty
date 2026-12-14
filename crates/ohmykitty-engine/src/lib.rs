@@ -3,7 +3,7 @@
 pub use ohmykitty_net::{
     AuthMethod, SshConfig, SshSessionHandle, TransportEvent, spawn_ssh_session,
 };
-pub use ohmykitty_render::{FontCollection, FontMetrics, GlRenderer};
+pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
 pub use ohmykitty_vt::{
     AlacrittyBackend, ColorPalette, GridSnapshot, Rgb, TerminalBackend, TerminalSize,
 };

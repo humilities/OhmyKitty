@@ -9,7 +9,7 @@ use glow::HasContext;
 use ohmykitty_vt::GridSnapshot;
 
 pub use atlas::GlyphAtlas;
-pub use font::{FontCollection, FontMetrics, GlyphKey};
+pub use font::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlyphKey};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -292,7 +292,14 @@ impl GlRenderer {
                         };
                         if let Some(entry) = unsafe { pipe.atlas.get_or_insert(gl, fonts, key) } {
                             if entry.width > 0.0 && entry.height > 0.0 {
-                                let gx = pad + col as f32 * metrics.cell_width + entry.left;
+                                let gx = if cell.wide {
+                                    // Center wide CJK glyph nicely inside 2 * cell_width
+                                    let slot_w = metrics.cell_width * 2.0;
+                                    pad + col as f32 * metrics.cell_width
+                                        + ((slot_w - entry.width) * 0.5).max(0.0)
+                                } else {
+                                    pad + col as f32 * metrics.cell_width + entry.left
+                                };
                                 let gy = y + metrics.baseline - entry.top;
                                 self.glyph_instances.push(GlyphInstance {
                                     rect: [gx, gy, entry.width, entry.height],

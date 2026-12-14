@@ -20,8 +20,8 @@ use glutin::prelude::*;
 use glutin::surface::{Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
 use ohmykitty_engine::{
-    AuthMethod, ENGINE_VERSION, FontCollection, SessionEngine, SshConfig, SshSessionHandle,
-    TransportEvent, spawn_ssh_session,
+    AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, SessionEngine, SshConfig,
+    SshSessionHandle, TransportEvent, spawn_ssh_session,
 };
 use raw_window_handle::HasWindowHandle;
 use winit::application::ApplicationHandler;
@@ -85,23 +85,11 @@ fn parse_cli() -> CliOptions {
 }
 
 fn load_system_fonts(font_size: f32) -> Result<FontCollection, String> {
-    let primary_candidates = [
-        r"C:\Windows\Fonts\CascadiaCode.ttf",
-        r"C:\Windows\Fonts\CascadiaMono.ttf",
-        r"C:\Windows\Fonts\consola.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    ];
     let fallback_candidates = [
         r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\simhei.ttf",
         r"C:\Windows\Fonts\simsun.ttc",
     ];
-
-    let primary = primary_candidates
-        .iter()
-        .find(|p| Path::new(p).exists())
-        .and_then(|p| std::fs::read(p).ok())
-        .ok_or_else(|| "No monospace font found on system".to_string())?;
 
     let mut fallbacks = Vec::new();
     for p in fallback_candidates {
@@ -113,7 +101,7 @@ fn load_system_fonts(font_size: f32) -> Result<FontCollection, String> {
         }
     }
 
-    FontCollection::new(primary, fallbacks, font_size)
+    FontCollection::new(BUNDLED_JETBRAINS_MONO.to_vec(), fallbacks, font_size)
 }
 
 struct GlState {

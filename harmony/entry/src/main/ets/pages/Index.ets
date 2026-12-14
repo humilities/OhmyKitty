@@ -17,13 +17,15 @@ struct Index {
   @State port: string = '22';
   @State username: string = 'root';
   @State password: string = '';
-  @State fontSizePx: number = 42;
+  @State activeTarget: string = 'local';
+  @State fontSizePx: number = 36;
 
   private readonly keys: VirtualKey[] = [
     { label: 'ESC', bytes: [0x1b] },
     { label: 'TAB', bytes: [0x09] },
     { label: 'CTRL', modifier: 'ctrl' },
     { label: 'ALT', modifier: 'alt' },
+    { label: '^C', bytes: [0x03] },
     { label: '↑', bytes: [0x1b, 0x5b, 0x41] },
     { label: '↓', bytes: [0x1b, 0x5b, 0x42] },
     { label: '←', bytes: [0x1b, 0x5b, 0x44] },
@@ -31,6 +33,7 @@ struct Index {
     { label: '|', bytes: [0x7c] },
     { label: '/', bytes: [0x2f] },
     { label: '-', bytes: [0x2d] },
+    { label: '~', bytes: [0x7e] },
   ];
 
   private dispatchCommittedText(text: string): void {
@@ -66,22 +69,58 @@ struct Index {
     }
   }
 
+  private adjustFontSize(delta: number): void {
+    this.fontSizePx = Math.min(64, Math.max(22, this.fontSizePx + delta));
+    ohmykitty.setFontSize(this.fontSizePx);
+  }
+
   build() {
     Column() {
-      // Top minimal Kitty-style bar
-      Row() {
-        Text(`OhmyKitty v${ohmykitty.engineVersion()}`)
+      // Minimalist Kitty-style top session bar
+      Row({ space: 8 }) {
+        Circle({ width: 7, height: 7 })
+          .fill(this.activeTarget === 'local' ? '#A6E3A1' : '#89B4FA')
+
+        Text('ohmykitty')
           .fontColor('#CDD6F4')
-          .fontSize(14)
+          .fontSize(13)
+          .fontWeight(FontWeight.Bold)
+          .fontFamily('monospace')
+
+        Text(this.activeTarget)
+          .fontColor('#6C7086')
+          .fontSize(11)
+          .fontFamily('monospace')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
+        Button('A-', { type: ButtonType.Normal })
+          .height(26)
+          .padding({ left: 8, right: 8 })
+          .fontSize(11)
+          .fontColor('#BAC2DE')
+          .backgroundColor('#1E1E2E')
+          .border({ width: 1, color: '#313244', radius: 6 })
+          .onClick(() => this.adjustFontSize(-3))
+
+        Button('A+', { type: ButtonType.Normal })
+          .height(26)
+          .padding({ left: 8, right: 8 })
+          .fontSize(11)
+          .fontColor('#BAC2DE')
+          .backgroundColor('#1E1E2E')
+          .border({ width: 1, color: '#313244', radius: 6 })
+          .onClick(() => this.adjustFontSize(3))
+
+        Button(this.showConnectBar ? 'Close' : 'SSH', { type: ButtonType.Normal })
+          .height(26)
+          .padding({ left: 10, right: 10 })
+          .fontSize(11)
           .fontWeight(FontWeight.Medium)
-
-        Blank()
-
-        Button(this.showConnectBar ? 'Hide SSH' : 'SSH')
-          .height(28)
-          .fontSize(12)
-          .backgroundColor('#313244')
-          .fontColor('#89B4FA')
+          .fontColor(this.showConnectBar ? '#11111B' : '#89B4FA')
+          .backgroundColor(this.showConnectBar ? '#89B4FA' : '#1E1E2E')
+          .border({ width: 1, color: '#313244', radius: 6 })
           .onClick(() => {
             this.showConnectBar = !this.showConnectBar;
           })
@@ -89,68 +128,81 @@ struct Index {
       .width('100%')
       .height(40)
       .padding({ left: 12, right: 12 })
-      .backgroundColor('#181825')
+      .backgroundColor('#11111B')
+      .border({ width: { bottom: 1 }, color: '#262637' })
 
-      // Collapsible Quick SSH Connection Panel
+      // Collapsible SSH Connection Drawer
       if (this.showConnectBar) {
-        Column({ space: 6 }) {
-          Row({ space: 6 }) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
             TextInput({ placeholder: 'Host / IP', text: this.host })
               .layoutWeight(3)
               .height(34)
               .fontSize(13)
               .fontColor('#CDD6F4')
               .placeholderColor('#6C7086')
-              .backgroundColor('#313244')
+              .backgroundColor('#1E1E2E')
+              .border({ width: 1, color: '#313244', radius: 6 })
               .onChange((v) => { this.host = v; })
+
             TextInput({ placeholder: '22', text: this.port })
               .layoutWeight(1)
               .height(34)
               .fontSize(13)
               .fontColor('#CDD6F4')
-              .backgroundColor('#313244')
+              .backgroundColor('#1E1E2E')
+              .border({ width: 1, color: '#313244', radius: 6 })
               .onChange((v) => { this.port = v; })
           }
-          Row({ space: 6 }) {
+
+          Row({ space: 8 }) {
             TextInput({ placeholder: 'User', text: this.username })
               .layoutWeight(1)
               .height(34)
               .fontSize(13)
               .fontColor('#CDD6F4')
-              .backgroundColor('#313244')
+              .placeholderColor('#6C7086')
+              .backgroundColor('#1E1E2E')
+              .border({ width: 1, color: '#313244', radius: 6 })
               .onChange((v) => { this.username = v; })
+
             TextInput({ placeholder: 'Password', text: this.password })
               .type(InputType.Password)
               .layoutWeight(1)
               .height(34)
               .fontSize(13)
               .fontColor('#CDD6F4')
-              .backgroundColor('#313244')
+              .placeholderColor('#6C7086')
+              .backgroundColor('#1E1E2E')
+              .border({ width: 1, color: '#313244', radius: 6 })
               .onChange((v) => { this.password = v; })
-            Button('Connect')
+
+            Button('Connect', { type: ButtonType.Normal })
               .height(34)
-              .fontSize(13)
+              .padding({ left: 12, right: 12 })
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
               .backgroundColor('#A6E3A1')
-              .fontColor('#1E1E2E')
+              .fontColor('#11111B')
+              .borderRadius(6)
               .onClick(() => {
-                if (this.host.trim().length > 0) {
-                  ohmykitty.connectSsh(
-                    this.host.trim(),
-                    parseInt(this.port, 10) || 22,
-                    this.username.trim() || 'root',
-                    this.password
-                  );
+                const h = this.host.trim();
+                const u = this.username.trim() || 'root';
+                if (h.length > 0) {
+                  ohmykitty.connectSsh(h, parseInt(this.port, 10) || 22, u, this.password);
+                  this.activeTarget = `${u}@${h}`;
                   this.showConnectBar = false;
                 }
               })
           }
         }
         .width('100%')
-        .padding(8)
+        .padding({ left: 12, right: 12, top: 8, bottom: 10 })
         .backgroundColor('#181825')
+        .border({ width: { bottom: 1 }, color: '#313244' })
       }
 
-      // Main OpenGL ES 3.0 Terminal Surface
+      // Main OpenGL ES 3.0 Terminal Canvas
       Stack() {
         XComponent({
           id: 'ohmykitty_surface',
@@ -162,7 +214,7 @@ struct Index {
           .gesture(
             PinchGesture({ fingers: 2 })
               .onActionUpdate((event: GestureEvent) => {
-                const next = Math.min(72, Math.max(24, this.fontSizePx * (event.scale > 1 ? 1.02 : 0.98)));
+                const next = Math.min(64, Math.max(22, this.fontSizePx * (event.scale > 1 ? 1.015 : 0.985)));
                 this.fontSizePx = next;
                 ohmykitty.setFontSize(this.fontSizePx);
               })
@@ -172,76 +224,95 @@ struct Index {
       .width('100%')
       .backgroundColor('#1E1E2E')
 
-      // IME Input Bar + One-shot Virtual Modifier Key Bar
-      Row({ space: 6 }) {
-        TextInput({ placeholder: '输入命令 / 中文...', text: this.imeBuffer })
-          .layoutWeight(1)
-          .height(36)
-          .fontSize(14)
-          .fontColor('#CDD6F4')
-          .placeholderColor('#6C7086')
-          .backgroundColor('#313244')
-          .enterKeyType(EnterKeyType.Send)
-          .onChange((val: string) => {
-            if (val.length > 0) {
-              this.dispatchCommittedText(val);
-              this.imeBuffer = '';
-            }
-          })
-          .onSubmit(() => {
-            ohmykitty.sendRawBytes([0x0d]); // CR
-          })
-
-        Button('⌫')
-          .height(36)
-          .width(44)
-          .backgroundColor('#313244')
-          .fontColor('#F38BA8')
-          .onClick(() => {
-            ohmykitty.sendRawBytes([0x7f]);
-          })
-
-        Button('↵')
-          .height(36)
-          .width(44)
-          .backgroundColor('#313244')
-          .fontColor('#A6E3A1')
-          .onClick(() => {
-            ohmykitty.sendRawBytes([0x0d]);
-          })
-      }
-      .width('100%')
-      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-      .backgroundColor('#181825')
-
-      Scroll() {
-        Row({ space: 6 }) {
-          ForEach(this.keys, (k: VirtualKey) => {
-            Button(k.label)
-              .height(32)
-              .fontSize(12)
-              .backgroundColor(
-                (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
-                  ? '#89B4FA'
-                  : '#313244'
-              )
-              .fontColor(
-                (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
-                  ? '#1E1E2E'
-                  : '#CDD6F4'
-              )
-              .onClick(() => this.onVirtualKeyClick(k))
-          })
+      // Bottom Sleek Keycap Accessory Dock
+      Column({ space: 6 }) {
+        Scroll() {
+          Row({ space: 5 }) {
+            ForEach(this.keys, (k: VirtualKey) => {
+              Button(k.label, { type: ButtonType.Normal })
+                .height(30)
+                .padding({ left: 10, right: 10 })
+                .fontSize(11)
+                .fontFamily('monospace')
+                .fontWeight(FontWeight.Medium)
+                .backgroundColor(
+                  (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
+                    ? '#89B4FA'
+                    : '#1E1E2E'
+                )
+                .fontColor(
+                  (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
+                    ? '#11111B'
+                    : '#CDD6F4'
+                )
+                .border({
+                  width: 1,
+                  color: (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
+                    ? '#89B4FA'
+                    : '#313244',
+                  radius: 6
+                })
+                .onClick(() => this.onVirtualKeyClick(k))
+            })
+          }
+          .padding({ left: 10, right: 10 })
         }
-        .padding({ left: 8, right: 8, bottom: 6 })
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+
+        Row({ space: 6 }) {
+          TextInput({ placeholder: 'Type command / 中文...', text: this.imeBuffer })
+            .layoutWeight(1)
+            .height(34)
+            .fontSize(13)
+            .fontColor('#CDD6F4')
+            .placeholderColor('#6C7086')
+            .backgroundColor('#1E1E2E')
+            .border({ width: 1, color: '#313244', radius: 6 })
+            .enterKeyType(EnterKeyType.Send)
+            .onChange((val: string) => {
+              if (val.length > 0) {
+                this.dispatchCommittedText(val);
+                this.imeBuffer = '';
+              }
+            })
+            .onSubmit(() => {
+              ohmykitty.sendRawBytes([0x0d]);
+            })
+
+          Button('⌫', { type: ButtonType.Normal })
+            .height(34)
+            .width(42)
+            .fontSize(14)
+            .backgroundColor('#1E1E2E')
+            .fontColor('#F38BA8')
+            .border({ width: 1, color: '#313244', radius: 6 })
+            .onClick(() => {
+              ohmykitty.sendRawBytes([0x7f]);
+            })
+
+          Button('↵', { type: ButtonType.Normal })
+            .height(34)
+            .width(42)
+            .fontSize(14)
+            .backgroundColor('#1E1E2E')
+            .fontColor('#A6E3A1')
+            .border({ width: 1, color: '#313244', radius: 6 })
+            .onClick(() => {
+              ohmykitty.sendRawBytes([0x0d]);
+            })
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10 })
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
       .width('100%')
-      .backgroundColor('#181825')
+      .padding({ top: 7, bottom: 8 })
+      .backgroundColor('#11111B')
+      .border({ width: { top: 1 }, color: '#262637' })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#1E1E2E')
+    .backgroundColor('#11111B')
   }
 }

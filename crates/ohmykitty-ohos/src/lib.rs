@@ -12,8 +12,8 @@ use napi_derive_ohos::{module_exports, napi};
 use napi_ohos::bindgen_prelude::Object;
 use napi_ohos::Env;
 use ohmykitty_engine::{
-    AuthMethod, ENGINE_VERSION, FontCollection, SessionEngine, SshConfig, SshSessionHandle,
-    TransportEvent, spawn_ssh_session,
+    AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, SessionEngine, SshConfig,
+    SshSessionHandle, TransportEvent, spawn_ssh_session,
 };
 use ohos_xcomponent_binding::{WindowRaw, XComponent, XComponentRaw};
 
@@ -55,23 +55,11 @@ fn engine_tx() -> &'static Sender<EngineMsg> {
 }
 
 fn load_harmony_fonts(font_size: f32) -> Option<FontCollection> {
-    let primary_candidates = [
-        "/system/fonts/HarmonyOS_Sans_Mono.ttf",
-        "/system/fonts/RobotoMono-Regular.ttf",
-        "/system/fonts/DroidSansMono.ttf",
-        "/system/fonts/HarmonyOS_Sans_SC.ttf",
-        "/system/fonts/HarmonyOS_Sans_Regular.ttf",
-    ];
     let fallback_candidates = [
         "/system/fonts/HarmonyOS_Sans_SC.ttf",
         "/system/fonts/NotoSansCJK-Regular.ttc",
         "/system/fonts/HarmonyOS_Sans_Regular.ttf",
     ];
-
-    let primary = primary_candidates
-        .iter()
-        .find(|p| Path::new(p).exists())
-        .and_then(|p| std::fs::read(p).ok())?;
 
     let mut fallbacks = Vec::new();
     for p in fallback_candidates {
@@ -83,18 +71,36 @@ fn load_harmony_fonts(font_size: f32) -> Option<FontCollection> {
         }
     }
 
-    FontCollection::new(primary, fallbacks, font_size).ok()
+    FontCollection::new(BUNDLED_JETBRAINS_MONO.to_vec(), fallbacks, font_size).ok()
 }
 
-fn seed_welcome_banner(engine: &mut SessionEngine) {
+fn seed_welcome_banner(engine: &mut SessionEngine, cols: usize) {
+    let inner_w = cols.saturating_sub(4).clamp(24, 46);
+    let line = "─".repeat(inner_w);
+    let title = format!("  OhmyKitty v{ENGINE_VERSION} · HarmonyOS GPU");
+    let pad_len = inner_w.saturating_sub(title.chars().count());
+    let pad = " ".repeat(pad_len);
+
     let mut banner = String::new();
-    banner.push_str("\x1b[1;38;2;137;180;250m╭──────────────────────────────────────────╮\r\n");
-    banner.push_str("│  \x1b[1;38;2;245;194;231mOhmyKitty\x1b[0m \x1b[38;2;166;227;161mv");
-    banner.push_str(ENGINE_VERSION);
-    banner.push_str("\x1b[0m — HarmonyOS NEXT GPU   \x1b[1;38;2;137;180;250m│\r\n");
-    banner.push_str("╰──────────────────────────────────────────╯\x1b[0m\r\n\r\n");
-    banner.push_str("\x1b[38;2;148;226;213m你好，鸿蒙！OpenGL ES 3.0 渲染管线已就绪。\x1b[0m\r\n");
-    banner.push_str("\x1b[38;2;249;226;175mLigatures:\x1b[0m fn() -> Result { a != b => ok }\r\n\r\n");
+    banner.push_str("\x1b[2J\x1b[H");
+    banner.push_str(&format!("\x1b[38;2;137;180;250m╭{line}╮\r\n"));
+    banner.push_str(&format!(
+        "│\x1b[1;38;2;245;194;231m{title}\x1b[0m{pad}\x1b[38;2;137;180;250m│\r\n"
+    ));
+    banner.push_str(&format!("╰{line}╯\x1b[0m\r\n\r\n"));
+
+    banner.push_str("\x1b[38;2;148;226;213m你好，鸿蒙 NEXT！OpenGL ES 3.0 渲染就绪\x1b[0m\r\n");
+    banner.push_str("\x1b[38;2;249;226;175mLigatures:\x1b[0m fn() -> Result { a != b => a === b }\r\n\r\n");
+
+    let bar_len = cols.saturating_sub(4).clamp(16, 40);
+    banner.push_str(" ");
+    for i in 0..bar_len {
+        let r = (137 + (108 * i / bar_len.max(1))) as u8;
+        let g = (180 - (40 * i / bar_len.max(1))) as u8;
+        let b = (250 - (80 * i / bar_len.max(1))) as u8;
+        banner.push_str(&format!("\x1b[48;2;{r};{g};{b}m "));
+    }
+    banner.push_str("\x1b[0m\r\n\r\n");
     banner.push_str("\x1b[38;2;166;227;161mohmykitty\x1b[0m \x1b[38;2;137;180;250m~ ❯\x1b[0m ");
     engine.feed_output(banner.as_bytes());
 }
@@ -107,17 +113,16 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
         .expect("failed to build tokio runtime");
 
     let mut egl_ctx: Option<OhosEglContext> = None;
-    let mut fonts = load_harmony_fonts(42.0); // ~14sp at 3x mobile density
-    let mut engine = SessionEngine::new(60, 24);
+    let mut fonts = load_harmony_fonts(36.0);
+    let mut engine = SessionEngine::new(54, 24);
     let mut ssh_handle: Option<SshSessionHandle> = None;
     let mut net_rx: Option<Receiver<TransportEvent>> = None;
     let mut viewport_w: u32 = 1080;
     let mut viewport_h: u32 = 1920;
-    let mut last_cols: usize = 60;
+    let mut last_cols: usize = 54;
     let mut last_rows: usize = 24;
     let mut needs_redraw = false;
-
-    seed_welcome_banner(&mut engine);
+    let mut banner_seeded = false;
 
     let update_grid = |viewport_w: u32,
                        viewport_h: u32,
@@ -183,6 +188,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             &mut last_cols,
                             &mut last_rows,
                         );
+                        if !banner_seeded {
+                            seed_welcome_banner(&mut engine, last_cols);
+                            banner_seeded = true;
+                        }
                         needs_redraw = true;
                     }
                 }
@@ -267,6 +276,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             &mut last_cols,
                             &mut last_rows,
                         );
+                        if !banner_seeded {
+                            seed_welcome_banner(&mut engine, last_cols);
+                            banner_seeded = true;
+                        }
                         needs_redraw = true;
                     }
                 }
