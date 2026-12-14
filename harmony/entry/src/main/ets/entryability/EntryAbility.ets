@@ -1,19 +1,49 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 
 const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
+  private keyboardListenerAttached: boolean = false;
+  private suspendDelayId: number = -1;
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onCreate');
   }
 
   onDestroy(): void {
+    this.releaseBackgroundKeepAlive();
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onDestroy');
   }
 
-  private keyboardListenerAttached: boolean = false;
+  private requestBackgroundKeepAlive(): void {
+    if (this.suspendDelayId >= 0) {
+      return;
+    }
+    try {
+      const info = backgroundTaskManager.requestSuspendDelay('OhmyKitty SSH session keep-alive', () => {
+        this.releaseBackgroundKeepAlive();
+      });
+      this.suspendDelayId = info.requestId;
+      hilog.info(DOMAIN, 'OhmyKitty', 'Acquired background suspend delay id=%{public}d', this.suspendDelayId);
+    } catch (err) {
+      hilog.warn(DOMAIN, 'OhmyKitty', 'Background keep-alive unavailable: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  private releaseBackgroundKeepAlive(): void {
+    if (this.suspendDelayId < 0) {
+      return;
+    }
+    try {
+      backgroundTaskManager.cancelSuspendDelay(this.suspendDelayId);
+    } catch (_) {
+      // ignore
+    }
+    this.suspendDelayId = -1;
+  }
 
   private applyImmersiveFullscreen(mainWindow: window.Window): void {
     try {
@@ -64,10 +94,12 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    this.releaseBackgroundKeepAlive();
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onForeground');
   }
 
   onBackground(): void {
+    this.requestBackgroundKeepAlive();
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onBackground');
   }
 }

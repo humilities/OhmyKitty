@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import ohmykitty from 'libohmykitty_ohos.so';
 import { AuthType, HostProfile, HostStore } from '../model/HostStore';
 import { KeyVault } from '../model/KeyVault';
@@ -7,12 +8,18 @@ interface VirtualKey {
   label: string;
   bytes?: number[];
   modifier?: 'ctrl' | 'alt';
+  action?: 'paste';
 }
 
 interface ThemePreset {
   id: string;
   label: string;
   swatch: string;
+}
+
+interface TabItem {
+  id: number;
+  label: string;
 }
 
 const IME_SENTINEL: string = ' ';
@@ -39,7 +46,8 @@ struct Index {
   @State password: string = '';
   @State privateKeyPem: string = '';
 
-  @State activeTarget: string = 'local';
+  @State tabs: TabItem[] = [{ id: 1, label: 'local' }];
+  @State activeTabId: number = 1;
   @State activeTheme: string = 'catppuccin';
   @State kittyKeyboard: boolean = false;
   @State fontSizePx: number = 36;
@@ -61,7 +69,10 @@ struct Index {
     { label: 'TAB', bytes: [0x09] },
     { label: 'CTRL', modifier: 'ctrl' },
     { label: 'ALT', modifier: 'alt' },
+    { label: 'PASTE', action: 'paste' },
     { label: '^C', bytes: [0x03] },
+    { label: '^D', bytes: [0x04] },
+    { label: '^L', bytes: [0x0c] },
     { label: '↑', bytes: [0x1b, 0x5b, 0x41] },
     { label: '↓', bytes: [0x1b, 0x5b, 0x42] },
     { label: '←', bytes: [0x1b, 0x5b, 0x44] },
@@ -85,6 +96,70 @@ struct Index {
       }
     } catch (_) {
       this.savedHosts = [];
+    }
+  }
+
+  private activeTabLabel(): string {
+    const found = this.tabs.find((t) => t.id === this.activeTabId);
+    return found ? found.label : 'local';
+  }
+
+  private updateActiveTabLabel(label: string): void {
+    this.tabs = this.tabs.map((t) => {
+      if (t.id === this.activeTabId) {
+        return { id: t.id, label: label };
+      }
+      return t;
+    });
+  }
+
+  private onCreateTab(): void {
+    const newId = ohmykitty.createTab();
+    this.tabs = [...this.tabs, { id: newId, label: `tab#${newId}` }];
+    this.activeTabId = newId;
+  }
+
+  private onSwitchTab(id: number): void {
+    this.activeTabId = id;
+    ohmykitty.switchTab(id);
+  }
+
+  private onCloseTab(id: number): void {
+    if (this.tabs.length <= 1) {
+      return;
+    }
+    ohmykitty.closeTab(id);
+    const remaining = this.tabs.filter((t) => t.id !== id);
+    this.tabs = remaining;
+    if (this.activeTabId === id && remaining.length > 0) {
+      this.activeTabId = remaining[remaining.length - 1].id;
+    }
+  }
+
+  private async pasteFromClipboard(): Promise<void> {
+    try {
+      const pb = pasteboard.getSystemPasteboard();
+      const data = await pb.getData();
+      const text = data.getPrimaryText();
+      if (text && text.length > 0) {
+        ohmykitty.sendInput(text);
+      }
+    } catch (_) {
+      this.statusNotice = 'Clipboard empty or unavailable';
+    }
+  }
+
+  private async copyScreenToClipboard(): Promise<void> {
+    try {
+      const text = ohmykitty.copyVisibleText();
+      if (text.length > 0) {
+        const pb = pasteboard.getSystemPasteboard();
+        const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+        await pb.setData(data);
+        this.statusNotice = 'Copied terminal screen to clipboard';
+      }
+    } catch (_) {
+      this.statusNotice = 'Copy failed';
     }
   }
 
@@ -170,8 +245,20 @@ struct Index {
       this.altActive = !this.altActive;
       return;
     }
+    if (key.action === 'paste') {
+      this.pasteFromClipboard();
+      return;
+    }
     if (key.bytes) {
-      ohmykitty.sendRawBytes(key.bytes);
+      if (this.altActive && key.bytes[0] !== 0x1b) {
+        ohmykitty.sendRawBytes([0x1b, ...key.bytes]);
+        this.altActive = false;
+      } else {
+        ohmykitty.sendRawBytes(key.bytes);
+      }
+      if (this.ctrlActive) {
+        this.ctrlActive = false;
+      }
     }
   }
 
@@ -189,7 +276,7 @@ struct Index {
       } else {
         ohmykitty.connectSsh(profile.host, profile.port, profile.username, secret);
       }
-      this.activeTarget = `${profile.username}@${profile.host}`;
+      this.updateActiveTabLabel(`${profile.username}@${profile.host}`);
       this.statusNotice = '';
       this.showConnectBar = false;
       this.hideKeyboard();
@@ -238,7 +325,7 @@ struct Index {
       ohmykitty.connectSsh(h, p, u, rawSecret);
     }
 
-    this.activeTarget = `${u}@${h}`;
+    this.updateActiveTabLabel(`${u}@${h}`);
     this.aliasName = '';
     this.password = '';
     this.privateKeyPem = '';
@@ -278,7 +365,6 @@ struct Index {
           this.keyboardVisible = false;
         })
         .onChange((val: string, previewText?: PreviewText) => {
-          // Wait while Chinese/symbol IME is still composing pre-edit text
           if (previewText && previewText.value.length > 0) {
             return;
           }
@@ -286,7 +372,6 @@ struct Index {
             return;
           }
           if (val.length === 0) {
-            // Sentinel was deleted -> user pressed Backspace on soft keyboard
             ohmykitty.sendRawBytes([0x7f]);
             this.imeBuffer = IME_SENTINEL;
             return;
@@ -308,7 +393,7 @@ struct Index {
           this.showKeyboard();
         })
 
-      // Main 100% Fullscreen Terminal Canvas (fills entire screen edge-to-edge)
+      // Main 100% Fullscreen Terminal Canvas
       XComponent({
         id: 'ohmykitty_surface',
         type: XComponentType.SURFACE,
@@ -349,12 +434,12 @@ struct Index {
           )
         )
 
-      // Floating Frosted Capsule Dock (inset from screen edges to avoid side-back & bottom-home gestures)
+      // Floating Frosted Capsule Dock (glides smoothly above soft keyboard)
       if (this.dockExpanded) {
         Row({ space: 5 }) {
-          Button('SSH', { type: ButtonType.Normal })
+          Button(`T${this.activeTabId}`, { type: ButtonType.Normal })
             .height(30)
-            .padding({ left: 9, right: 9 })
+            .padding({ left: 8, right: 8 })
             .fontSize(11)
             .fontFamily('monospace')
             .fontWeight(FontWeight.Medium)
@@ -370,7 +455,7 @@ struct Index {
 
           Button('KB', { type: ButtonType.Normal })
             .height(30)
-            .padding({ left: 9, right: 9 })
+            .padding({ left: 8, right: 8 })
             .fontSize(11)
             .fontFamily('monospace')
             .fontWeight(FontWeight.Medium)
@@ -384,7 +469,7 @@ struct Index {
               ForEach(this.keys, (k: VirtualKey) => {
                 Button(k.label, { type: ButtonType.Normal })
                   .height(30)
-                  .padding({ left: 10, right: 10 })
+                  .padding({ left: 9, right: 9 })
                   .fontSize(11)
                   .fontFamily('monospace')
                   .fontWeight(FontWeight.Medium)
@@ -396,7 +481,7 @@ struct Index {
                   .fontColor(
                     (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
                       ? '#11111B'
-                      : '#CDD6F4'
+                      : (k.action === 'paste' ? '#F9E2AF' : '#CDD6F4')
                   )
                   .borderRadius(9)
                   .onClick(() => this.onVirtualKeyClick(k))
@@ -429,7 +514,6 @@ struct Index {
         .border({ width: 1, color: '#45475A', radius: 15 })
         .shadow({ radius: 18, color: '#80000000', offsetX: 0, offsetY: 6 })
       } else {
-        // Collapsed mini floating trigger pill (glides above keyboard too!)
         Button('⌘', { type: ButtonType.Normal })
           .width(40)
           .height(34)
@@ -446,17 +530,17 @@ struct Index {
           })
       }
 
-      // Floating Frosted SSH Host Manager & HUKS Key Vault Drawer
+      // Floating Frosted Control Drawer: Multi-Tab + Themes + HUKS Hosts
       if (this.showConnectBar) {
         Column({ space: 10 }) {
           // Drawer Header
-          Row({ space: 8 }) {
+          Row({ space: 6 }) {
             Row()
               .width(6)
               .height(6)
               .borderRadius(3)
-              .backgroundColor(this.activeTarget === 'local' ? '#A6E3A1' : '#89B4FA')
-            Text(`Hosts · ${this.activeTarget}`)
+              .backgroundColor(this.activeTabLabel() === 'local' ? '#A6E3A1' : '#89B4FA')
+            Text(this.activeTabLabel())
               .fontColor('#CDD6F4')
               .fontSize(12)
               .fontFamily('monospace')
@@ -464,7 +548,18 @@ struct Index {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
 
-            if (this.activeTarget !== 'local') {
+            Button('Copy', { type: ButtonType.Normal })
+              .height(24)
+              .padding({ left: 7, right: 7 })
+              .fontSize(10)
+              .fontColor('#F9E2AF')
+              .backgroundColor('#1E1E2E')
+              .border({ width: 1, color: '#313244', radius: 5 })
+              .onClick(() => {
+                this.copyScreenToClipboard();
+              })
+
+            if (this.activeTabLabel() !== 'local' && !this.activeTabLabel().startsWith('tab#')) {
               Button('Disc', { type: ButtonType.Normal })
                 .height(24)
                 .padding({ left: 7, right: 7 })
@@ -474,13 +569,13 @@ struct Index {
                 .border({ width: 1, color: '#313244', radius: 5 })
                 .onClick(() => {
                   ohmykitty.disconnectSsh();
-                  this.activeTarget = 'local';
+                  this.updateActiveTabLabel('local');
                 })
             }
 
             Button('A-', { type: ButtonType.Normal })
               .height(24)
-              .padding({ left: 7, right: 7 })
+              .padding({ left: 6, right: 6 })
               .fontSize(11)
               .fontColor('#BAC2DE')
               .backgroundColor('#1E1E2E')
@@ -489,7 +584,7 @@ struct Index {
 
             Button('A+', { type: ButtonType.Normal })
               .height(24)
-              .padding({ left: 7, right: 7 })
+              .padding({ left: 6, right: 6 })
               .fontSize(11)
               .fontColor('#BAC2DE')
               .backgroundColor('#1E1E2E')
@@ -509,9 +604,48 @@ struct Index {
               })
           }
 
+          // Multi-Tab Strip
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(this.tabs, (tab: TabItem) => {
+                Row({ space: 4 }) {
+                  Text(`#${tab.id} ${tab.label}`)
+                    .fontSize(11)
+                    .fontFamily('monospace')
+                    .fontColor(this.activeTabId === tab.id ? '#11111B' : '#CDD6F4')
+                    .onClick(() => this.onSwitchTab(tab.id))
+                  if (this.tabs.length > 1) {
+                    Text('✕')
+                      .fontSize(10)
+                      .fontColor(this.activeTabId === tab.id ? '#11111B' : '#F38BA8')
+                      .padding({ left: 2 })
+                      .onClick(() => this.onCloseTab(tab.id))
+                  }
+                }
+                .height(26)
+                .padding({ left: 8, right: 8 })
+                .backgroundColor(this.activeTabId === tab.id ? '#A6E3A1' : '#1E1E2E')
+                .border({ width: 1, color: '#313244', radius: 6 })
+              })
+
+              Button('+ Tab', { type: ButtonType.Normal })
+                .height(26)
+                .padding({ left: 8, right: 8 })
+                .fontSize(11)
+                .fontFamily('monospace')
+                .fontColor('#89B4FA')
+                .backgroundColor('#1E1E2E')
+                .border({ width: 1, color: '#45475A', radius: 6 })
+                .onClick(() => this.onCreateTab())
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+
           if (this.statusNotice.length > 0) {
             Text(this.statusNotice)
-              .fontColor('#F38BA8')
+              .fontColor('#A6E3A1')
               .fontSize(11)
               .width('100%')
           }
@@ -607,10 +741,10 @@ struct Index {
                 })
               }
             }
-            .constraintSize({ maxHeight: 200 })
+            .constraintSize({ maxHeight: 180 })
           }
 
-          // Add Host / Quick Connect Form (shown when + Host clicked OR list is empty)
+          // Add Host Form
           if (this.showAddForm || this.savedHosts.length === 0) {
             Column({ space: 8 }) {
               Row({ space: 8 }) {
