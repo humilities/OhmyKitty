@@ -1,0 +1,6 @@
+{
+  "name": "libohmykitty_ohos.so",
+  "types": "./index.d.ts",
+  "version": "0.1.0",
+  "description": "OhmyKitty Rust NAPI + XComponent GPU Terminal Engine"
+}

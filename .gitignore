@@ -18,8 +18,7 @@ harmony/local.properties
 *.app
 
 # Native build artifacts copied into HarmonyOS libs
-# (uncomment if generated via CI/build script)
-# harmony/entry/libs/**/*.so
+harmony/entry/libs/**/*.so
 
 # OS & Editors
 .DS_Store
