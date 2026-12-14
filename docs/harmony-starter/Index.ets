@@ -21,7 +21,6 @@ struct Index {
   @State fontSizePx: number = 36;
 
   private lastPanY: number = 0;
-  private imeController: TextInputController = new TextInputController();
 
   private readonly keys: VirtualKey[] = [
     { label: 'ESC', bytes: [0x1b] },
@@ -90,9 +89,9 @@ struct Index {
   }
 
   build() {
-    Stack({ alignContent: Alignment.TopCenter }) {
+    Stack({ alignContent: Alignment.Top }) {
       // Nearly-invisible focusable IME proxy (opacity 0.01 ensures ArkUI reliably attaches soft keyboard)
-      TextInput({ text: this.imeBuffer, controller: this.imeController })
+      TextInput({ text: this.imeBuffer })
         .id('ohmykitty_ime')
         .width(24)
         .height(24)
@@ -228,8 +227,11 @@ struct Index {
       if (this.showConnectBar) {
         Column({ space: 8 }) {
           Row({ space: 8 }) {
-            Circle({ width: 6, height: 6 })
-              .fill(this.activeTarget === 'local' ? '#A6E3A1' : '#89B4FA')
+            Row()
+              .width(6)
+              .height(6)
+              .borderRadius(3)
+              .backgroundColor(this.activeTarget === 'local' ? '#A6E3A1' : '#89B4FA')
             Text(`OhmyKitty · ${this.activeTarget}`)
               .fontColor('#CDD6F4')
               .fontSize(12)
