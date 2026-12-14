@@ -1,0 +1,13 @@
+[package]
+name = "ohmykitty-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glow.workspace = true
+log.workspace = true
+ohmykitty-vt.workspace = true
+rustybuzz.workspace = true
+swash.workspace = true
+thiserror.workspace = true

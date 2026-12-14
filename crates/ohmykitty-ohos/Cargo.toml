@@ -1,0 +1,16 @@
+[package]
+name = "ohmykitty-ohos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi-derive-ohos = "1"
+napi-ohos = "1"
+ohmykitty-engine.workspace = true
+
+[build-dependencies]
+napi-build-ohos = "1"

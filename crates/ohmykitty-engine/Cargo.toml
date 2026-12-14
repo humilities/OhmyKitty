@@ -1,0 +1,13 @@
+[package]
+name = "ohmykitty-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+crossbeam-channel.workspace = true
+log.workspace = true
+ohmykitty-net.workspace = true
+ohmykitty-render.workspace = true
+ohmykitty-vt.workspace = true
+tokio.workspace = true

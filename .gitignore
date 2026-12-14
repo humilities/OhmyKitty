@@ -1,6 +1,7 @@
 # Rust
 /target/
 **/target/
+crates/ohmykitty-ohos/dist/
 **/*.rs.bk
 *.pdb
 

@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ohmykitty-vt",
+    "crates/ohmykitty-net",
+    "crates/ohmykitty-render",
+    "crates/ohmykitty-engine",
+    "crates/ohmykitty-desktop",
+    "crates/ohmykitty-ohos",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/humilities/OhmyKitty"
+
+[workspace.dependencies]
+alacritty_terminal = "0.25"
+crossbeam-channel = "0.5"
+glow = "0.16"
+log = "0.4"
+russh = { version = "0.54", default-features = false, features = ["flate2", "ring", "rsa"] }
+rustybuzz = "0.20"
+swash = "0.2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+
+# Internal workspace crates
+ohmykitty-vt = { path = "crates/ohmykitty-vt" }
+ohmykitty-net = { path = "crates/ohmykitty-net" }
+ohmykitty-render = { path = "crates/ohmykitty-render" }
+ohmykitty-engine = { path = "crates/ohmykitty-engine" }

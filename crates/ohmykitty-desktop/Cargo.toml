@@ -1,0 +1,8 @@
+[package]
+name = "ohmykitty-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ohmykitty-engine.workspace = true
