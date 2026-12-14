@@ -7,8 +7,9 @@ use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::Format;
 use swash::{FontRef, Metrics};
 
-/// Bundled JetBrains Mono Regular (SIL OFL 1.1) for pixel-identical monospace & ligatures.
-pub const BUNDLED_JETBRAINS_MONO: &[u8] = include_bytes!("../assets/JetBrainsMono-Regular.ttf");
+/// Bundled JetBrainsMono Nerd Font Regular (SIL OFL 1.1) with ligatures + Powerline + icons.
+pub const BUNDLED_JETBRAINS_MONO: &[u8] =
+    include_bytes!("../assets/JetBrainsMonoNerdFont-Regular.ttf");
 
 /// Cache key for the multi-font Glyph Atlas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -287,5 +288,30 @@ fn compute_metrics(primary: &FontEntry, font_size: f32) -> FontMetrics {
         cell_width,
         cell_height,
         baseline,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_nerd_font_has_powerline_and_starship_icons() {
+        let mut fc = FontCollection::new(BUNDLED_JETBRAINS_MONO.to_vec(), vec![], 36.0).unwrap();
+        for (name, ch) in [
+            ("left_pill", '\u{e0b6}'),
+            ("right_pill", '\u{e0b4}'),
+            ("cat", '\u{f011b}'),
+            ("clock", '\u{f43a}'),
+            ("chevron", '\u{276f}'),
+            ("sub_arrow", '\u{f060d}'),
+            ("dot", '\u{25cf}'),
+        ] {
+            assert!(
+                fc.resolve_char(ch).is_some(),
+                "Missing expected Nerd Font glyph: {name} (U+{:X})",
+                ch as u32
+            );
+        }
     }
 }

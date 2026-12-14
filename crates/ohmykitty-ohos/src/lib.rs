@@ -162,7 +162,7 @@ impl TabSession {
 
     /// Redraw the current local input line cleanly after cursor edits or history recall.
     fn redraw_local_line(&mut self) {
-        let prompt = "\r\x1b[K\x1b[38;2;203;166;247m└─>\x1b[0m ";
+        let prompt = "\r\x1b[K \x1b[38;2;203;166;247m\u{f060d}\x1b[0m ";
         let line_str: String = self.local_chars.iter().collect();
         let tail_cols: usize = self.local_chars[self.local_cursor..]
             .iter()
@@ -409,22 +409,28 @@ fn current_local_time_12h() -> String {
 
 fn format_starship_prompt(cols: usize, tab_id: u32) -> String {
     let time_str = current_local_time_12h();
-    let label = if tab_id == 1 {
-        " ohmykitty ".to_string()
+    let name_text = if tab_id == 1 {
+        "ohmykitty".to_string()
     } else {
-        format!(" ohmykitty #{tab_id} ")
+        format!("ohmykitty #{tab_id}")
     };
-    let left_vis = label.len() + 1 + 3;
-    let right_vis = time_str.len() + 2;
+    // Visible cell widths:
+    // Pill 1: "" (1) + "󰄛 " (2) + name_text.len() + "" (1)
+    // Space:  " " (1)
+    // Pill 2: "" (1) + "~" (1) + "" (1) = 3
+    // Right:  "" (1) + time_str (7) + " " (2) + "" (1) = 11
+    let left_vis = 4 + name_text.len() + 1 + 3;
+    let right_vis = 1 + time_str.len() + 2 + 1;
     let gap = cols.saturating_sub(left_vis + right_vis).max(1);
     let spaces = " ".repeat(gap);
 
+    // Surface0 pill (#313244) with seamless Nerd Font rounded semicircle caps ( )
     format!(
-        "\x1b[48;2;49;50;68m\x1b[38;2;203;166;247m{label}\x1b[0m \
-         \x1b[48;2;49;50;68m\x1b[38;2;137;180;250m ~ \x1b[0m\
+        "\x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;203;166;247m\u{f011b} {name_text}\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m \
+         \x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;137;180;250m~\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\
          {spaces}\
-         \x1b[48;2;49;50;68m\x1b[38;2;243;139;168m {time_str} \x1b[0m\r\n\
-         \x1b[38;2;203;166;247m└─>\x1b[0m "
+         \x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;243;139;168m{time_str} \u{f43a}\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\r\n \
+         \x1b[38;2;203;166;247m\u{f060d}\x1b[0m "
     )
 }
 
@@ -452,32 +458,17 @@ fn build_demo_kitty_apc() -> String {
 
 fn seed_welcome_banner(tab: &mut TabSession) {
     let cols = tab.last_cols;
-    let inner_w = cols.saturating_sub(4).clamp(24, 46);
-    let line = "─".repeat(inner_w);
-    let title = format!("  OhmyKitty v{ENGINE_VERSION} · Tab #{}", tab.id);
-    let pad_len = inner_w.saturating_sub(title.chars().count());
-    let pad = " ".repeat(pad_len);
-
     let mut banner = String::new();
     banner.push_str("\x1b[2J\x1b[H");
-    banner.push_str(&format!("\x1b[38;2;137;180;250m╭{line}╮\r\n"));
     banner.push_str(&format!(
-        "│\x1b[1;38;2;245;194;231m{title}\x1b[0m{pad}\x1b[38;2;137;180;250m│\r\n"
+        "\x1b[1;38;2;203;166;247m \u{f011b} OhmyKitty\x1b[0m \x1b[38;2;147;153;178mv{ENGINE_VERSION} · HarmonyOS GPU · Tab #{}\x1b[0m\r\n",
+        tab.id
     ));
-    banner.push_str(&format!("╰{line}╯\x1b[0m\r\n\r\n"));
-
-    banner.push_str("\x1b[38;2;148;226;213m你好，鸿蒙 NEXT！OpenGL ES 3.0 渲染就绪\x1b[0m\r\n");
-    banner.push_str("\x1b[38;2;249;226;175mLigatures:\x1b[0m fn() -> Result { a != b => a === b }\r\n\r\n");
-
-    let bar_len = cols.saturating_sub(4).clamp(16, 40);
-    banner.push_str(" ");
-    for i in 0..bar_len {
-        let r = (137 + (108 * i / bar_len.max(1))) as u8;
-        let g = (180 - (40 * i / bar_len.max(1))) as u8;
-        let b = (250 - (80 * i / bar_len.max(1))) as u8;
-        banner.push_str(&format!("\x1b[48;2;{r};{g};{b}m "));
-    }
-    banner.push_str("\x1b[0m\r\n\r\n");
+    banner.push_str(
+        " \x1b[38;2;243;139;168m● \x1b[38;2;250;179;135m● \x1b[38;2;249;226;175m● \
+         \x1b[38;2;166;227;161m● \x1b[38;2;148;226;213m● \x1b[38;2;137;180;250m● \
+         \x1b[38;2;203;166;247m● \x1b[38;2;245;194;231m●\x1b[0m\r\n\r\n",
+    );
     banner.push_str(&format_starship_prompt(cols, tab.id));
     tab.engine.feed_output(banner.as_bytes());
     tab.banner_seeded = true;

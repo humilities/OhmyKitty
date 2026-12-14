@@ -360,19 +360,34 @@ impl GlRenderer {
                         };
                         if let Some(entry) = unsafe { pipe.atlas.get_or_insert(gl, fonts, key) } {
                             if entry.width > 0.0 && entry.height > 0.0 {
-                                let gx = if cell.wide {
-                                    let slot_w = metrics.cell_width * 2.0;
-                                    pad + col as f32 * metrics.cell_width
-                                        + ((slot_w - entry.width) * 0.5).max(0.0)
+                                let is_powerline_cap = matches!(
+                                    cell.ch,
+                                    '\u{e0b0}'..='\u{e0b7}'
+                                );
+                                if is_powerline_cap {
+                                    // Flush-fit Powerline triangles & rounded pill caps ( )
+                                    // seamlessly to exact cell_height so pill edges have zero stair-steps!
+                                    let gx = pad + col as f32 * metrics.cell_width;
+                                    self.glyph_instances.push(GlyphInstance {
+                                        rect: [gx, y, metrics.cell_width, metrics.cell_height],
+                                        uv: [entry.u0, entry.v0, entry.u1, entry.v1],
+                                        color: cell.fg.to_rgba_f32(1.0),
+                                    });
                                 } else {
-                                    pad + col as f32 * metrics.cell_width + entry.left
-                                };
-                                let gy = y + metrics.baseline - entry.top;
-                                self.glyph_instances.push(GlyphInstance {
-                                    rect: [gx, gy, entry.width, entry.height],
-                                    uv: [entry.u0, entry.v0, entry.u1, entry.v1],
-                                    color: cell.fg.to_rgba_f32(1.0),
-                                });
+                                    let gx = if cell.wide {
+                                        let slot_w = metrics.cell_width * 2.0;
+                                        pad + col as f32 * metrics.cell_width
+                                            + ((slot_w - entry.width) * 0.5).max(0.0)
+                                    } else {
+                                        pad + col as f32 * metrics.cell_width + entry.left
+                                    };
+                                    let gy = y + metrics.baseline - entry.top;
+                                    self.glyph_instances.push(GlyphInstance {
+                                        rect: [gx, gy, entry.width, entry.height],
+                                        uv: [entry.u0, entry.v0, entry.u1, entry.v1],
+                                        color: cell.fg.to_rgba_f32(1.0),
+                                    });
+                                }
                             }
                         }
                     }
