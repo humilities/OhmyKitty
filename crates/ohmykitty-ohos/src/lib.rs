@@ -106,7 +106,7 @@ fn format_starship_prompt(cols: usize) -> String {
          \x1b[48;2;49;50;68m\x1b[38;2;137;180;250m ~ \x1b[0m\
          {spaces}\
          \x1b[48;2;49;50;68m\x1b[38;2;243;139;168m {time_str} \x1b[0m\r\n\
-         \x1b[38;2;203;166;247m↳\x1b[0m "
+         \x1b[38;2;203;166;247m└─>\x1b[0m "
     )
 }
 

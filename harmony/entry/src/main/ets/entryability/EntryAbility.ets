@@ -13,6 +13,18 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onDestroy');
   }
 
+  private applyImmersiveFullscreen(mainWindow: window.Window): void {
+    try {
+      mainWindow.setWindowBackgroundColor('#1E1E2E');
+      mainWindow.setWindowLayoutFullScreen(true);
+      // Hide both top status bar (clock/battery/signal) and bottom nav bar like Termux
+      mainWindow.setWindowSystemBarEnable([]);
+      mainWindow.setSpecificSystemBarEnabled('navigationIndicator', false);
+    } catch (err) {
+      hilog.error(DOMAIN, 'OhmyKitty', 'Failed to enable immersive fullscreen: %{public}s', JSON.stringify(err));
+    }
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onWindowStageCreate');
 
@@ -24,17 +36,7 @@ export default class EntryAbility extends UIAbility {
 
     windowStage.getMainWindow((winErr, mainWindow) => {
       if (!winErr.code && mainWindow) {
-        try {
-          mainWindow.setWindowBackgroundColor('#1E1E2E');
-          mainWindow.setWindowSystemBarProperties({
-            statusBarColor: '#1E1E2E',
-            statusBarContentColor: '#CDD6F4',
-            navigationBarColor: '#1E1E2E',
-            navigationBarContentColor: '#CDD6F4',
-          });
-        } catch (barErr) {
-          hilog.error(DOMAIN, 'OhmyKitty', 'Failed to style system bars: %{public}s', JSON.stringify(barErr));
-        }
+        this.applyImmersiveFullscreen(mainWindow);
       }
     });
 
@@ -43,6 +45,11 @@ export default class EntryAbility extends UIAbility {
         hilog.error(DOMAIN, 'OhmyKitty', 'Failed to load content: %{public}s', JSON.stringify(err));
         return;
       }
+      windowStage.getMainWindow((winErr, mainWindow) => {
+        if (!winErr.code && mainWindow) {
+          this.applyImmersiveFullscreen(mainWindow);
+        }
+      });
       hilog.info(DOMAIN, 'OhmyKitty', 'Succeeded in loading pages/Index.');
     });
   }
