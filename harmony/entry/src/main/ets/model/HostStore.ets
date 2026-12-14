@@ -13,9 +13,26 @@ export interface HostProfile {
   encryptedSecret: string;
 }
 
+export interface CommandSnippet {
+  id: string;
+  label: string;
+  command: string;
+}
+
 const PREF_NAME = 'ohmykitty_hosts_v1';
 const HOSTS_KEY = 'saved_hosts_json';
 const THEME_KEY = 'active_theme_name';
+const KNOWN_HOSTS_KEY = 'known_hosts_json';
+const SNIPPETS_KEY = 'snippets_json';
+
+const DEFAULT_SNIPPETS: CommandSnippet[] = [
+  { id: 's1', label: 'ls -la', command: 'ls -la\r' },
+  { id: 's2', label: 'htop', command: 'htop\r' },
+  { id: 's3', label: 'tmux a', command: 'tmux attach || tmux\r' },
+  { id: 's4', label: 'docker ps', command: 'docker ps\r' },
+  { id: 's5', label: 'git status', command: 'git status\r' },
+  { id: 's6', label: 'df -h', command: 'df -h\r' },
+];
 
 export class HostStore {
   private pref: preferences.Preferences;
@@ -68,5 +85,59 @@ export class HostStore {
   public setTheme(name: string): void {
     this.pref.putSync(THEME_KEY, name);
     this.pref.flush();
+  }
+
+  private loadKnownHostsMap(): Record<string, string> {
+    try {
+      const raw = this.pref.getSync(KNOWN_HOSTS_KEY, '{}') as string;
+      return JSON.parse(raw) as Record<string, string>;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  public getKnownFingerprint(host: string, port: number): string {
+    const map = this.loadKnownHostsMap();
+    const key = `${host}:${port}`;
+    return map[key] ?? '';
+  }
+
+  public saveKnownFingerprint(host: string, port: number, fingerprint: string): void {
+    const map = this.loadKnownHostsMap();
+    map[`${host}:${port}`] = fingerprint;
+    this.pref.putSync(KNOWN_HOSTS_KEY, JSON.stringify(map));
+    this.pref.flush();
+  }
+
+  public listSnippets(): CommandSnippet[] {
+    try {
+      const raw = this.pref.getSync(SNIPPETS_KEY, '') as string;
+      if (!raw) {
+        return DEFAULT_SNIPPETS.slice();
+      }
+      const parsed = JSON.parse(raw) as CommandSnippet[];
+      return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_SNIPPETS.slice();
+    } catch (_) {
+      return DEFAULT_SNIPPETS.slice();
+    }
+  }
+
+  public addSnippet(label: string, command: string): CommandSnippet[] {
+    const list = this.listSnippets();
+    list.unshift({
+      id: `s_${Date.now()}`,
+      label: label.trim() || command.trim(),
+      command: command.endsWith('\r') ? command : `${command}\r`,
+    });
+    this.pref.putSync(SNIPPETS_KEY, JSON.stringify(list));
+    this.pref.flush();
+    return list;
+  }
+
+  public removeSnippet(id: string): CommandSnippet[] {
+    const list = this.listSnippets().filter((s) => s.id !== id);
+    this.pref.putSync(SNIPPETS_KEY, JSON.stringify(list));
+    this.pref.flush();
+    return list;
   }
 }

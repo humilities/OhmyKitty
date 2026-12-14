@@ -1,7 +1,7 @@
 //! Platform-agnostic terminal session controller combining VT, Net, and Render layers.
 
 pub use ohmykitty_net::{
-    AuthMethod, SshConfig, SshSessionHandle, TransportEvent, spawn_ssh_session,
+    AuthMethod, HostKeyChallenge, SshConfig, SshSessionHandle, TransportEvent, spawn_ssh_session,
 };
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
 pub use ohmykitty_vt::{
@@ -43,6 +43,10 @@ impl SessionEngine {
 
     pub fn set_theme(&mut self, name: &str) {
         self.vt.set_palette(ColorPalette::by_name(name));
+    }
+
+    pub fn app_cursor_mode(&self) -> bool {
+        self.vt.app_cursor_mode()
     }
 
     pub fn is_dirty(&self) -> bool {

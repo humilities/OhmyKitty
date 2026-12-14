@@ -199,6 +199,7 @@ impl DesktopApp {
                 auth,
                 cols: self.last_cols as u32,
                 rows: self.last_rows as u32,
+                known_fingerprint: None,
             };
 
             self.engine.feed_output(
@@ -238,11 +239,24 @@ impl DesktopApp {
             while let Ok(ev) = rx.try_recv() {
                 received = true;
                 match ev {
+                    TransportEvent::HostKeyChallenge(ch) => {
+                        let msg = format!(
+                            "\x1b[38;2;249;226;175m[Host Key {} {}] auto-trusted in desktop dev\x1b[0m\r\n",
+                            ch.key_type, ch.fingerprint
+                        );
+                        self.engine.feed_output(msg.as_bytes());
+                        if let Some(ssh) = &self.ssh_handle {
+                            ssh.approve_host_key(true);
+                        }
+                    }
                     TransportEvent::Connected => {
                         self.engine.feed_output(b"\x1b[2J\x1b[H");
                     }
                     TransportEvent::Output(bytes) => {
                         self.engine.feed_output(&bytes);
+                    }
+                    TransportEvent::Notice(note) => {
+                        self.engine.feed_output(format!("\r\n{note}\r\n").as_bytes());
                     }
                     TransportEvent::Closed(reason) => {
                         let msg = match reason {

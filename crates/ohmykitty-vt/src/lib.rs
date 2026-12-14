@@ -9,7 +9,7 @@ pub mod kitty_keyboard;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Color, NamedColor};
 
 pub use kitty_graphics::{InlineImage, KittyGraphicsParser};
@@ -308,6 +308,9 @@ pub trait TerminalBackend: Send {
 
     /// Switch active color palette (theme).
     fn set_palette(&mut self, palette: ColorPalette);
+
+    /// Whether DECCKM Application Cursor Keys mode is active (used by nvim/htop/less).
+    fn app_cursor_mode(&self) -> bool;
 }
 
 #[derive(Default)]
@@ -434,5 +437,9 @@ impl TerminalBackend for AlacrittyBackend {
     fn set_palette(&mut self, palette: ColorPalette) {
         self.palette = palette;
         self.dirty = true;
+    }
+
+    fn app_cursor_mode(&self) -> bool {
+        self.term.mode().contains(TermMode::APP_CURSOR)
     }
 }
