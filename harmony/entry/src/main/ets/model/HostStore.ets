@@ -2,6 +2,7 @@ import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 
 export type AuthType = 'password' | 'key';
+export type ProtocolType = 'ssh' | 'mosh';
 
 export interface HostProfile {
   id: string;
@@ -10,6 +11,7 @@ export interface HostProfile {
   port: number;
   username: string;
   authType: AuthType;
+  protocol?: ProtocolType;
   encryptedSecret: string;
 }
 

@@ -318,6 +318,41 @@ pub struct RenderCell {
     pub wide_spacer: bool,
 }
 
+/// Inclusive cell range for terminal text selection highlight & copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionRange {
+    pub start_col: usize,
+    pub start_row: usize,
+    pub end_col: usize,
+    pub end_row: usize,
+}
+
+impl SelectionRange {
+    pub fn normalized(&self) -> ((usize, usize), (usize, usize)) {
+        if (self.start_row, self.start_col) <= (self.end_row, self.end_col) {
+            ((self.start_col, self.start_row), (self.end_col, self.end_row))
+        } else {
+            ((self.end_col, self.end_row), (self.start_col, self.start_row))
+        }
+    }
+
+    pub fn contains(&self, col: usize, row: usize) -> bool {
+        let ((sc, sr), (ec, er)) = self.normalized();
+        if row < sr || row > er {
+            return false;
+        }
+        if sr == er {
+            col >= sc && col <= ec
+        } else if row == sr {
+            col >= sc
+        } else if row == er {
+            col <= ec
+        } else {
+            true
+        }
+    }
+}
+
 /// Immutable frame snapshot handed from VT state machine to the render thread.
 #[derive(Debug, Clone)]
 pub struct GridSnapshot {
@@ -327,6 +362,7 @@ pub struct GridSnapshot {
     pub cursor_row: usize,
     pub cells: Vec<RenderCell>,
     pub images: Vec<InlineImage>,
+    pub selection: Option<SelectionRange>,
 }
 
 /// Abstraction over the underlying VT state machine (`alacritty_terminal`, or `libghostty-vt` later).
@@ -462,6 +498,7 @@ impl TerminalBackend for AlacrittyBackend {
             cursor_row,
             cells,
             images: self.graphics.images().to_vec(),
+            selection: None,
         }
     }
 

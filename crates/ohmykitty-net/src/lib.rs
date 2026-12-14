@@ -3,6 +3,8 @@
 //! Includes TOFU SHA-256 `known_hosts` host-key verification, Local Port Forwarding (`-L`),
 //! and lazy SFTP subsystem directory listing / preview / download / upload.
 
+pub mod mosh;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -226,6 +228,8 @@ impl SshSessionHandle {
         let _ = self.cmd_tx.send(TransportCommand::Disconnect);
     }
 }
+
+pub use mosh::spawn_mosh_session;
 
 struct ClientHandler {
     host: String,

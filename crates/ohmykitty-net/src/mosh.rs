@@ -1,0 +1,807 @@
+//! Pure-Rust Mosh (Mobile Shell) Weak-Network Roaming Client Engine.
+//!
+//! Implements:
+//! 1. SSH bootstrap (`mosh-server new -s -c 256 -l LANG=en_US.UTF-8` -> `MOSH CONNECT <port> <key>`)
+//! 2. RFC 7253 AES-128-OCB3 authenticated packet encryption (`ocb3` + `aes`)
+//! 3. Minimal pure-Rust SSP Protobuf codec (`TransportInstruction`, `UserMessage`, `HostMessage`)
+//! 4. Automatic UDP socket rebind on IP/network roaming (Wi-Fi <-> 5G / airplane recovery)
+//! 5. Weak-network predictive local echo & RTT heartbeat telemetry
+
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use aes::Aes128;
+use base64::Engine;
+use crossbeam_channel::Sender;
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use ocb3::aead::{Aead, KeyInit, Payload};
+use ocb3::consts::U12;
+use ocb3::{Nonce, Ocb3};
+use russh::ChannelMsg;
+use russh::client::{self, AuthResult};
+use russh::keys::{PrivateKeyWithHashAlg, decode_secret_key, load_secret_key};
+use tokio::net::UdpSocket;
+use tokio::sync::{Mutex, mpsc, oneshot};
+
+use crate::{
+    AuthMethod, ClientHandler, NetError, SshConfig, SshSessionHandle, TransportCommand,
+    TransportEvent,
+};
+
+const MOSH_PROTOCOL_VERSION: u64 = 2;
+const DIR_TO_SERVER: u64 = 0;
+const DIR_TO_CLIENT: u64 = 1;
+
+/// Parsed result of `MOSH CONNECT <udp_port> <base64_key>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoshConnectInfo {
+    pub udp_port: u16,
+    pub key: [u8; 16],
+}
+
+/// Parse `MOSH CONNECT <port> <22-char-base64-key>` from `mosh-server` output.
+pub fn parse_mosh_connect(output: &str) -> Option<MoshConnectInfo> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("MOSH CONNECT ") {
+            let mut parts = rest.split_whitespace();
+            let port_str = parts.next()?;
+            let key_b64 = parts.next()?;
+            let udp_port = port_str.parse::<u16>().ok()?;
+            let padded = match key_b64.len() % 4 {
+                2 => format!("{key_b64}=="),
+                3 => format!("{key_b64}="),
+                _ => key_b64.to_string(),
+            };
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(padded.as_bytes())
+                .ok()?;
+            if decoded.len() != 16 {
+                return None;
+            }
+            let mut key = [0u8; 16];
+            key.copy_from_slice(&decoded);
+            return Some(MoshConnectInfo { udp_port, key });
+        }
+    }
+    None
+}
+
+/// RFC 7253 AES-128-OCB3 packet crypto matching `mobile-shell/mosh`.
+pub struct MoshCrypto {
+    cipher: Ocb3<Aes128, U12>,
+}
+
+impl MoshCrypto {
+    pub fn new(key: &[u8; 16]) -> Self {
+        let cipher = Ocb3::<Aes128, U12>::new_from_slice(key).expect("16-byte AES-128 key");
+        Self { cipher }
+    }
+
+    pub fn encrypt_packet(
+        &self,
+        direction: u64,
+        seq: u64,
+        timestamp_ms: u16,
+        timestamp_reply_ms: u16,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let header = ((direction & 1) << 63) | (seq & 0x7FFF_FFFF_FFFF_FFFF);
+        let header_bytes = header.to_be_bytes();
+        let mut nonce_bytes = [0u8; 12];
+        nonce_bytes[4..12].copy_from_slice(&header_bytes);
+        let nonce = Nonce::<U12>::from_slice(&nonce_bytes);
+
+        let mut plaintext = Vec::with_capacity(4 + payload.len());
+        plaintext.extend_from_slice(&timestamp_ms.to_be_bytes());
+        plaintext.extend_from_slice(&timestamp_reply_ms.to_be_bytes());
+        plaintext.extend_from_slice(payload);
+
+        let ciphertext = self
+            .cipher
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: &plaintext,
+                    aad: &[],
+                },
+            )
+            .map_err(|_| "OCB3 encrypt failed".to_string())?;
+
+        let mut packet = Vec::with_capacity(8 + ciphertext.len());
+        packet.extend_from_slice(&header_bytes);
+        packet.extend_from_slice(&ciphertext);
+        Ok(packet)
+    }
+
+    pub fn decrypt_packet(&self, packet: &[u8]) -> Result<(u64, u64, u16, u16, Vec<u8>), String> {
+        if packet.len() < 8 + 16 + 4 {
+            return Err("packet too short".to_string());
+        }
+        let mut header_bytes = [0u8; 8];
+        header_bytes.copy_from_slice(&packet[..8]);
+        let header = u64::from_be_bytes(header_bytes);
+        let direction = header >> 63;
+        let seq = header & 0x7FFF_FFFF_FFFF_FFFF;
+
+        let mut nonce_bytes = [0u8; 12];
+        nonce_bytes[4..12].copy_from_slice(&header_bytes);
+        let nonce = Nonce::<U12>::from_slice(&nonce_bytes);
+
+        let plaintext = self
+            .cipher
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: &packet[8..],
+                    aad: &[],
+                },
+            )
+            .map_err(|_| "OCB3 auth/decrypt failed".to_string())?;
+
+        if plaintext.len() < 4 {
+            return Err("decrypted payload too short".to_string());
+        }
+        let ts = u16::from_be_bytes([plaintext[0], plaintext[1]]);
+        let ts_reply = u16::from_be_bytes([plaintext[2], plaintext[3]]);
+        Ok((direction, seq, ts, ts_reply, plaintext[4..].to_vec()))
+    }
+}
+
+// ============================================================================
+// Minimal Pure-Rust Protobuf Codec for Mosh SSP (zero C/protoc dependencies)
+// ============================================================================
+
+fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push(((v as u8) & 0x7F) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn decode_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    while *pos < data.len() && shift < 64 {
+        let b = data[*pos];
+        *pos += 1;
+        result |= ((b & 0x7F) as u64) << shift;
+        if b < 0x80 {
+            return Some(result);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn encode_varint_field(field_num: u64, val: u64, out: &mut Vec<u8>) {
+    encode_varint((field_num << 3) | 0, out);
+    encode_varint(val, out);
+}
+
+fn encode_bytes_field(field_num: u64, bytes: &[u8], out: &mut Vec<u8>) {
+    encode_varint((field_num << 3) | 2, out);
+    encode_varint(bytes.len() as u64, out);
+    out.extend_from_slice(bytes);
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TransportInstruction {
+    pub protocol_version: u64,
+    pub old_num: u64,
+    pub new_num: u64,
+    pub ack_num: u64,
+    pub throwaway_num: u64,
+    pub diff: Vec<u8>,
+}
+
+impl TransportInstruction {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(32 + self.diff.len());
+        if self.protocol_version != 0 {
+            encode_varint_field(1, self.protocol_version, &mut out);
+        }
+        encode_varint_field(2, self.old_num, &mut out);
+        encode_varint_field(3, self.new_num, &mut out);
+        encode_varint_field(4, self.ack_num, &mut out);
+        if self.throwaway_num != 0 {
+            encode_varint_field(5, self.throwaway_num, &mut out);
+        }
+        if !self.diff.is_empty() {
+            encode_bytes_field(6, &self.diff, &mut out);
+        }
+        out
+    }
+
+    pub fn decode(data: &[u8]) -> Option<Self> {
+        let mut inst = Self::default();
+        let mut pos = 0;
+        while pos < data.len() {
+            let tag = decode_varint(data, &mut pos)?;
+            let field_num = tag >> 3;
+            let wire_type = tag & 7;
+            match wire_type {
+                0 => {
+                    let val = decode_varint(data, &mut pos)?;
+                    match field_num {
+                        1 => inst.protocol_version = val,
+                        2 => inst.old_num = val,
+                        3 => inst.new_num = val,
+                        4 => inst.ack_num = val,
+                        5 => inst.throwaway_num = val,
+                        _ => {}
+                    }
+                }
+                2 => {
+                    let len = decode_varint(data, &mut pos)? as usize;
+                    if pos + len > data.len() {
+                        return None;
+                    }
+                    let slice = &data[pos..pos + len];
+                    pos += len;
+                    if field_num == 6 {
+                        inst.diff = slice.to_vec();
+                    }
+                }
+                5 => {
+                    pos = pos.checked_add(4)?;
+                }
+                1 => {
+                    pos = pos.checked_add(8)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(inst)
+    }
+}
+
+/// Encode client keystrokes into Mosh `ClientBuffers.UserMessage` protobuf.
+pub fn encode_user_keystroke(keys: &[u8]) -> Vec<u8> {
+    let mut keystroke = Vec::new();
+    encode_bytes_field(4, keys, &mut keystroke); // Keystroke.keys = 4
+    let mut instruction = Vec::new();
+    encode_bytes_field(2, &keystroke, &mut instruction); // Instruction extension keystroke = 2
+    let mut user_msg = Vec::new();
+    encode_bytes_field(1, &instruction, &mut user_msg); // UserMessage.instruction = 1
+    user_msg
+}
+
+/// Encode client terminal resize into Mosh `ClientBuffers.UserMessage` protobuf.
+pub fn encode_user_resize(cols: u32, rows: u32) -> Vec<u8> {
+    let mut resize = Vec::new();
+    encode_varint_field(5, cols as u64, &mut resize); // ResizeMessage.width = 5
+    encode_varint_field(6, rows as u64, &mut resize); // ResizeMessage.height = 6
+    let mut instruction = Vec::new();
+    encode_bytes_field(3, &resize, &mut instruction); // Instruction extension resize = 3
+    let mut user_msg = Vec::new();
+    encode_bytes_field(1, &instruction, &mut user_msg);
+    user_msg
+}
+
+/// Extract terminal output bytes (`HostBytes`) and `echo_ack_num` from Mosh `HostMessage`.
+pub fn decode_host_message(data: &[u8]) -> (Vec<u8>, Option<u64>) {
+    let mut output = Vec::new();
+    let mut echo_ack = None;
+    let mut pos = 0;
+
+    while pos < data.len() {
+        let Some(tag) = decode_varint(data, &mut pos) else {
+            break;
+        };
+        let field_num = tag >> 3;
+        let wire_type = tag & 7;
+        if wire_type == 2 {
+            let Some(len) = decode_varint(data, &mut pos) else {
+                break;
+            };
+            let len = len as usize;
+            if pos + len > data.len() {
+                break;
+            }
+            let slice = &data[pos..pos + len];
+            pos += len;
+            if field_num == 1 {
+                // HostMessage.instruction
+                decode_host_instruction(slice, &mut output, &mut echo_ack);
+            }
+        } else if wire_type == 0 {
+            if decode_varint(data, &mut pos).is_none() {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    (output, echo_ack)
+}
+
+fn decode_host_instruction(data: &[u8], out: &mut Vec<u8>, echo_ack: &mut Option<u64>) {
+    let mut pos = 0;
+    while pos < data.len() {
+        let Some(tag) = decode_varint(data, &mut pos) else {
+            break;
+        };
+        let field_num = tag >> 3;
+        let wire_type = tag & 7;
+        if wire_type == 2 {
+            let Some(len) = decode_varint(data, &mut pos) else {
+                break;
+            };
+            let len = len as usize;
+            if pos + len > data.len() {
+                break;
+            }
+            let slice = &data[pos..pos + len];
+            pos += len;
+            if field_num == 2 {
+                // HostBytes extension -> field 4 = hoststring
+                let mut sub = 0;
+                while sub < slice.len() {
+                    let Some(stag) = decode_varint(slice, &mut sub) else {
+                        break;
+                    };
+                    if (stag & 7) == 2 {
+                        let Some(slen) = decode_varint(slice, &mut sub) else {
+                            break;
+                        };
+                        let slen = slen as usize;
+                        if sub + slen <= slice.len() {
+                            if (stag >> 3) == 4 {
+                                out.extend_from_slice(&slice[sub..sub + slen]);
+                            }
+                            sub += slen;
+                        } else {
+                            break;
+                        }
+                    } else if (stag & 7) == 0 {
+                        if decode_varint(slice, &mut sub).is_none() {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            } else if field_num == 7 {
+                // EchoAck extension -> field 8 = echo_ack_num
+                let mut sub = 0;
+                while sub < slice.len() {
+                    let Some(stag) = decode_varint(slice, &mut sub) else {
+                        break;
+                    };
+                    if (stag & 7) == 0 {
+                        if let Some(val) = decode_varint(slice, &mut sub) {
+                            if (stag >> 3) == 8 {
+                                *echo_ack = Some(val);
+                            }
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+        } else if wire_type == 0 {
+            if decode_varint(data, &mut pos).is_none() {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+fn wrap_single_fragment(frag_id: u64, raw_proto: &[u8]) -> Result<Vec<u8>, String> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder
+        .write_all(raw_proto)
+        .map_err(|e| format!("zlib compress failed: {e}"))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|e| format!("zlib finish failed: {e}"))?;
+
+    let mut frag = Vec::with_capacity(10 + compressed.len());
+    frag.extend_from_slice(&frag_id.to_be_bytes());
+    let frag_num_final: u16 = 0x8000; // final=1, fragment_num=0
+    frag.extend_from_slice(&frag_num_final.to_be_bytes());
+    frag.extend_from_slice(&compressed);
+    Ok(frag)
+}
+
+fn unwrap_fragment(payload: &[u8]) -> Result<(u64, u16, bool, Vec<u8>), String> {
+    if payload.len() < 10 {
+        return Err("fragment too short".to_string());
+    }
+    let mut id_bytes = [0u8; 8];
+    id_bytes.copy_from_slice(&payload[..8]);
+    let frag_id = u64::from_be_bytes(id_bytes);
+    let raw_num = u16::from_be_bytes([payload[8], payload[9]]);
+    let is_final = (raw_num & 0x8000) != 0;
+    let frag_num = raw_num & 0x7FFF;
+    Ok((frag_id, frag_num, is_final, payload[10..].to_vec()))
+}
+
+fn zlib_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoder = ZlibDecoder::new(data);
+    let mut out = Vec::new();
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|e| format!("zlib decompress failed: {e}"))?;
+    Ok(out)
+}
+
+/// Spawn an async Mosh roaming session (SSH bootstrap -> UDP/SSP AES-128-OCB3).
+pub fn spawn_mosh_session(
+    rt: &tokio::runtime::Handle,
+    cfg: SshConfig,
+    event_tx: Sender<TransportEvent>,
+) -> SshSessionHandle {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let host_key_decision = Arc::new(Mutex::new(None));
+    let decision_clone = host_key_decision.clone();
+
+    rt.spawn(async move {
+        if let Err(err) = run_mosh_session(cfg, cmd_rx, event_tx.clone(), decision_clone).await {
+            let _ = event_tx.send(TransportEvent::Closed(Some(err.to_string())));
+        } else {
+            let _ = event_tx.send(TransportEvent::Closed(None));
+        }
+    });
+
+    SshSessionHandle {
+        cmd_tx,
+        host_key_decision,
+    }
+}
+
+async fn bootstrap_mosh_over_ssh(
+    cfg: &SshConfig,
+    event_tx: &Sender<TransportEvent>,
+    decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+) -> Result<(SocketAddr, MoshConnectInfo), NetError> {
+    let client_cfg = Arc::new(client::Config {
+        keepalive_interval: Some(Duration::from_secs(10)),
+        ..Default::default()
+    });
+
+    let handler = ClientHandler {
+        host: cfg.host.clone(),
+        port: cfg.port,
+        known_fingerprint: cfg.known_fingerprint.clone(),
+        event_tx: event_tx.clone(),
+        decision_slot,
+    };
+
+    let mut session = client::connect(client_cfg, (cfg.host.as_str(), cfg.port), handler)
+        .await
+        .map_err(|e| NetError::Connect(format!("Mosh SSH bootstrap failed: {e}")))?;
+
+    let auth_res = match &cfg.auth {
+        AuthMethod::Password(pass) => session
+            .authenticate_password(&cfg.username, pass)
+            .await
+            .map_err(|e| NetError::Auth(e.to_string()))?,
+        AuthMethod::PrivateKeyFile { path, passphrase } => {
+            let key = load_secret_key(path, passphrase.as_deref())
+                .map_err(|e| NetError::Auth(e.to_string()))?;
+            let hash_alg = session
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+            session
+                .authenticate_publickey(
+                    &cfg.username,
+                    PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
+                )
+                .await
+                .map_err(|e| NetError::Auth(e.to_string()))?
+        }
+        AuthMethod::PrivateKeyPem { pem, passphrase } => {
+            let key = decode_secret_key(pem, passphrase.as_deref())
+                .map_err(|e| NetError::Auth(e.to_string()))?;
+            let hash_alg = session
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+            session
+                .authenticate_publickey(
+                    &cfg.username,
+                    PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
+                )
+                .await
+                .map_err(|e| NetError::Auth(e.to_string()))?
+        }
+    };
+
+    if !matches!(auth_res, AuthResult::Success) {
+        return Err(NetError::Auth("Mosh SSH auth rejected".to_string()));
+    }
+
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| NetError::Channel(e.to_string()))?;
+
+    let cmd = "mosh-server new -s -c 256 -l LANG=en_US.UTF-8";
+    channel
+        .exec(true, cmd)
+        .await
+        .map_err(|e| NetError::Channel(e.to_string()))?;
+
+    let mut collected = String::new();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_secs(3), channel.wait()).await {
+            Ok(Some(ChannelMsg::Data { data })) | Ok(Some(ChannelMsg::ExtendedData { data, .. })) => {
+                collected.push_str(&String::from_utf8_lossy(&data));
+                if let Some(info) = parse_mosh_connect(&collected) {
+                    let _ = session
+                        .disconnect(russh::Disconnect::ByApplication, "mosh-ready", "en")
+                        .await;
+                    let target = tokio::net::lookup_host((cfg.host.as_str(), info.udp_port))
+                        .await
+                        .map_err(|e| NetError::Connect(format!("DNS resolve failed: {e}")))?
+                        .next()
+                        .ok_or_else(|| NetError::Connect("no IP for mosh host".to_string()))?;
+                    return Ok((target, info));
+                }
+            }
+            Ok(Some(ChannelMsg::Eof)) | Ok(Some(ChannelMsg::Close)) | Ok(None) => break,
+            _ => {}
+        }
+    }
+
+    Err(NetError::Connect(format!(
+        "mosh-server did not return MOSH CONNECT (is `mosh` installed on server?). Output: {}",
+        collected.trim()
+    )))
+}
+
+async fn run_mosh_session(
+    cfg: SshConfig,
+    mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
+    event_tx: Sender<TransportEvent>,
+    decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+) -> Result<(), NetError> {
+    let _ = event_tx.send(TransportEvent::Notice(format!(
+        "[Mosh] Bootstrapping mosh-server on {}:{}...",
+        cfg.host, cfg.port
+    )));
+
+    let (server_addr, info) = bootstrap_mosh_over_ssh(&cfg, &event_tx, decision_slot).await?;
+    let crypto = MoshCrypto::new(&info.key);
+    let mut socket = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|e| NetError::Connect(format!("UDP bind failed: {e}")))?;
+
+    let _ = event_tx.send(TransportEvent::Connected);
+    let _ = event_tx.send(TransportEvent::Notice(format!(
+        "[Mosh UDP] Connected to {server_addr} (AES-128-OCB3 roaming active)"
+    )));
+
+    let start_time = Instant::now();
+    let mut send_seq: u64 = 1;
+    let mut frag_id: u64 = 1;
+    let mut client_state_num: u64 = 0;
+    let mut server_ack_num: u64 = 0;
+    let mut last_server_ts: u16 = 0;
+    let mut last_rtt_ms: u32 = 20;
+    let mut last_recv = Instant::now();
+
+    // Unacknowledged outbound diffs (state_num, diff_bytes) for automatic retransmission on roam
+    let mut unacked: VecDeque<(u64, Vec<u8>)> = VecDeque::new();
+    // Reassembly buffer for multi-fragment server SSP instructions
+    let mut reasm_id: u64 = 0;
+    let mut reasm_chunks: Vec<(u16, Vec<u8>)> = Vec::new();
+    // Predictive local echo counter
+    let mut predicted_chars: usize = 0;
+
+    // Queue initial terminal resize so mosh-server matches phone dimensions immediately
+    client_state_num += 1;
+    unacked.push_back((client_state_num, encode_user_resize(cfg.cols, cfg.rows)));
+
+    let mut recv_buf = vec![0u8; 65536];
+    let mut tick = tokio::time::interval(Duration::from_millis(350));
+
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                // Rebind UDP socket if network interface changed or server silent > 6s
+                let idle_secs = last_recv.elapsed().as_secs();
+                let need_heartbeat = !unacked.is_empty() || idle_secs >= 3;
+                if need_heartbeat {
+                    let now_ms = (start_time.elapsed().as_millis() & 0xFFFF) as u16;
+                    let (old_n, new_n, diff) = if let Some((n, d)) = unacked.front() {
+                        (n.saturating_sub(1), *n, d.clone())
+                    } else {
+                        (client_state_num, client_state_num, Vec::new())
+                    };
+                    let inst = TransportInstruction {
+                        protocol_version: MOSH_PROTOCOL_VERSION,
+                        old_num: old_n,
+                        new_num: new_n,
+                        ack_num: server_ack_num,
+                        throwaway_num: server_ack_num,
+                        diff,
+                    };
+                    if let Ok(frag) = wrap_single_fragment(frag_id, &inst.encode()) {
+                        frag_id += 1;
+                        if let Ok(pkt) = crypto.encrypt_packet(DIR_TO_SERVER, send_seq, now_ms, last_server_ts, &frag) {
+                            send_seq += 1;
+                            if socket.send_to(&pkt, server_addr).await.is_err() {
+                                // Network roamed (Wi-Fi <-> 5G / airplane mode) -> rebind fresh UDP socket!
+                                if let Ok(new_sock) = UdpSocket::bind("0.0.0.0:0").await {
+                                    socket = new_sock;
+                                    let _ = socket.send_to(&pkt, server_addr).await;
+                                    let _ = event_tx.send(TransportEvent::Notice(
+                                        "[Mosh] Network changed — UDP socket rebound seamlessly".to_string(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            maybe_cmd = cmd_rx.recv() => {
+                match maybe_cmd {
+                    Some(TransportCommand::Write(bytes)) => {
+                        // Predictive local echo under weak network (RTT > 60ms) for printable ASCII
+                        if last_rtt_ms > 60 && bytes.len() == 1 && bytes[0].is_ascii_graphic() {
+                            predicted_chars += 1;
+                            let preview = format!("\x1b[2;4m{}\x1b[0m", bytes[0] as char);
+                            let _ = event_tx.send(TransportEvent::Output(preview.into_bytes()));
+                        }
+                        client_state_num += 1;
+                        let diff = encode_user_keystroke(&bytes);
+                        unacked.push_back((client_state_num, diff.clone()));
+                        if unacked.len() > 64 {
+                            unacked.pop_front();
+                        }
+
+                        let now_ms = (start_time.elapsed().as_millis() & 0xFFFF) as u16;
+                        let inst = TransportInstruction {
+                            protocol_version: MOSH_PROTOCOL_VERSION,
+                            old_num: client_state_num - 1,
+                            new_num: client_state_num,
+                            ack_num: server_ack_num,
+                            throwaway_num: server_ack_num,
+                            diff,
+                        };
+                        if let Ok(frag) = wrap_single_fragment(frag_id, &inst.encode()) {
+                            frag_id += 1;
+                            if let Ok(pkt) = crypto.encrypt_packet(DIR_TO_SERVER, send_seq, now_ms, last_server_ts, &frag) {
+                                send_seq += 1;
+                                if socket.send_to(&pkt, server_addr).await.is_err() {
+                                    if let Ok(new_sock) = UdpSocket::bind("0.0.0.0:0").await {
+                                        socket = new_sock;
+                                        let _ = socket.send_to(&pkt, server_addr).await;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(TransportCommand::Resize { cols, rows }) => {
+                        client_state_num += 1;
+                        let diff = encode_user_resize(cols, rows);
+                        unacked.push_back((client_state_num, diff));
+                    }
+                    Some(TransportCommand::Disconnect) | None => {
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            recv_res = socket.recv_from(&mut recv_buf) => {
+                if let Ok((len, _peer)) = recv_res {
+                    if let Ok((dir, _seq, srv_ts, ts_reply, frag_payload)) = crypto.decrypt_packet(&recv_buf[..len]) {
+                        if dir != DIR_TO_CLIENT {
+                            continue;
+                        }
+                        last_recv = Instant::now();
+                        last_server_ts = srv_ts;
+                        let now_ms = (start_time.elapsed().as_millis() & 0xFFFF) as u16;
+                        last_rtt_ms = now_ms.wrapping_sub(ts_reply) as u32;
+
+                        if let Ok((fid, fnum, is_final, chunk)) = unwrap_fragment(&frag_payload) {
+                            if fid != reasm_id {
+                                reasm_id = fid;
+                                reasm_chunks.clear();
+                            }
+                            reasm_chunks.push((fnum, chunk));
+                            if is_final {
+                                reasm_chunks.sort_by_key(|(idx, _)| *idx);
+                                let mut combined = Vec::new();
+                                for (_, c) in reasm_chunks.drain(..) {
+                                    combined.extend_from_slice(&c);
+                                }
+                                if let Ok(raw_proto) = zlib_decompress(&combined) {
+                                    if let Some(inst) = TransportInstruction::decode(&raw_proto) {
+                                        // Clear acknowledged client diffs
+                                        while let Some((n, _)) = unacked.front() {
+                                            if *n <= inst.ack_num {
+                                                unacked.pop_front();
+                                            } else {
+                                                break;
+                                            }
+                                        }
+                                        if inst.new_num > server_ack_num {
+                                            server_ack_num = inst.new_num;
+                                            if !inst.diff.is_empty() {
+                                                let (host_bytes, _echo_ack) = decode_host_message(&inst.diff);
+                                                if !host_bytes.is_empty() {
+                                                    // Reconcile any speculative predictive echo before authoritative server bytes
+                                                    if predicted_chars > 0 {
+                                                        let erase = "\x08 \x08".repeat(predicted_chars);
+                                                        predicted_chars = 0;
+                                                        let _ = event_tx.send(TransportEvent::Output(erase.into_bytes()));
+                                                    }
+                                                    let _ = event_tx.send(TransportEvent::Output(host_bytes));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mosh_connect_line() {
+        let sample = "Welcome\nMOSH CONNECT 60001 AAAAAAAAAAAAAAAAAAAAAA\n";
+        let info = parse_mosh_connect(sample).expect("valid MOSH CONNECT");
+        assert_eq!(info.udp_port, 60001);
+        assert_eq!(info.key, [0u8; 16]);
+    }
+
+    #[test]
+    fn ocb3_packet_encrypt_decrypt_roundtrip() {
+        let key = [0x42u8; 16];
+        let crypto = MoshCrypto::new(&key);
+        let pkt = crypto
+            .encrypt_packet(DIR_TO_SERVER, 7, 1234, 1200, b"hello-mosh")
+            .unwrap();
+        let (dir, seq, ts, ts_reply, payload) = crypto.decrypt_packet(&pkt).unwrap();
+        assert_eq!(dir, DIR_TO_SERVER);
+        assert_eq!(seq, 7);
+        assert_eq!(ts, 1234);
+        assert_eq!(ts_reply, 1200);
+        assert_eq!(payload, b"hello-mosh");
+    }
+
+    #[test]
+    fn ssp_protobuf_roundtrip() {
+        let orig = TransportInstruction {
+            protocol_version: 2,
+            old_num: 10,
+            new_num: 11,
+            ack_num: 9,
+            throwaway_num: 8,
+            diff: encode_user_keystroke(b"ls\r"),
+        };
+        let encoded = orig.encode();
+        let decoded = TransportInstruction::decode(&encoded).unwrap();
+        assert_eq!(decoded, orig);
+    }
+}

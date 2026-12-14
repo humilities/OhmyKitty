@@ -1,8 +1,8 @@
-import { common } from '@kit.AbilityKit';
+import { common, Want } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import ohmykitty from 'libohmykitty_ohos.so';
 import { BiometricAuth } from '../model/BiometricAuth';
-import { AuthType, CommandSnippet, HostProfile, HostStore } from '../model/HostStore';
+import { AuthType, CommandSnippet, HostProfile, HostStore, ProtocolType } from '../model/HostStore';
 import { KeyVault } from '../model/KeyVault';
 
 interface VirtualKey {
@@ -81,8 +81,13 @@ struct Index {
   @State port: string = '22';
   @State username: string = 'root';
   @State authType: AuthType = 'password';
+  @State protocolType: ProtocolType = 'ssh';
   @State password: string = '';
   @State privateKeyPem: string = '';
+
+  // Selection & Toast feedback state
+  @State toastText: string = '';
+  @State isSplit: boolean = false;
 
   // SFTP browser state
   @State sftpPath: string = '.';
@@ -126,8 +131,10 @@ struct Index {
   ];
 
   private lastPanY: number = 0;
+  private isSelecting: boolean = false;
+  private toastTimer: number = -1;
   private hostStore?: HostStore;
-  private hostContext?: common.Context;
+  private hostContext?: common.UIAbilityContext;
   private tofuPollTimer: number = -1;
 
   private readonly keys: VirtualKey[] = [
@@ -152,7 +159,7 @@ struct Index {
 
   aboutToAppear(): void {
     try {
-      const ctx = this.getUIContext().getHostContext() as common.Context;
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       if (ctx) {
         this.hostContext = ctx;
         this.hostStore = new HostStore(ctx);
@@ -178,6 +185,51 @@ struct Index {
       clearInterval(this.tofuPollTimer);
       this.tofuPollTimer = -1;
     }
+    if (this.toastTimer >= 0) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = -1;
+    }
+  }
+
+  private showToast(msg: string): void {
+    this.toastText = msg;
+    if (this.toastTimer >= 0) {
+      clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = setTimeout(() => {
+      this.toastText = '';
+      this.toastTimer = -1;
+    }, 1800);
+  }
+
+  private async copyTextToClipboard(text: string, label: string): Promise<void> {
+    if (!text) {
+      return;
+    }
+    try {
+      const pb = pasteboard.getSystemPasteboard();
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pb.setData(data);
+      this.showToast(label);
+    } catch (_) {
+      this.showToast('Copy failed');
+    }
+  }
+
+  private openExternalUrl(url: string): void {
+    if (!url || !this.hostContext) {
+      return;
+    }
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      entities: ['entity.system.browsable'],
+      uri: url,
+    };
+    this.hostContext.startAbility(want).then(() => {
+      this.showToast(`Opened URL`);
+    }).catch(() => {
+      this.copyTextToClipboard(url, 'URL copied to clipboard');
+    });
   }
 
   private startTofuPoller(): void {
@@ -511,12 +563,21 @@ struct Index {
     try {
       const secret = await KeyVault.decryptSecret(profile.encryptedSecret);
       const knownFp = this.hostStore ? this.hostStore.getKnownFingerprint(profile.host, profile.port) : '';
+      const useMosh = profile.protocol === 'mosh';
       if (profile.authType === 'key') {
-        ohmykitty.connectSshWithKey(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+        if (useMosh) {
+          ohmykitty.connectMoshWithKey(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+        } else {
+          ohmykitty.connectSshWithKey(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+        }
       } else {
-        ohmykitty.connectSsh(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+        if (useMosh) {
+          ohmykitty.connectMosh(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+        } else {
+          ohmykitty.connectSsh(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+        }
       }
-      this.updateActiveTab(`${profile.username}@${profile.host}`, profile);
+      this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${profile.username}@${profile.host}`, profile);
       this.statusNotice = '';
       this.showConnectBar = false;
       this.hideKeyboard();
@@ -552,6 +613,7 @@ struct Index {
       port: p,
       username: u,
       authType: this.authType,
+      protocol: this.protocolType,
       encryptedSecret: encrypted,
     };
 
@@ -560,13 +622,22 @@ struct Index {
     }
 
     const knownFp = this.hostStore ? this.hostStore.getKnownFingerprint(h, p) : '';
+    const useMosh = this.protocolType === 'mosh';
     if (this.authType === 'key') {
-      ohmykitty.connectSshWithKey(h, p, u, rawSecret, knownFp || undefined);
+      if (useMosh) {
+        ohmykitty.connectMoshWithKey(h, p, u, rawSecret, knownFp || undefined);
+      } else {
+        ohmykitty.connectSshWithKey(h, p, u, rawSecret, knownFp || undefined);
+      }
     } else {
-      ohmykitty.connectSsh(h, p, u, rawSecret, knownFp || undefined);
+      if (useMosh) {
+        ohmykitty.connectMosh(h, p, u, rawSecret, knownFp || undefined);
+      } else {
+        ohmykitty.connectSsh(h, p, u, rawSecret, knownFp || undefined);
+      }
     }
 
-    this.updateActiveTab(`${u}@${h}`, profile);
+    this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${u}@${h}`, profile);
     this.aliasName = '';
     this.password = '';
     this.privateKeyPem = '';
@@ -650,6 +721,50 @@ struct Index {
                 this.fontSizePx = next;
                 ohmykitty.setFontSize(this.fontSizePx);
               }),
+            // Long-press + drag for GPU free-selection text copy
+            GestureGroup(GestureMode.Sequence,
+              LongPressGesture({ fingers: 1, duration: 360 })
+                .onAction((event: GestureEvent) => {
+                  const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+                  if (finger) {
+                    const xPx = this.getUIContext().vp2px(finger.localX);
+                    const yPx = this.getUIContext().vp2px(finger.localY);
+                    this.isSelecting = true;
+                    ohmykitty.startSelection(xPx, yPx);
+                    this.showToast('Drag to select · release to copy');
+                  }
+                })
+                .onActionEnd(() => {
+                  if (this.isSelecting) {
+                    const selected = ohmykitty.finishSelection();
+                    this.isSelecting = false;
+                    if (selected.length > 0) {
+                      this.copyTextToClipboard(selected, `Copied ${selected.length} chars`);
+                    }
+                  }
+                }),
+              PanGesture({ fingers: 1, distance: 1 })
+                .onActionUpdate((event: GestureEvent) => {
+                  if (!this.isSelecting) {
+                    return;
+                  }
+                  const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+                  if (finger) {
+                    const xPx = this.getUIContext().vp2px(finger.localX);
+                    const yPx = this.getUIContext().vp2px(finger.localY);
+                    ohmykitty.updateSelection(xPx, yPx);
+                  }
+                })
+                .onActionEnd(() => {
+                  if (this.isSelecting) {
+                    const selected = ohmykitty.finishSelection();
+                    this.isSelecting = false;
+                    if (selected.length > 0) {
+                      this.copyTextToClipboard(selected, `Copied ${selected.length} chars`);
+                    }
+                  }
+                })
+            ),
             PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 8 })
               .onActionStart((event: GestureEvent) => {
                 this.lastPanY = event.offsetY;
@@ -663,8 +778,30 @@ struct Index {
                   this.lastPanY += lines * step;
                 }
               }),
+            // Double-tap a URL (http:// or https://) to open directly in HarmonyOS browser
+            TapGesture({ count: 2 })
+              .onAction((event: GestureEvent) => {
+                const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+                if (finger) {
+                  const xPx = this.getUIContext().vp2px(finger.localX);
+                  const yPx = this.getUIContext().vp2px(finger.localY);
+                  const url = ohmykitty.detectUrlAt(xPx, yPx);
+                  if (url.length > 0) {
+                    this.openExternalUrl(url);
+                  } else {
+                    ohmykitty.focusPaneAt(xPx, yPx);
+                    this.toggleKeyboard();
+                  }
+                }
+              }),
             TapGesture({ count: 1 })
-              .onAction(() => {
+              .onAction((event: GestureEvent) => {
+                const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+                if (finger) {
+                  const xPx = this.getUIContext().vp2px(finger.localX);
+                  const yPx = this.getUIContext().vp2px(finger.localY);
+                  ohmykitty.focusPaneAt(xPx, yPx);
+                }
                 if (this.showConnectBar) {
                   this.showConnectBar = false;
                   this.hideKeyboard();
@@ -674,6 +811,19 @@ struct Index {
               })
           )
         )
+
+      // Subtle floating toast pill (selection copy / URL opened feedback)
+      if (this.toastText.length > 0) {
+        Text(this.toastText)
+          .fontColor('#11111B')
+          .fontSize(11)
+          .fontFamily('monospace')
+          .fontWeight(FontWeight.Medium)
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .margin({ top: 14 })
+          .backgroundColor('#E6A6E3A1')
+          .borderRadius(12)
+      }
 
       // Floating Frosted Capsule Dock (responsive for phone, foldable, tablet & landscape)
       if (this.dockExpanded) {
@@ -896,6 +1046,49 @@ struct Index {
                 .backgroundColor('#1E1E2E')
                 .border({ width: 1, color: '#45475A', radius: 6 })
                 .onClick(() => this.onCreateTab())
+
+              Button('Split H', { type: ButtonType.Normal })
+                .height(26)
+                .padding({ left: 7, right: 7 })
+                .fontSize(10)
+                .fontFamily('monospace')
+                .fontColor('#F5C2E7')
+                .backgroundColor('#1E1E2E')
+                .border({ width: 1, color: '#45475A', radius: 6 })
+                .onClick(() => {
+                  ohmykitty.splitPane(false);
+                  this.isSplit = true;
+                  this.showConnectBar = false;
+                })
+
+              Button('Split V', { type: ButtonType.Normal })
+                .height(26)
+                .padding({ left: 7, right: 7 })
+                .fontSize(10)
+                .fontFamily('monospace')
+                .fontColor('#F5C2E7')
+                .backgroundColor('#1E1E2E')
+                .border({ width: 1, color: '#45475A', radius: 6 })
+                .onClick(() => {
+                  ohmykitty.splitPane(true);
+                  this.isSplit = true;
+                  this.showConnectBar = false;
+                })
+
+              if (this.isSplit) {
+                Button('Unsplit', { type: ButtonType.Normal })
+                  .height(26)
+                  .padding({ left: 7, right: 7 })
+                  .fontSize(10)
+                  .fontFamily('monospace')
+                  .fontColor('#F38BA8')
+                  .backgroundColor('#1E1E2E')
+                  .border({ width: 1, color: '#45475A', radius: 6 })
+                  .onClick(() => {
+                    ohmykitty.closeSplit();
+                    this.isSplit = false;
+                  })
+              }
             }
           }
           .scrollable(ScrollDirection.Horizontal)
@@ -1064,7 +1257,7 @@ struct Index {
                           .fontColor('#CDD6F4')
                           .fontSize(13)
                           .fontWeight(FontWeight.Medium)
-                        Text(`${item.username}@${item.host}:${item.port} · ${item.authType === 'key' ? 'HUKS Key' : 'HUKS Pass'}`)
+                        Text(`${item.protocol === 'mosh' ? '[Mosh] ' : ''}${item.username}@${item.host}:${item.port} · ${item.authType === 'key' ? 'HUKS Key' : 'HUKS Pass'}`)
                           .fontColor('#9399B2')
                           .fontSize(11)
                           .fontFamily('monospace')
@@ -1104,7 +1297,7 @@ struct Index {
 
             if (this.showAddForm || this.savedHosts.length === 0) {
               Column({ space: 8 }) {
-                Row({ space: 8 }) {
+                Row({ space: 6 }) {
                   TextInput({ placeholder: 'Alias (optional)', text: this.aliasName })
                     .layoutWeight(2)
                     .height(34)
@@ -1115,10 +1308,28 @@ struct Index {
                     .border({ width: 1, color: '#313244', radius: 6 })
                     .onChange((v) => { this.aliasName = v; })
 
+                  Button('SSH', { type: ButtonType.Normal })
+                    .height(34)
+                    .padding({ left: 7, right: 7 })
+                    .fontSize(10)
+                    .fontColor(this.protocolType === 'ssh' ? '#11111B' : '#BAC2DE')
+                    .backgroundColor(this.protocolType === 'ssh' ? '#89B4FA' : '#1E1E2E')
+                    .border({ width: 1, color: '#313244', radius: 6 })
+                    .onClick(() => { this.protocolType = 'ssh'; })
+
+                  Button('Mosh', { type: ButtonType.Normal })
+                    .height(34)
+                    .padding({ left: 7, right: 7 })
+                    .fontSize(10)
+                    .fontColor(this.protocolType === 'mosh' ? '#11111B' : '#BAC2DE')
+                    .backgroundColor(this.protocolType === 'mosh' ? '#94E2D5' : '#1E1E2E')
+                    .border({ width: 1, color: '#313244', radius: 6 })
+                    .onClick(() => { this.protocolType = 'mosh'; })
+
                   Button('Pass', { type: ButtonType.Normal })
                     .height(34)
-                    .padding({ left: 10, right: 10 })
-                    .fontSize(11)
+                    .padding({ left: 7, right: 7 })
+                    .fontSize(10)
                     .fontColor(this.authType === 'password' ? '#11111B' : '#BAC2DE')
                     .backgroundColor(this.authType === 'password' ? '#CBA6F7' : '#1E1E2E')
                     .border({ width: 1, color: '#313244', radius: 6 })
@@ -1126,8 +1337,8 @@ struct Index {
 
                   Button('Key', { type: ButtonType.Normal })
                     .height(34)
-                    .padding({ left: 10, right: 10 })
-                    .fontSize(11)
+                    .padding({ left: 7, right: 7 })
+                    .fontSize(10)
                     .fontColor(this.authType === 'key' ? '#11111B' : '#BAC2DE')
                     .backgroundColor(this.authType === 'key' ? '#CBA6F7' : '#1E1E2E')
                     .border({ width: 1, color: '#313244', radius: 6 })

@@ -186,7 +186,7 @@ impl GlRenderer {
         (cols, rows)
     }
 
-    /// Render a full terminal frame in 2 instanced draw calls (backgrounds + glyphs).
+    /// Render a full terminal frame covering `(0, 0, viewport_w, viewport_h)`.
     ///
     /// # Safety
     /// Caller must ensure `gl` has a current OpenGL ES 3.0 / OpenGL 3.3+ context.
@@ -198,11 +198,50 @@ impl GlRenderer {
         snapshot: &GridSnapshot,
         fonts: &mut FontCollection,
     ) {
+        unsafe {
+            self.render_grid_in_rect(
+                gl,
+                0,
+                0,
+                viewport_w,
+                viewport_h,
+                viewport_h,
+                snapshot,
+                fonts,
+                false,
+            );
+        }
+    }
+
+    /// Render a terminal pane inside a top-left pixel sub-rectangle `(rect_x, rect_y, rect_w, rect_h)`
+    /// of a surface of height `total_h` (supports Kitty Split Panes & GPU selection highlights).
+    ///
+    /// # Safety
+    /// Caller must ensure `gl` has a current OpenGL ES 3.0 / OpenGL 3.3+ context.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn render_grid_in_rect(
+        &mut self,
+        gl: &glow::Context,
+        rect_x: u32,
+        rect_y: u32,
+        rect_w: u32,
+        rect_h: u32,
+        total_h: u32,
+        snapshot: &GridSnapshot,
+        fonts: &mut FontCollection,
+        draw_focus_border: bool,
+    ) {
+        let viewport_w = rect_w.max(1);
+        let viewport_h = rect_h.max(1);
+        let gl_y = total_h.saturating_sub(rect_y.saturating_add(viewport_h)) as i32;
+
         let bg_rgb = snapshot.palette.background;
         self.clear_color = bg_rgb.to_rgba_f32(1.0);
 
         unsafe {
-            gl.viewport(0, 0, viewport_w as i32, viewport_h as i32);
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(rect_x as i32, gl_y, viewport_w as i32, viewport_h as i32);
+            gl.viewport(rect_x as i32, gl_y, viewport_w as i32, viewport_h as i32);
             gl.clear_color(
                 self.clear_color[0],
                 self.clear_color[1],
@@ -396,6 +435,33 @@ impl GlRenderer {
             }
         }
 
+        // Draw translucent selection highlight quads for free-selection copy
+        if let Some(sel) = snapshot.selection {
+            for r in 0..rows {
+                for c in 0..cols {
+                    if sel.contains(c, r) {
+                        self.bg_instances.push(BgInstance {
+                            rect: [
+                                pad + c as f32 * metrics.cell_width,
+                                pad + r as f32 * metrics.cell_height,
+                                metrics.cell_width,
+                                metrics.cell_height,
+                            ],
+                            color: [0.537, 0.706, 0.980, 0.36],
+                        });
+                    }
+                }
+            }
+        }
+
+        // Draw subtle top accent bar on focused pane in Split View
+        if draw_focus_border {
+            self.bg_instances.push(BgInstance {
+                rect: [0.0, 0.0, viewport_w as f32, 3.0],
+                color: [0.537, 0.706, 0.980, 0.85],
+            });
+        }
+
         // Draw Kitty-style block cursor (semi-transparent rosewater).
         if snapshot.cursor_row < rows && snapshot.cursor_col < cols {
             self.bg_instances.push(BgInstance {
@@ -537,6 +603,7 @@ impl GlRenderer {
 
             gl.bind_vertex_array(None);
             gl.use_program(None);
+            gl.disable(glow::SCISSOR_TEST);
         }
     }
 

@@ -1,9 +1,12 @@
 //! HarmonyOS NEXT NAPI + XComponent + EGL/GLES3 bridge for OhmyKitty.
 //!
-//! Supports multiple independent terminal tabs (`TabSession`), async `russh` SSHv2 PTYs
-//! with TOFU SHA-256 `known_hosts` verification and Local Port Forwarding (`-L`),
-//! DECCKM APP_CURSOR arrows, full local line editing, Kitty Graphics/Keyboard protocols,
-//! 5 built-in themes, and NDK hardware keyboards.
+//! Full feature set:
+//! - Multi-Tab sessions with Kitty-style Horizontal/Vertical Split Panes
+//! - Async `russh` SSHv2 PTY + TOFU `known_hosts` + Local Port Forwarding (`-L`) + SFTP
+//! - Pure-Rust Mosh weak-network roaming engine (UDP/SSP + AES-128-OCB3 + predictive echo)
+//! - GPU Free-Selection text copy + URL tap-to-open hit-testing
+//! - Kitty Graphics/Keyboard protocols, 5 built-in themes + `kitty.conf` import
+//! - JetBrainsMono Nerd Font rounded Starship prompt + NDK hardware keyboard
 
 mod egl;
 mod key_handler;
@@ -14,16 +17,35 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use glow::HasContext;
 use napi_derive_ohos::{module_exports, napi};
 use napi_ohos::bindgen_prelude::Object;
 use napi_ohos::Env;
 use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, HostKeyChallenge,
-    SessionEngine, SftpDirListing, SshConfig, SshSessionHandle, TransportEvent, spawn_ssh_session,
+    SelectionRange, SessionEngine, SftpDirListing, SshConfig, SshSessionHandle, TransportEvent,
+    spawn_mosh_session, spawn_ssh_session,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
 use crate::egl::OhosEglContext;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitMode {
+    None,
+    /// Two panes stacked top / bottom (great on portrait phones).
+    Horizontal,
+    /// Two panes side-by-side left / right (great on foldables / landscape / tablets).
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PaneRect {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
 
 enum EngineMsg {
     SurfaceCreated {
@@ -37,12 +59,13 @@ enum EngineMsg {
     },
     SurfaceDestroyed,
     SendInput(Vec<u8>),
-    ConnectSsh {
+    ConnectRemote {
         host: String,
         port: u16,
         username: String,
         auth: AuthMethod,
         known_fingerprint: Option<String>,
+        use_mosh: bool,
     },
     ApproveHostKey(bool),
     StartLocalForward {
@@ -59,6 +82,29 @@ enum EngineMsg {
     CreateTab(u32),
     SwitchTab(u32),
     CloseTab(u32),
+    SplitPane {
+        vertical: bool,
+    },
+    CloseSplit,
+    FocusPaneAt {
+        x_px: f32,
+        y_px: f32,
+    },
+    StartSelection {
+        x_px: f32,
+        y_px: f32,
+    },
+    UpdateSelection {
+        x_px: f32,
+        y_px: f32,
+    },
+    FinishSelection(Sender<String>),
+    ClearSelection,
+    DetectUrlAt {
+        x_px: f32,
+        y_px: f32,
+        reply: Sender<String>,
+    },
     CopyVisibleText(Sender<String>),
     SftpListDir {
         path: String,
@@ -109,32 +155,38 @@ fn char_display_width(ch: char) -> usize {
     }
 }
 
-struct TabSession {
-    id: u32,
+struct PaneState {
+    label_id: u32,
     engine: SessionEngine,
     ssh_handle: Option<SshSessionHandle>,
     net_rx: Option<Receiver<TransportEvent>>,
     last_cols: usize,
     last_rows: usize,
     banner_seeded: bool,
+    selection: Option<SelectionRange>,
     local_chars: Vec<char>,
     local_cursor: usize,
     local_history: Vec<String>,
     history_idx: usize,
 }
 
-impl TabSession {
-    fn new(id: u32, cols: usize, rows: usize, theme: &str) -> Self {
+impl PaneState {
+    fn new(label_id: u32, cols: usize, rows: usize, theme: &str, custom_conf: &Option<String>) -> Self {
         let mut engine = SessionEngine::new(cols, rows);
-        engine.set_theme(theme);
+        if let Some(conf) = custom_conf {
+            engine.apply_kitty_conf(conf);
+        } else {
+            engine.set_theme(theme);
+        }
         Self {
-            id,
+            label_id,
             engine,
             ssh_handle: None,
             net_rx: None,
             last_cols: cols,
             last_rows: rows,
             banner_seeded: false,
+            selection: None,
             local_chars: Vec::new(),
             local_cursor: 0,
             local_history: Vec::new(),
@@ -142,11 +194,11 @@ impl TabSession {
         }
     }
 
-    fn update_grid(&mut self, viewport_w: u32, viewport_h: u32, fonts: &Option<FontCollection>) {
+    fn update_grid(&mut self, rect_w: u32, rect_h: u32, fonts: &Option<FontCollection>) {
         if let Some(fc) = fonts {
             let (cols, rows) = self.engine.renderer().grid_size_for_viewport(
-                viewport_w,
-                viewport_h,
+                rect_w,
+                rect_h,
                 fc.metrics(),
             );
             if cols != self.last_cols || rows != self.last_rows {
@@ -160,7 +212,99 @@ impl TabSession {
         }
     }
 
-    /// Redraw the current local input line cleanly after cursor edits or history recall.
+    fn pixel_to_cell(
+        &self,
+        local_x: f32,
+        local_y: f32,
+        fonts: &Option<FontCollection>,
+    ) -> (usize, usize) {
+        let Some(fc) = fonts else {
+            return (0, 0);
+        };
+        let m = fc.metrics();
+        let pad = self.engine.renderer().padding_px();
+        let col = ((local_x - pad).max(0.0) / m.cell_width).floor() as usize;
+        let row = ((local_y - pad).max(0.0) / m.cell_height).floor() as usize;
+        (
+            col.min(self.last_cols.saturating_sub(1)),
+            row.min(self.last_rows.saturating_sub(1)),
+        )
+    }
+
+    fn extract_selected_text(&mut self) -> String {
+        let Some(sel) = self.selection else {
+            return String::new();
+        };
+        let snap = self.engine.take_snapshot();
+        let mut lines: Vec<Vec<char>> = vec![vec![' '; snap.size.cols]; snap.size.rows];
+        for cell in &snap.cells {
+            if cell.row < snap.size.rows && cell.col < snap.size.cols && !cell.wide_spacer {
+                lines[cell.row][cell.col] = cell.ch;
+            }
+        }
+        let ((sc, sr), (ec, er)) = sel.normalized();
+        let mut out = String::new();
+        for r in sr..=er.min(snap.size.rows.saturating_sub(1)) {
+            let c_start = if r == sr { sc } else { 0 };
+            let c_end = if r == er {
+                ec.min(snap.size.cols.saturating_sub(1))
+            } else {
+                snap.size.cols.saturating_sub(1)
+            };
+            if c_start <= c_end {
+                let row_str: String = lines[r][c_start..=c_end].iter().collect();
+                out.push_str(row_str.trim_end());
+            }
+            if r < er {
+                out.push('\n');
+            }
+        }
+        out.trim().to_string()
+    }
+
+    fn detect_url_at_cell(&mut self, col: usize, row: usize) -> String {
+        let snap = self.engine.take_snapshot();
+        if row >= snap.size.rows {
+            return String::new();
+        }
+        let mut line: Vec<char> = vec![' '; snap.size.cols];
+        for cell in &snap.cells {
+            if cell.row == row && cell.col < snap.size.cols && !cell.wide_spacer {
+                line[cell.col] = cell.ch;
+            }
+        }
+        let row_str: String = line.into_iter().collect();
+        // Scan tokens on this line and check if `col` falls within an http(s):// URL
+        let mut idx = 0usize;
+        let chars: Vec<char> = row_str.chars().collect();
+        while idx < chars.len() {
+            while idx < chars.len() && chars[idx].is_whitespace() {
+                idx += 1;
+            }
+            let start = idx;
+            while idx < chars.len() && !chars[idx].is_whitespace() {
+                idx += 1;
+            }
+            if start <= col && col < idx {
+                let token: String = chars[start..idx].iter().collect();
+                if let Some(pos) = token
+                    .find("https://")
+                    .or_else(|| token.find("http://"))
+                {
+                    let trimmed = token[pos..]
+                        .trim_end_matches(|c: char| {
+                            matches!(c, '.' | ',' | ';' | ':' | ')' | ']' | '}' | '\'' | '"')
+                        })
+                        .to_string();
+                    if trimmed.len() > 10 {
+                        return trimmed;
+                    }
+                }
+            }
+        }
+        String::new()
+    }
+
     fn redraw_local_line(&mut self) {
         let prompt = "\r\x1b[K \x1b[38;2;203;166;247m\u{f060d}\x1b[0m ";
         let line_str: String = self.local_chars.iter().collect();
@@ -180,7 +324,10 @@ impl TabSession {
             self.local_chars.clear();
             self.local_cursor = 0;
             self.history_idx = self.local_history.len();
-            let out = format!("^C\r\n{}", format_starship_prompt(self.last_cols, self.id));
+            let out = format!(
+                "^C\r\n{}",
+                format_starship_prompt(self.last_cols, self.label_id)
+            );
             self.engine.feed_output(out.as_bytes());
             return;
         }
@@ -189,32 +336,27 @@ impl TabSession {
             self.local_cursor = 0;
             let out = format!(
                 "\x1b[2J\x1b[H{}",
-                format_starship_prompt(self.last_cols, self.id)
+                format_starship_prompt(self.last_cols, self.label_id)
             );
             self.engine.feed_output(out.as_bytes());
             return;
         }
-        // Left arrow
         if bytes == b"\x1b[D" || bytes == b"\x1bOD" {
             if self.local_cursor > 0 {
                 self.local_cursor -= 1;
                 let w = char_display_width(self.local_chars[self.local_cursor]);
-                self.engine
-                    .feed_output(format!("\x1b[{w}D").as_bytes());
+                self.engine.feed_output(format!("\x1b[{w}D").as_bytes());
             }
             return;
         }
-        // Right arrow
         if bytes == b"\x1b[C" || bytes == b"\x1bOC" {
             if self.local_cursor < self.local_chars.len() {
                 let w = char_display_width(self.local_chars[self.local_cursor]);
                 self.local_cursor += 1;
-                self.engine
-                    .feed_output(format!("\x1b[{w}C").as_bytes());
+                self.engine.feed_output(format!("\x1b[{w}C").as_bytes());
             }
             return;
         }
-        // Up arrow (command history previous)
         if bytes == b"\x1b[A" || bytes == b"\x1bOA" {
             if self.history_idx > 0 {
                 self.history_idx -= 1;
@@ -224,7 +366,6 @@ impl TabSession {
             }
             return;
         }
-        // Down arrow (command history next)
         if bytes == b"\x1b[B" || bytes == b"\x1bOB" {
             if self.history_idx < self.local_history.len() {
                 self.history_idx += 1;
@@ -238,7 +379,6 @@ impl TabSession {
             }
             return;
         }
-        // Home / End
         if bytes == b"\x1b[H" {
             self.local_cursor = 0;
             self.redraw_local_line();
@@ -249,7 +389,6 @@ impl TabSession {
             self.redraw_local_line();
             return;
         }
-        // Tab completion for local built-in commands
         if bytes == b"\t" {
             let prefix: String = self.local_chars.iter().collect();
             let cmds = ["help", "clear", "date", "uname", "img"];
@@ -260,7 +399,6 @@ impl TabSession {
             }
             return;
         }
-        // Backspace at cursor (NEVER eats prompt!)
         if bytes == b"\x7f" || bytes == b"\x08" {
             if self.local_cursor > 0 {
                 self.local_cursor -= 1;
@@ -269,7 +407,6 @@ impl TabSession {
             }
             return;
         }
-        // Forward Delete
         if bytes == b"\x1b[3~" {
             if self.local_cursor < self.local_chars.len() {
                 self.local_chars.remove(self.local_cursor);
@@ -277,7 +414,6 @@ impl TabSession {
             }
             return;
         }
-        // Enter / Submit
         if bytes == b"\r" || bytes == b"\n" {
             let cmd: String = self.local_chars.iter().collect();
             let trimmed = cmd.trim().to_string();
@@ -293,21 +429,25 @@ impl TabSession {
 
             match trimmed.as_str() {
                 "" => {
-                    let out = format!("\r\n{}", format_starship_prompt(self.last_cols, self.id));
+                    let out = format!(
+                        "\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
                     self.engine.feed_output(out.as_bytes());
                 }
                 "clear" | "cls" => {
                     let out = format!(
                         "\x1b[2J\x1b[H{}",
-                        format_starship_prompt(self.last_cols, self.id)
+                        format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
                 }
                 "help" => {
                     let out = format!(
-                        "\r\n\x1b[38;2;137;180;250mLocal Commands:\x1b[0m help | clear | date | uname | img\r\n\
-                         \x1b[38;2;166;173;200mTip: Tap T1 in the floating dock for SSH, Port Forward & Snippets.\x1b[0m\r\n\r\n{}",
-                        format_starship_prompt(self.last_cols, self.id)
+                        "\r\n\x1b[38;2;137;180;250mLocal:\x1b[0m help | clear | date | uname | img\r\n\
+                         \x1b[38;2;148;226;213mRepo:\x1b[0m  https://github.com/humilities/OhmyKitty\r\n\
+                         \x1b[38;2;166;173;200mTip: Double-tap URL to open; Long-press+drag to copy.\x1b[0m\r\n\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
                 }
@@ -315,34 +455,33 @@ impl TabSession {
                     let out = format!(
                         "\r\n{}\r\n\r\n{}",
                         current_local_time_12h(),
-                        format_starship_prompt(self.last_cols, self.id)
+                        format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
                 }
                 "uname" => {
                     let out = format!(
-                        "\r\nOhmyKitty v{ENGINE_VERSION} (HarmonyOS NEXT arm64-v8a / OpenGL ES 3.0)\r\n\r\n{}",
-                        format_starship_prompt(self.last_cols, self.id)
+                        "\r\nOhmyKitty v{ENGINE_VERSION} (HarmonyOS NEXT / OpenGL ES 3.0 / SSH+Mosh)\r\n\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
                 }
                 "img" => {
                     let apc = build_demo_kitty_apc();
                     self.engine.feed_output(apc.as_bytes());
-                    let out = format_starship_prompt(self.last_cols, self.id);
+                    let out = format_starship_prompt(self.last_cols, self.label_id);
                     self.engine.feed_output(out.as_bytes());
                 }
                 _ => {
                     let out = format!(
-                        "\r\n\x1b[38;2;249;226;175mlocal:\x1b[0m '{trimmed}' (connect SSH for remote shell, or type 'help')\r\n\r\n{}",
-                        format_starship_prompt(self.last_cols, self.id)
+                        "\r\n\x1b[38;2;249;226;175mlocal:\x1b[0m '{trimmed}' (type 'help' or open SSH/Mosh drawer)\r\n\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
                 }
             }
             return;
         }
-        // Ignore unknown escape sequences in local mode
         if bytes.first() == Some(&0x1b) {
             return;
         }
@@ -357,6 +496,109 @@ impl TabSession {
                 self.redraw_local_line();
             }
         }
+    }
+}
+
+struct TabSession {
+    id: u32,
+    split_mode: SplitMode,
+    panes: Vec<PaneState>,
+    active_pane: usize,
+}
+
+impl TabSession {
+    fn new(id: u32, cols: usize, rows: usize, theme: &str, custom_conf: &Option<String>) -> Self {
+        Self {
+            id,
+            split_mode: SplitMode::None,
+            panes: vec![PaneState::new(id, cols, rows, theme, custom_conf)],
+            active_pane: 0,
+        }
+    }
+
+    fn pane_rects(&self, vw: u32, vh: u32) -> Vec<PaneRect> {
+        if self.panes.len() <= 1 || self.split_mode == SplitMode::None {
+            return vec![PaneRect {
+                x: 0,
+                y: 0,
+                w: vw,
+                h: vh,
+            }];
+        }
+        let gap = 3u32;
+        match self.split_mode {
+            SplitMode::Horizontal => {
+                let h1 = vh.saturating_sub(gap) / 2;
+                let h2 = vh.saturating_sub(gap + h1);
+                vec![
+                    PaneRect {
+                        x: 0,
+                        y: 0,
+                        w: vw,
+                        h: h1.max(1),
+                    },
+                    PaneRect {
+                        x: 0,
+                        y: h1 + gap,
+                        w: vw,
+                        h: h2.max(1),
+                    },
+                ]
+            }
+            SplitMode::Vertical => {
+                let w1 = vw.saturating_sub(gap) / 2;
+                let w2 = vw.saturating_sub(gap + w1);
+                vec![
+                    PaneRect {
+                        x: 0,
+                        y: 0,
+                        w: w1.max(1),
+                        h: vh,
+                    },
+                    PaneRect {
+                        x: w1 + gap,
+                        y: 0,
+                        w: w2.max(1),
+                        h: vh,
+                    },
+                ]
+            }
+            SplitMode::None => vec![PaneRect {
+                x: 0,
+                y: 0,
+                w: vw,
+                h: vh,
+            }],
+        }
+    }
+
+    fn update_all_grids(&mut self, vw: u32, vh: u32, fonts: &Option<FontCollection>) {
+        let rects = self.pane_rects(vw, vh);
+        for (pane, r) in self.panes.iter_mut().zip(rects.iter()) {
+            pane.update_grid(r.w, r.h, fonts);
+        }
+    }
+
+    fn active_pane_mut(&mut self) -> &mut PaneState {
+        let idx = self.active_pane.min(self.panes.len().saturating_sub(1));
+        &mut self.panes[idx]
+    }
+
+    fn active_pane_ref(&self) -> &PaneState {
+        let idx = self.active_pane.min(self.panes.len().saturating_sub(1));
+        &self.panes[idx]
+    }
+
+    fn hit_test_pane(&self, x_px: f32, y_px: f32, vw: u32, vh: u32) -> (usize, PaneRect) {
+        let rects = self.pane_rects(vw, vh);
+        let x = x_px.max(0.0) as u32;
+        let y = y_px.max(0.0) as u32;
+        for (idx, &r) in rects.iter().enumerate() {
+            if x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h {
+                return (idx, r);
+            }
+        }
+        (0, rects[0])
     }
 }
 
@@ -414,17 +656,11 @@ fn format_starship_prompt(cols: usize, tab_id: u32) -> String {
     } else {
         format!("ohmykitty #{tab_id}")
     };
-    // Visible cell widths:
-    // Pill 1: "" (1) + "󰄛 " (2) + name_text.len() + "" (1)
-    // Space:  " " (1)
-    // Pill 2: "" (1) + "~" (1) + "" (1) = 3
-    // Right:  "" (1) + time_str (7) + " " (2) + "" (1) = 11
     let left_vis = 4 + name_text.len() + 1 + 3;
     let right_vis = 1 + time_str.len() + 2 + 1;
     let gap = cols.saturating_sub(left_vis + right_vis).max(1);
     let spaces = " ".repeat(gap);
 
-    // Surface0 pill (#313244) with seamless Nerd Font rounded semicircle caps ( )
     format!(
         "\x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;203;166;247m\u{f011b} {name_text}\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m \
          \x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;137;180;250m~\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\
@@ -456,22 +692,22 @@ fn build_demo_kitty_apc() -> String {
     format!("\r\n\x1b_Ga=T,f=32,s={w},v={h},c=14,r=6;{b64}\x1b\\\r\n\r\n\r\n\r\n\r\n\r\n")
 }
 
-fn seed_welcome_banner(tab: &mut TabSession) {
-    let cols = tab.last_cols;
+fn seed_welcome_banner(pane: &mut PaneState) {
+    let cols = pane.last_cols;
     let mut banner = String::new();
     banner.push_str("\x1b[2J\x1b[H");
     banner.push_str(&format!(
-        "\x1b[1;38;2;203;166;247m \u{f011b} OhmyKitty\x1b[0m \x1b[38;2;147;153;178mv{ENGINE_VERSION} · HarmonyOS GPU · Tab #{}\x1b[0m\r\n",
-        tab.id
+        "\x1b[1;38;2;203;166;247m \u{f011b} OhmyKitty\x1b[0m \x1b[38;2;147;153;178mv{ENGINE_VERSION} · HarmonyOS GPU · #{}\x1b[0m\r\n",
+        pane.label_id
     ));
     banner.push_str(
         " \x1b[38;2;243;139;168m● \x1b[38;2;250;179;135m● \x1b[38;2;249;226;175m● \
          \x1b[38;2;166;227;161m● \x1b[38;2;148;226;213m● \x1b[38;2;137;180;250m● \
          \x1b[38;2;203;166;247m● \x1b[38;2;245;194;231m●\x1b[0m\r\n\r\n",
     );
-    banner.push_str(&format_starship_prompt(cols, tab.id));
-    tab.engine.feed_output(banner.as_bytes());
-    tab.banner_seeded = true;
+    banner.push_str(&format_starship_prompt(cols, pane.label_id));
+    pane.engine.feed_output(banner.as_bytes());
+    pane.banner_seeded = true;
 }
 
 fn run_render_thread(rx: Receiver<EngineMsg>) {
@@ -485,7 +721,8 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
     let mut fonts = load_harmony_fonts(36.0);
     let mut shared_renderer = ohmykitty_engine::GlRenderer::new();
     let mut active_theme = "catppuccin".to_string();
-    let mut tabs: Vec<TabSession> = vec![TabSession::new(1, 54, 24, &active_theme)];
+    let mut custom_conf: Option<String> = None;
+    let mut tabs: Vec<TabSession> = vec![TabSession::new(1, 54, 24, &active_theme, &custom_conf)];
     let mut active_idx: usize = 0;
 
     let mut viewport_w: u32 = 1080;
@@ -523,9 +760,11 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         let _ = unsafe { shared_renderer.init_gl(ctx.gl()) };
                         egl_ctx = Some(ctx);
                         for tab in &mut tabs {
-                            tab.update_grid(viewport_w, viewport_h, &fonts);
-                            if !tab.banner_seeded {
-                                seed_welcome_banner(tab);
+                            tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                            for pane in &mut tab.panes {
+                                if !pane.banner_seeded {
+                                    seed_welcome_banner(pane);
+                                }
                             }
                         }
                         needs_redraw = true;
@@ -535,7 +774,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     viewport_w = width.max(1);
                     viewport_h = height.max(1);
                     for tab in &mut tabs {
-                        tab.update_grid(viewport_w, viewport_h, &fonts);
+                        tab.update_all_grids(viewport_w, viewport_h, &fonts);
                     }
                     needs_redraw = true;
                 }
@@ -546,33 +785,38 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::SendInput(bytes) => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        tab.engine.scroll_to_bottom();
-                        if let Some(h) = &tab.ssh_handle {
+                        let pane = tab.active_pane_mut();
+                        pane.selection = None;
+                        pane.engine.scroll_to_bottom();
+                        if let Some(h) = &pane.ssh_handle {
                             let translated =
-                                translate_ssh_arrows(bytes, tab.engine.app_cursor_mode());
+                                translate_ssh_arrows(bytes, pane.engine.app_cursor_mode());
                             let _ = h.write(translated);
                         } else {
-                            tab.handle_local_input(&bytes);
+                            pane.handle_local_input(&bytes);
                             needs_redraw = true;
                         }
                     }
                 }
-                EngineMsg::ConnectSsh {
+                EngineMsg::ConnectRemote {
                     host,
                     port,
                     username,
                     auth,
                     known_fingerprint,
+                    use_mosh,
                 } => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        if let Some(old) = tab.ssh_handle.take() {
+                        let pane = tab.active_pane_mut();
+                        if let Some(old) = pane.ssh_handle.take() {
                             old.disconnect();
                         }
-                        tab.local_chars.clear();
-                        tab.local_cursor = 0;
-                        tab.engine.feed_output(
+                        pane.local_chars.clear();
+                        pane.local_cursor = 0;
+                        let proto = if use_mosh { "Mosh UDP" } else { "SSH" };
+                        pane.engine.feed_output(
                             format!(
-                                "\r\n\x1b[38;2;137;180;250mConnecting to {username}@{host}:{port}...\x1b[0m\r\n"
+                                "\r\n\x1b[38;2;137;180;250m[{proto}] Connecting to {username}@{host}:{port}...\x1b[0m\r\n"
                             )
                             .as_bytes(),
                         );
@@ -581,13 +825,17 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             port,
                             username,
                             auth,
-                            cols: tab.last_cols as u32,
-                            rows: tab.last_rows as u32,
+                            cols: pane.last_cols as u32,
+                            rows: pane.last_rows as u32,
                             known_fingerprint,
                         };
                         let (tx, nrx) = unbounded();
-                        tab.ssh_handle = Some(spawn_ssh_session(rt.handle(), cfg, tx));
-                        tab.net_rx = Some(nrx);
+                        pane.ssh_handle = Some(if use_mosh {
+                            spawn_mosh_session(rt.handle(), cfg, tx)
+                        } else {
+                            spawn_ssh_session(rt.handle(), cfg, tx)
+                        });
+                        pane.net_rx = Some(nrx);
                         needs_redraw = true;
                     }
                 }
@@ -596,7 +844,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         *guard = None;
                     }
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        if let Some(h) = &tab.ssh_handle {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
                             h.approve_host_key(trusted);
                         }
                     }
@@ -607,10 +855,11 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     remote_port,
                 } => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        if let Some(h) = &tab.ssh_handle {
+                        let pane = tab.active_pane_mut();
+                        if let Some(h) = &pane.ssh_handle {
                             let _ = h.start_local_forward(local_port, remote_host, remote_port);
                         } else {
-                            tab.engine.feed_output(
+                            pane.engine.feed_output(
                                 b"\r\n\x1b[38;2;243;139;168m[Forward] Connect SSH first.\x1b[0m\r\n",
                             );
                             needs_redraw = true;
@@ -619,15 +868,16 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::DisconnectSsh => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        if let Some(old) = tab.ssh_handle.take() {
+                        let pane = tab.active_pane_mut();
+                        if let Some(old) = pane.ssh_handle.take() {
                             old.disconnect();
                         }
-                        tab.net_rx = None;
+                        pane.net_rx = None;
                         let out = format!(
                             "\r\n\x1b[38;2;166;173;200m[Disconnected]\x1b[0m\r\n{}",
-                            format_starship_prompt(tab.last_cols, tab.id)
+                            format_starship_prompt(pane.last_cols, pane.label_id)
                         );
-                        tab.engine.feed_output(out.as_bytes());
+                        pane.engine.feed_output(out.as_bytes());
                         needs_redraw = true;
                     }
                 }
@@ -635,41 +885,47 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     if let Some(fc) = fonts.as_mut() {
                         fc.set_font_size(px);
                         for tab in &mut tabs {
-                            tab.update_grid(viewport_w, viewport_h, &fonts);
+                            tab.update_all_grids(viewport_w, viewport_h, &fonts);
                         }
                         needs_redraw = true;
                     }
                 }
                 EngineMsg::ScrollLines(delta) => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        tab.engine.scroll_display(delta);
+                        tab.active_pane_mut().engine.scroll_display(delta);
                         needs_redraw = true;
                     }
                 }
                 EngineMsg::SetTheme(name) => {
                     active_theme = name;
+                    custom_conf = None;
                     for tab in &mut tabs {
-                        tab.engine.set_theme(&active_theme);
+                        for pane in &mut tab.panes {
+                            pane.engine.set_theme(&active_theme);
+                        }
                     }
                     needs_redraw = true;
                 }
                 EngineMsg::ApplyKittyConf(conf) => {
+                    custom_conf = Some(conf.clone());
                     for tab in &mut tabs {
-                        tab.engine.apply_kitty_conf(&conf);
+                        for pane in &mut tab.panes {
+                            pane.engine.apply_kitty_conf(&conf);
+                        }
                     }
                     needs_redraw = true;
                 }
                 EngineMsg::DemoKittyImage => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         let apc = build_demo_kitty_apc();
-                        tab.engine.feed_output(apc.as_bytes());
+                        tab.active_pane_mut().engine.feed_output(apc.as_bytes());
                         needs_redraw = true;
                     }
                 }
                 EngineMsg::CreateTab(new_id) => {
-                    let mut tab = TabSession::new(new_id, 54, 24, &active_theme);
-                    tab.update_grid(viewport_w, viewport_h, &fonts);
-                    seed_welcome_banner(&mut tab);
+                    let mut tab = TabSession::new(new_id, 54, 24, &active_theme, &custom_conf);
+                    tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                    seed_welcome_banner(&mut tab.panes[0]);
                     tabs.push(tab);
                     active_idx = tabs.len() - 1;
                     needs_redraw = true;
@@ -684,8 +940,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     if tabs.len() > 1 {
                         if let Some(pos) = tabs.iter().position(|t| t.id == tab_id) {
                             let mut removed = tabs.remove(pos);
-                            if let Some(h) = removed.ssh_handle.take() {
-                                h.disconnect();
+                            for pane in &mut removed.panes {
+                                if let Some(h) = pane.ssh_handle.take() {
+                                    h.disconnect();
+                                }
                             }
                             if active_idx >= tabs.len() {
                                 active_idx = tabs.len() - 1;
@@ -694,10 +952,132 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
+                EngineMsg::SplitPane { vertical } => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        tab.split_mode = if vertical {
+                            SplitMode::Vertical
+                        } else {
+                            SplitMode::Horizontal
+                        };
+                        if tab.panes.len() < 2 {
+                            let new_pane = PaneState::new(
+                                tab.id * 10 + 2,
+                                40,
+                                16,
+                                &active_theme,
+                                &custom_conf,
+                            );
+                            tab.panes.push(new_pane);
+                        }
+                        tab.active_pane = 1;
+                        tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                        if !tab.panes[1].banner_seeded {
+                            seed_welcome_banner(&mut tab.panes[1]);
+                        }
+                        needs_redraw = true;
+                    }
+                }
+                EngineMsg::CloseSplit => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        if tab.panes.len() > 1 {
+                            let remove_idx = if tab.active_pane == 0 { 1 } else { 0 };
+                            let mut removed = tab.panes.remove(remove_idx);
+                            if let Some(h) = removed.ssh_handle.take() {
+                                h.disconnect();
+                            }
+                        }
+                        tab.split_mode = SplitMode::None;
+                        tab.active_pane = 0;
+                        tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                        needs_redraw = true;
+                    }
+                }
+                EngineMsg::FocusPaneAt { x_px, y_px } => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let (hit, _) = tab.hit_test_pane(x_px, y_px, viewport_w, viewport_h);
+                        if hit != tab.active_pane && hit < tab.panes.len() {
+                            tab.active_pane = hit;
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                EngineMsg::StartSelection { x_px, y_px } => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, viewport_h);
+                        if hit < tab.panes.len() {
+                            tab.active_pane = hit;
+                            let pane = &mut tab.panes[hit];
+                            let (c, r) = pane.pixel_to_cell(
+                                x_px - rect.x as f32,
+                                y_px - rect.y as f32,
+                                &fonts,
+                            );
+                            pane.selection = Some(SelectionRange {
+                                start_col: c,
+                                start_row: r,
+                                end_col: c,
+                                end_row: r,
+                            });
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                EngineMsg::UpdateSelection { x_px, y_px } => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let rects = tab.pane_rects(viewport_w, viewport_h);
+                        let p_idx = tab.active_pane.min(tab.panes.len().saturating_sub(1));
+                        let rect = rects[p_idx];
+                        let pane = &mut tab.panes[p_idx];
+                        let (c, r) = pane.pixel_to_cell(
+                            x_px - rect.x as f32,
+                            y_px - rect.y as f32,
+                            &fonts,
+                        );
+                        if let Some(sel) = pane.selection.as_mut() {
+                            sel.end_col = c;
+                            sel.end_row = r;
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                EngineMsg::FinishSelection(reply_tx) => {
+                    let mut text = String::new();
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let pane = tab.active_pane_mut();
+                        text = pane.extract_selected_text();
+                        pane.selection = None;
+                        needs_redraw = true;
+                    }
+                    let _ = reply_tx.send(text);
+                }
+                EngineMsg::ClearSelection => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        for pane in &mut tab.panes {
+                            pane.selection = None;
+                        }
+                        needs_redraw = true;
+                    }
+                }
+                EngineMsg::DetectUrlAt { x_px, y_px, reply } => {
+                    let mut found = String::new();
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, viewport_h);
+                        if hit < tab.panes.len() {
+                            let pane = &mut tab.panes[hit];
+                            let (c, r) = pane.pixel_to_cell(
+                                x_px - rect.x as f32,
+                                y_px - rect.y as f32,
+                                &fonts,
+                            );
+                            found = pane.detect_url_at_cell(c, r);
+                        }
+                    }
+                    let _ = reply.send(found);
+                }
                 EngineMsg::CopyVisibleText(reply_tx) => {
                     let mut text = String::new();
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        let snap = tab.engine.take_snapshot();
+                        let snap = tab.active_pane_mut().engine.take_snapshot();
                         let mut lines: Vec<Vec<char>> =
                             vec![vec![' '; snap.size.cols]; snap.size.rows];
                         for cell in &snap.cells {
@@ -721,7 +1101,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::SftpListDir { path, reply } => {
                     if let Some(tab) = tabs.get(active_idx) {
-                        if let Some(h) = &tab.ssh_handle {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
                             if h.sftp_list_dir(path, reply.clone()).is_err() {
                                 let _ = reply.send(Err("SSH session closed".to_string()));
                             }
@@ -732,7 +1112,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::SftpReadText { path, reply } => {
                     if let Some(tab) = tabs.get(active_idx) {
-                        if let Some(h) = &tab.ssh_handle {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
                             if h.sftp_read_text(path, 128 * 1024, reply.clone()).is_err() {
                                 let _ = reply.send(Err("SSH session closed".to_string()));
                             }
@@ -747,7 +1127,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     reply,
                 } => {
                     if let Some(tab) = tabs.get(active_idx) {
-                        if let Some(h) = &tab.ssh_handle {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
                             if h.sftp_download(remote_path, local_path, reply.clone())
                                 .is_err()
                             {
@@ -764,7 +1144,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     reply,
                 } => {
                     if let Some(tab) = tabs.get(active_idx) {
-                        if let Some(h) = &tab.ssh_handle {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
                             if h.sftp_upload_text(remote_path, content, reply.clone())
                                 .is_err()
                             {
@@ -778,43 +1158,45 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
             }
         }
 
-        // Drain async SSH output across ALL tabs
-        for (idx, tab) in tabs.iter_mut().enumerate() {
-            if let Some(nrx) = &tab.net_rx {
-                while let Ok(ev) = nrx.try_recv() {
-                    if idx == active_idx {
-                        needs_redraw = true;
-                    }
-                    match ev {
-                        TransportEvent::HostKeyChallenge(ch) => {
-                            let msg = format!(
-                                "\x1b[38;2;249;226;175m[TOFU] Verify host key ({}) {}\x1b[0m\r\n",
-                                ch.key_type, ch.fingerprint
-                            );
-                            tab.engine.feed_output(msg.as_bytes());
-                            if let Ok(mut guard) = pending_challenge().lock() {
-                                *guard = Some(ch);
-                            }
+        // Drain async SSH/Mosh output across ALL tabs & panes
+        for (t_idx, tab) in tabs.iter_mut().enumerate() {
+            for pane in &mut tab.panes {
+                if let Some(nrx) = &pane.net_rx {
+                    while let Ok(ev) = nrx.try_recv() {
+                        if t_idx == active_idx {
+                            needs_redraw = true;
                         }
-                        TransportEvent::Connected => {
-                            tab.engine.feed_output(b"\x1b[2J\x1b[H");
-                        }
-                        TransportEvent::Output(data) => {
-                            tab.engine.feed_output(&data);
-                        }
-                        TransportEvent::Notice(note) => {
-                            let msg = format!("\r\n\x1b[38;2;148;226;213m{note}\x1b[0m\r\n");
-                            tab.engine.feed_output(msg.as_bytes());
-                        }
-                        TransportEvent::Closed(reason) => {
-                            let msg = match reason {
-                                Some(e) => {
-                                    format!("\r\n\x1b[38;2;243;139;168m[SSH Closed: {e}]\x1b[0m\r\n")
+                        match ev {
+                            TransportEvent::HostKeyChallenge(ch) => {
+                                let msg = format!(
+                                    "\x1b[38;2;249;226;175m[TOFU] Verify host key ({}) {}\x1b[0m\r\n",
+                                    ch.key_type, ch.fingerprint
+                                );
+                                pane.engine.feed_output(msg.as_bytes());
+                                if let Ok(mut guard) = pending_challenge().lock() {
+                                    *guard = Some(ch);
                                 }
-                                None => "\r\n\x1b[38;2;166;173;200m[SSH Session Closed]\x1b[0m\r\n"
-                                    .to_string(),
-                            };
-                            tab.engine.feed_output(msg.as_bytes());
+                            }
+                            TransportEvent::Connected => {
+                                pane.engine.feed_output(b"\x1b[2J\x1b[H");
+                            }
+                            TransportEvent::Output(data) => {
+                                pane.engine.feed_output(&data);
+                            }
+                            TransportEvent::Notice(note) => {
+                                let msg = format!("\r\n\x1b[38;2;148;226;213m{note}\x1b[0m\r\n");
+                                pane.engine.feed_output(msg.as_bytes());
+                            }
+                            TransportEvent::Closed(reason) => {
+                                let msg = match reason {
+                                    Some(e) => format!(
+                                        "\r\n\x1b[38;2;243;139;168m[Session Closed: {e}]\x1b[0m\r\n"
+                                    ),
+                                    None => "\r\n\x1b[38;2;166;173;200m[Session Closed]\x1b[0m\r\n"
+                                        .to_string(),
+                                };
+                                pane.engine.feed_output(msg.as_bytes());
+                            }
                         }
                     }
                 }
@@ -823,16 +1205,44 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
 
         let active_dirty = tabs
             .get(active_idx)
-            .map(|t| t.engine.is_dirty())
+            .map(|t| t.panes.iter().any(|p| p.engine.is_dirty()))
             .unwrap_or(false);
 
         if (needs_redraw || active_dirty) && egl_ctx.is_some() {
             if let (Some(ctx), Some(fc), Some(tab)) =
                 (&egl_ctx, fonts.as_mut(), tabs.get_mut(active_idx))
             {
-                let snap = tab.engine.take_snapshot();
-                unsafe {
-                    shared_renderer.render_grid(ctx.gl(), viewport_w, viewport_h, &snap, fc);
+                let rects = tab.pane_rects(viewport_w, viewport_h);
+                let is_split = tab.panes.len() > 1 && tab.split_mode != SplitMode::None;
+
+                // Clear full surface with subtle divider color (#313244) when split
+                if is_split {
+                    unsafe {
+                        ctx.gl().disable(glow::SCISSOR_TEST);
+                        ctx.gl()
+                            .viewport(0, 0, viewport_w as i32, viewport_h as i32);
+                        ctx.gl().clear_color(0.192, 0.196, 0.267, 1.0);
+                        ctx.gl().clear(glow::COLOR_BUFFER_BIT);
+                    }
+                }
+
+                let focused_idx = tab.active_pane;
+                for (idx, (pane, rect)) in tab.panes.iter_mut().zip(rects.iter()).enumerate() {
+                    let mut snap = pane.engine.take_snapshot();
+                    snap.selection = pane.selection;
+                    unsafe {
+                        shared_renderer.render_grid_in_rect(
+                            ctx.gl(),
+                            rect.x,
+                            rect.y,
+                            rect.w,
+                            rect.h,
+                            viewport_h,
+                            &snap,
+                            fc,
+                            is_split && idx == focused_idx,
+                        );
+                    }
                 }
                 ctx.swap_buffers();
             }
@@ -925,12 +1335,13 @@ pub fn connect_ssh(
     password: String,
     known_fingerprint: Option<String>,
 ) {
-    let _ = engine_tx().send(EngineMsg::ConnectSsh {
+    let _ = engine_tx().send(EngineMsg::ConnectRemote {
         host,
         port: port as u16,
         username,
         auth: AuthMethod::Password(password),
         known_fingerprint: known_fingerprint.filter(|s| !s.is_empty()),
+        use_mosh: false,
     });
 }
 
@@ -942,7 +1353,7 @@ pub fn connect_ssh_with_key(
     private_key_pem: String,
     known_fingerprint: Option<String>,
 ) {
-    let _ = engine_tx().send(EngineMsg::ConnectSsh {
+    let _ = engine_tx().send(EngineMsg::ConnectRemote {
         host,
         port: port as u16,
         username,
@@ -951,11 +1362,51 @@ pub fn connect_ssh_with_key(
             passphrase: None,
         },
         known_fingerprint: known_fingerprint.filter(|s| !s.is_empty()),
+        use_mosh: false,
     });
 }
 
-/// Poll for a pending SSH TOFU host-key verification challenge.
-/// Returns empty string if none, or JSON `{"host","port","keyType","fingerprint","changed"}`.
+/// Connect via Mosh weak-network roaming engine (SSH bootstrap -> UDP/SSP AES-128-OCB3).
+#[napi]
+pub fn connect_mosh(
+    host: String,
+    port: u32,
+    username: String,
+    password: String,
+    known_fingerprint: Option<String>,
+) {
+    let _ = engine_tx().send(EngineMsg::ConnectRemote {
+        host,
+        port: port as u16,
+        username,
+        auth: AuthMethod::Password(password),
+        known_fingerprint: known_fingerprint.filter(|s| !s.is_empty()),
+        use_mosh: true,
+    });
+}
+
+/// Connect via Mosh weak-network roaming engine using a PEM private key.
+#[napi]
+pub fn connect_mosh_with_key(
+    host: String,
+    port: u32,
+    username: String,
+    private_key_pem: String,
+    known_fingerprint: Option<String>,
+) {
+    let _ = engine_tx().send(EngineMsg::ConnectRemote {
+        host,
+        port: port as u16,
+        username,
+        auth: AuthMethod::PrivateKeyPem {
+            pem: private_key_pem,
+            passphrase: None,
+        },
+        known_fingerprint: known_fingerprint.filter(|s| !s.is_empty()),
+        use_mosh: true,
+    });
+}
+
 #[napi]
 pub fn poll_host_key_challenge() -> String {
     if let Ok(guard) = pending_challenge().lock() {
@@ -963,10 +1414,10 @@ pub fn poll_host_key_challenge() -> String {
             let changed = ch.expected_fingerprint.is_some();
             return format!(
                 "{{\"host\":\"{}\",\"port\":{},\"keyType\":\"{}\",\"fingerprint\":\"{}\",\"changed\":{}}}",
-                ch.host.replace('"', ""),
+                json_escape(&ch.host),
                 ch.port,
-                ch.key_type.replace('"', ""),
-                ch.fingerprint.replace('"', ""),
+                json_escape(&ch.key_type),
+                json_escape(&ch.fingerprint),
                 changed
             );
         }
@@ -974,13 +1425,11 @@ pub fn poll_host_key_challenge() -> String {
     String::new()
 }
 
-/// Approve or reject the pending SSH host key challenge.
 #[napi]
 pub fn respond_host_key(trusted: bool) {
     let _ = engine_tx().send(EngineMsg::ApproveHostKey(trusted));
 }
 
-/// Start SSH Local Port Forwarding (`127.0.0.1:localPort -> remoteHost:remotePort`).
 #[napi]
 pub fn start_local_forward(local_port: u32, remote_host: String, remote_port: u32) {
     let _ = engine_tx().send(EngineMsg::StartLocalForward {
@@ -1011,6 +1460,11 @@ pub fn set_theme(name: String) {
 }
 
 #[napi]
+pub fn apply_kitty_conf(conf: String) {
+    let _ = engine_tx().send(EngineMsg::ApplyKittyConf(conf));
+}
+
+#[napi]
 pub fn demo_kitty_image() {
     let _ = engine_tx().send(EngineMsg::DemoKittyImage);
 }
@@ -1032,18 +1486,79 @@ pub fn close_tab(tab_id: u32) {
     let _ = engine_tx().send(EngineMsg::CloseTab(tab_id));
 }
 
+/// Split the active tab into 2 independent panes (`vertical=true` side-by-side, `false` top/bottom).
+#[napi]
+pub fn split_pane(vertical: bool) {
+    let _ = engine_tx().send(EngineMsg::SplitPane { vertical });
+}
+
+/// Close the secondary split pane and restore single-pane fullscreen.
+#[napi]
+pub fn close_split() {
+    let _ = engine_tx().send(EngineMsg::CloseSplit);
+}
+
+/// Focus whichever split pane contains physical pixel `(xPx, yPx)`.
+#[napi]
+pub fn focus_pane_at(x_px: f64, y_px: f64) {
+    let _ = engine_tx().send(EngineMsg::FocusPaneAt {
+        x_px: x_px as f32,
+        y_px: y_px as f32,
+    });
+}
+
+/// Begin free-selection text highlight at physical pixel `(xPx, yPx)`.
+#[napi]
+pub fn start_selection(x_px: f64, y_px: f64) {
+    let _ = engine_tx().send(EngineMsg::StartSelection {
+        x_px: x_px as f32,
+        y_px: y_px as f32,
+    });
+}
+
+/// Extend free-selection highlight to physical pixel `(xPx, yPx)`.
+#[napi]
+pub fn update_selection(x_px: f64, y_px: f64) {
+    let _ = engine_tx().send(EngineMsg::UpdateSelection {
+        x_px: x_px as f32,
+        y_px: y_px as f32,
+    });
+}
+
+/// Extract selected text and clear the GPU highlight.
+#[napi]
+pub fn finish_selection() -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::FinishSelection(tx));
+    rx.recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default()
+}
+
+/// Cancel active selection highlight.
+#[napi]
+pub fn clear_selection() {
+    let _ = engine_tx().send(EngineMsg::ClearSelection);
+}
+
+/// Detect an `http://` or `https://` URL at physical pixel `(xPx, yPx)`.
+#[napi]
+pub fn detect_url_at(x_px: f64, y_px: f64) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::DetectUrlAt {
+        x_px: x_px as f32,
+        y_px: y_px as f32,
+        reply: tx,
+    });
+    rx.recv_timeout(Duration::from_millis(300))
+        .unwrap_or_default()
+}
+
 #[napi]
 pub fn copy_visible_text() -> String {
     let (tx, rx) = unbounded();
     let _ = engine_tx().send(EngineMsg::CopyVisibleText(tx));
     rx.recv_timeout(Duration::from_millis(500))
         .unwrap_or_default()
-}
-
-/// Apply custom colors parsed from standard `kitty.conf` syntax.
-#[napi]
-pub fn apply_kitty_conf(conf: String) {
-    let _ = engine_tx().send(EngineMsg::ApplyKittyConf(conf));
 }
 
 fn json_escape(s: &str) -> String {
@@ -1062,8 +1577,6 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-/// List a remote directory via SFTP on the active SSH tab.
-/// Returns JSON `{"ok":true,"path":"...","entries":[{"name","isDir","size"}]}` or `{"ok":false,"error":"..."}`.
 #[napi]
 pub fn sftp_list_dir(path: String) -> String {
     let (tx, rx) = unbounded();
@@ -1092,7 +1605,6 @@ pub fn sftp_list_dir(path: String) -> String {
     }
 }
 
-/// Read up to 128KB of a remote UTF-8 text file via SFTP for quick preview/editing.
 #[napi]
 pub fn sftp_read_file(path: String) -> String {
     let (tx, rx) = unbounded();
@@ -1104,7 +1616,6 @@ pub fn sftp_read_file(path: String) -> String {
     }
 }
 
-/// Download a remote file via SFTP to a local sandbox path.
 #[napi]
 pub fn sftp_download_file(remote_path: String, local_path: String) -> String {
     let (tx, rx) = unbounded();
@@ -1120,7 +1631,6 @@ pub fn sftp_download_file(remote_path: String, local_path: String) -> String {
     }
 }
 
-/// Upload/save UTF-8 text content back to a remote file via SFTP.
 #[napi]
 pub fn sftp_upload_text(remote_path: String, content: String) -> String {
     let (tx, rx) = unbounded();

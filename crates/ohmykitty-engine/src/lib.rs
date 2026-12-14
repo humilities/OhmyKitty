@@ -2,12 +2,12 @@
 
 pub use ohmykitty_net::{
     AuthMethod, HostKeyChallenge, SftpDirListing, SftpEntry, SshConfig, SshSessionHandle,
-    TransportEvent, spawn_ssh_session,
+    TransportEvent, spawn_mosh_session, spawn_ssh_session,
 };
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
 pub use ohmykitty_vt::{
-    AlacrittyBackend, ColorPalette, GridSnapshot, InlineImage, KeyModifiers, Rgb, TerminalBackend,
-    TerminalSize, encode_key_csi_u, encode_special_key,
+    AlacrittyBackend, ColorPalette, GridSnapshot, InlineImage, KeyModifiers, Rgb, SelectionRange,
+    TerminalBackend, TerminalSize, encode_key_csi_u, encode_special_key,
 };
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -557,6 +557,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
+ "rand_core",
  "typenum",
 ]
 
@@ -1969,6 +1970,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocb3"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c196e0276c471c843dd5777e7543a36a298a4be942a2a688d8111cd43390dedb"
+dependencies = [
+ "aead",
+ "cipher",
+ "ctr",
+ "subtle",
+]
+
+[[package]]
 name = "ohmykitty-desktop"
 version = "0.1.0"
 dependencies = [
@@ -1998,8 +2011,12 @@ dependencies = [
 name = "ohmykitty-net"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "base64",
  "crossbeam-channel",
+ "flate2",
  "log",
+ "ocb3",
  "russh",
  "russh-sftp",
  "thiserror 2.0.21",

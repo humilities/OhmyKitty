@@ -5,8 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aes = "0.8"
+base64 = "0.22"
 crossbeam-channel.workspace = true
+flate2 = "1"
 log.workspace = true
+ocb3 = "0.1"
 russh.workspace = true
 russh-sftp = "4"
 thiserror.workspace = true
