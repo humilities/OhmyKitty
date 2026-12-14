@@ -19,6 +19,9 @@ struct Index {
   @State password: string = '';
   @State activeTarget: string = 'local';
   @State fontSizePx: number = 36;
+  @State showKeyBar: boolean = true;
+
+  private lastPanY: number = 0;
 
   private readonly keys: VirtualKey[] = [
     { label: 'ESC', bytes: [0x1b] },
@@ -34,7 +37,17 @@ struct Index {
     { label: '/', bytes: [0x2f] },
     { label: '-', bytes: [0x2d] },
     { label: '~', bytes: [0x7e] },
+    { label: '⌫', bytes: [0x7f] },
+    { label: '↵', bytes: [0x0d] },
   ];
+
+  private focusIme(): void {
+    try {
+      this.getUIContext().getFocusController().requestFocus('ohmykitty_ime');
+    } catch (_) {
+      // Fallback if focus controller unavailable
+    }
+  }
 
   private dispatchCommittedText(text: string): void {
     if (!text) {
@@ -75,63 +88,163 @@ struct Index {
   }
 
   build() {
-    Column() {
-      // Minimalist Kitty-style top session bar
-      Row({ space: 8 }) {
-        Circle({ width: 7, height: 7 })
+    Stack({ alignContent: Alignment.TopEnd }) {
+      // Hidden 1x1 IME proxy so tapping the terminal summons system keyboard without stealing screen space
+      TextInput({ text: this.imeBuffer })
+        .id('ohmykitty_ime')
+        .width(1)
+        .height(1)
+        .opacity(0)
+        .enterKeyType(EnterKeyType.Send)
+        .onChange((val: string) => {
+          if (val.length > 0) {
+            this.dispatchCommittedText(val);
+            this.imeBuffer = '';
+          }
+        })
+        .onSubmit(() => {
+          ohmykitty.sendRawBytes([0x0d]);
+          this.focusIme();
+        })
+
+      // Layer 1: Fullscreen Borderless Terminal + Optional Slim Accessory Strip
+      Column() {
+        XComponent({
+          id: 'ohmykitty_surface',
+          type: XComponentType.SURFACE,
+          libraryname: 'ohmykitty_ohos'
+        })
+          .layoutWeight(1)
+          .width('100%')
+          .onClick(() => {
+            if (this.showConnectBar) {
+              this.showConnectBar = false;
+            } else {
+              this.focusIme();
+            }
+          })
+          .gesture(
+            GestureGroup(GestureMode.Parallel,
+              PinchGesture({ fingers: 2 })
+                .onActionUpdate((event: GestureEvent) => {
+                  const next = Math.min(64, Math.max(22, this.fontSizePx * (event.scale > 1 ? 1.015 : 0.985)));
+                  this.fontSizePx = next;
+                  ohmykitty.setFontSize(this.fontSizePx);
+                }),
+              PanGesture({ fingers: 1, direction: PanDirection.Vertical })
+                .onActionStart((event: GestureEvent) => {
+                  this.lastPanY = event.offsetY;
+                })
+                .onActionUpdate((event: GestureEvent) => {
+                  const dy = event.offsetY - this.lastPanY;
+                  const step = 18;
+                  if (Math.abs(dy) >= step) {
+                    const lines = Math.trunc(dy / step);
+                    ohmykitty.scrollLines(lines);
+                    this.lastPanY = event.offsetY;
+                  }
+                })
+            )
+          )
+
+        // Single ultra-compact keycap strip (36vp total)
+        if (this.showKeyBar) {
+          Row({ space: 4 }) {
+            Button('⌨', { type: ButtonType.Normal })
+              .height(28)
+              .width(34)
+              .fontSize(13)
+              .backgroundColor('#181825')
+              .fontColor('#89B4FA')
+              .border({ width: 1, color: '#313244', radius: 6 })
+              .onClick(() => this.focusIme())
+
+            Scroll() {
+              Row({ space: 4 }) {
+                ForEach(this.keys, (k: VirtualKey) => {
+                  Button(k.label, { type: ButtonType.Normal })
+                    .height(28)
+                    .padding({ left: 9, right: 9 })
+                    .fontSize(11)
+                    .fontFamily('monospace')
+                    .fontWeight(FontWeight.Medium)
+                    .backgroundColor(
+                      (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
+                        ? '#89B4FA'
+                        : '#181825'
+                    )
+                    .fontColor(
+                      (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
+                        ? '#11111B'
+                        : '#CDD6F4'
+                    )
+                    .border({
+                      width: 1,
+                      color: (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
+                        ? '#89B4FA'
+                        : '#313244',
+                      radius: 6
+                    })
+                    .onClick(() => this.onVirtualKeyClick(k))
+                })
+              }
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .height(36)
+          .padding({ left: 6, right: 6 })
+          .backgroundColor('#181825')
+          .border({ width: { top: 1 }, color: '#262637' })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor('#1E1E2E')
+
+      // Layer 2: Translucent Floating Top-Right Control Pill (zero permanent header bar!)
+      Row({ space: 6 }) {
+        Circle({ width: 6, height: 6 })
           .fill(this.activeTarget === 'local' ? '#A6E3A1' : '#89B4FA')
 
-        Text('ohmykitty')
-          .fontColor('#CDD6F4')
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
-          .fontFamily('monospace')
-
         Text(this.activeTarget)
-          .fontColor('#6C7086')
+          .fontColor('#BAC2DE')
           .fontSize(11)
           .fontFamily('monospace')
           .maxLines(1)
+          .constraintSize({ maxWidth: 110 })
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
 
-        Button('A-', { type: ButtonType.Normal })
-          .height(26)
-          .padding({ left: 8, right: 8 })
+        Text('A-')
+          .fontColor('#9399B2')
           .fontSize(11)
-          .fontColor('#BAC2DE')
-          .backgroundColor('#1E1E2E')
-          .border({ width: 1, color: '#313244', radius: 6 })
+          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
           .onClick(() => this.adjustFontSize(-3))
 
-        Button('A+', { type: ButtonType.Normal })
-          .height(26)
-          .padding({ left: 8, right: 8 })
+        Text('A+')
+          .fontColor('#9399B2')
           .fontSize(11)
-          .fontColor('#BAC2DE')
-          .backgroundColor('#1E1E2E')
-          .border({ width: 1, color: '#313244', radius: 6 })
+          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
           .onClick(() => this.adjustFontSize(3))
 
-        Button(this.showConnectBar ? 'Close' : 'SSH', { type: ButtonType.Normal })
-          .height(26)
-          .padding({ left: 10, right: 10 })
+        Text(this.showConnectBar ? '✕' : 'SSH')
+          .fontColor('#89B4FA')
           .fontSize(11)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.showConnectBar ? '#11111B' : '#89B4FA')
-          .backgroundColor(this.showConnectBar ? '#89B4FA' : '#1E1E2E')
-          .border({ width: 1, color: '#313244', radius: 6 })
+          .padding({ left: 4, right: 2, top: 2, bottom: 2 })
           .onClick(() => {
             this.showConnectBar = !this.showConnectBar;
           })
       }
-      .width('100%')
-      .height(40)
-      .padding({ left: 12, right: 12 })
-      .backgroundColor('#11111B')
-      .border({ width: { bottom: 1 }, color: '#262637' })
+      .height(28)
+      .padding({ left: 10, right: 10 })
+      .margin({ top: 6, right: 10 })
+      .backgroundColor('#CC11111B')
+      .border({ width: 1, color: '#313244', radius: 14 })
 
-      // Collapsible SSH Connection Drawer
+      // Layer 3: Floating Frosted SSH Connection Card
       if (this.showConnectBar) {
         Column({ space: 8 }) {
           Row({ space: 8 }) {
@@ -196,123 +309,15 @@ struct Index {
               })
           }
         }
-        .width('100%')
-        .padding({ left: 12, right: 12, top: 8, bottom: 10 })
-        .backgroundColor('#181825')
-        .border({ width: { bottom: 1 }, color: '#313244' })
+        .width('92%')
+        .margin({ top: 42, right: 14 })
+        .padding(12)
+        .backgroundColor('#F2181825')
+        .border({ width: 1, color: '#45475A', radius: 10 })
       }
-
-      // Main OpenGL ES 3.0 Terminal Canvas
-      Stack() {
-        XComponent({
-          id: 'ohmykitty_surface',
-          type: XComponentType.SURFACE,
-          libraryname: 'ohmykitty_ohos'
-        })
-          .width('100%')
-          .height('100%')
-          .gesture(
-            PinchGesture({ fingers: 2 })
-              .onActionUpdate((event: GestureEvent) => {
-                const next = Math.min(64, Math.max(22, this.fontSizePx * (event.scale > 1 ? 1.015 : 0.985)));
-                this.fontSizePx = next;
-                ohmykitty.setFontSize(this.fontSizePx);
-              })
-          )
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .backgroundColor('#1E1E2E')
-
-      // Bottom Sleek Keycap Accessory Dock
-      Column({ space: 6 }) {
-        Scroll() {
-          Row({ space: 5 }) {
-            ForEach(this.keys, (k: VirtualKey) => {
-              Button(k.label, { type: ButtonType.Normal })
-                .height(30)
-                .padding({ left: 10, right: 10 })
-                .fontSize(11)
-                .fontFamily('monospace')
-                .fontWeight(FontWeight.Medium)
-                .backgroundColor(
-                  (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
-                    ? '#89B4FA'
-                    : '#1E1E2E'
-                )
-                .fontColor(
-                  (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
-                    ? '#11111B'
-                    : '#CDD6F4'
-                )
-                .border({
-                  width: 1,
-                  color: (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
-                    ? '#89B4FA'
-                    : '#313244',
-                  radius: 6
-                })
-                .onClick(() => this.onVirtualKeyClick(k))
-            })
-          }
-          .padding({ left: 10, right: 10 })
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .width('100%')
-
-        Row({ space: 6 }) {
-          TextInput({ placeholder: 'Type command / 中文...', text: this.imeBuffer })
-            .layoutWeight(1)
-            .height(34)
-            .fontSize(13)
-            .fontColor('#CDD6F4')
-            .placeholderColor('#6C7086')
-            .backgroundColor('#1E1E2E')
-            .border({ width: 1, color: '#313244', radius: 6 })
-            .enterKeyType(EnterKeyType.Send)
-            .onChange((val: string) => {
-              if (val.length > 0) {
-                this.dispatchCommittedText(val);
-                this.imeBuffer = '';
-              }
-            })
-            .onSubmit(() => {
-              ohmykitty.sendRawBytes([0x0d]);
-            })
-
-          Button('⌫', { type: ButtonType.Normal })
-            .height(34)
-            .width(42)
-            .fontSize(14)
-            .backgroundColor('#1E1E2E')
-            .fontColor('#F38BA8')
-            .border({ width: 1, color: '#313244', radius: 6 })
-            .onClick(() => {
-              ohmykitty.sendRawBytes([0x7f]);
-            })
-
-          Button('↵', { type: ButtonType.Normal })
-            .height(34)
-            .width(42)
-            .fontSize(14)
-            .backgroundColor('#1E1E2E')
-            .fontColor('#A6E3A1')
-            .border({ width: 1, color: '#313244', radius: 6 })
-            .onClick(() => {
-              ohmykitty.sendRawBytes([0x0d]);
-            })
-        }
-        .width('100%')
-        .padding({ left: 10, right: 10 })
-      }
-      .width('100%')
-      .padding({ top: 7, bottom: 8 })
-      .backgroundColor('#11111B')
-      .border({ width: { top: 1 }, color: '#262637' })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#11111B')
+    .backgroundColor('#1E1E2E')
   }
 }

@@ -25,11 +25,11 @@ export default class EntryAbility extends UIAbility {
     windowStage.getMainWindow((winErr, mainWindow) => {
       if (!winErr.code && mainWindow) {
         try {
-          mainWindow.setWindowBackgroundColor('#11111B');
+          mainWindow.setWindowBackgroundColor('#1E1E2E');
           mainWindow.setWindowSystemBarProperties({
-            statusBarColor: '#11111B',
+            statusBarColor: '#1E1E2E',
             statusBarContentColor: '#CDD6F4',
-            navigationBarColor: '#11111B',
+            navigationBarColor: '#1E1E2E',
             navigationBarContentColor: '#CDD6F4',
           });
         } catch (barErr) {

@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 crossbeam-channel.workspace = true
 glow.workspace = true
 khronos-egl = { version = "6.0", features = ["static", "no-pkg-config"] }
+libc = "0.2"
 napi-derive-ohos = { version = "1", features = ["compat-mode"] }
 napi-ohos = { version = "1", features = ["compat-mode"] }
 ohmykitty-engine.workspace = true

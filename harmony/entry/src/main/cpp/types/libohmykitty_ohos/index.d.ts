@@ -13,6 +13,9 @@ export declare function disconnectSsh(): void
 /** Returns the OhmyKitty engine version string to ArkTS. */
 export declare function engineVersion(): string
 
+/** Scroll terminal scrollback history (`delta > 0` scrolls up into history, `< 0` scrolls down). */
+export declare function scrollLines(delta: number): void
+
 /** Send UTF-8 text from ArkTS (IME committed text or characters) to the terminal session. */
 export declare function sendInput(text: string): void
 

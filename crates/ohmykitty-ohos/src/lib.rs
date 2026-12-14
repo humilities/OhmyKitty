@@ -39,6 +39,7 @@ enum EngineMsg {
     },
     DisconnectSsh,
     SetFontSize(f32),
+    ScrollLines(i32),
 }
 
 static ENGINE_TX: OnceLock<Sender<EngineMsg>> = OnceLock::new();
@@ -74,6 +75,41 @@ fn load_harmony_fonts(font_size: f32) -> Option<FontCollection> {
     FontCollection::new(BUNDLED_JETBRAINS_MONO.to_vec(), fallbacks, font_size).ok()
 }
 
+fn current_local_time_12h() -> String {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&now, &mut tm).is_null() {
+            let hour24 = tm.tm_hour;
+            let suffix = if hour24 >= 12 { "pm" } else { "am" };
+            let hour12 = match hour24 % 12 {
+                0 => 12,
+                h => h,
+            };
+            return format!("{hour12:02}:{:02}{suffix}", tm.tm_min);
+        }
+    }
+    "00:00am".to_string()
+}
+
+fn format_starship_prompt(cols: usize) -> String {
+    let time_str = current_local_time_12h();
+    // Left visible:  " ohmykitty " (11) + " " (1) + " ~ " (3) = 15
+    // Right visible: " 08:02pm " (9)
+    let left_vis = 15usize;
+    let right_vis = time_str.len() + 2;
+    let gap = cols.saturating_sub(left_vis + right_vis).max(1);
+    let spaces = " ".repeat(gap);
+
+    format!(
+        "\x1b[48;2;49;50;68m\x1b[38;2;203;166;247m ohmykitty \x1b[0m \
+         \x1b[48;2;49;50;68m\x1b[38;2;137;180;250m ~ \x1b[0m\
+         {spaces}\
+         \x1b[48;2;49;50;68m\x1b[38;2;243;139;168m {time_str} \x1b[0m\r\n\
+         \x1b[38;2;203;166;247m↳\x1b[0m "
+    )
+}
+
 fn seed_welcome_banner(engine: &mut SessionEngine, cols: usize) {
     let inner_w = cols.saturating_sub(4).clamp(24, 46);
     let line = "─".repeat(inner_w);
@@ -101,7 +137,7 @@ fn seed_welcome_banner(engine: &mut SessionEngine, cols: usize) {
         banner.push_str(&format!("\x1b[48;2;{r};{g};{b}m "));
     }
     banner.push_str("\x1b[0m\r\n\r\n");
-    banner.push_str("\x1b[38;2;166;227;161mohmykitty\x1b[0m \x1b[38;2;137;180;250m~ ❯\x1b[0m ");
+    banner.push_str(&format_starship_prompt(cols));
     engine.feed_output(banner.as_bytes());
 }
 
@@ -215,13 +251,13 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     }
                 }
                 EngineMsg::SendInput(bytes) => {
+                    engine.scroll_to_bottom();
                     if let Some(h) = &ssh_handle {
                         let _ = h.write(bytes);
                     } else {
                         if bytes == b"\r" {
-                            engine.feed_output(
-                                b"\r\n\x1b[38;2;166;227;161mohmykitty\x1b[0m \x1b[38;2;137;180;250m~ \xe2\x9d\xaf\x1b[0m ",
-                            );
+                            let next_prompt = format!("\r\n{}", format_starship_prompt(last_cols));
+                            engine.feed_output(next_prompt.as_bytes());
                         } else if bytes == b"\x7f" {
                             engine.feed_output(b"\x08 \x08");
                         } else {
@@ -282,6 +318,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                         needs_redraw = true;
                     }
+                }
+                EngineMsg::ScrollLines(delta) => {
+                    engine.scroll_display(delta);
+                    needs_redraw = true;
                 }
             }
         }
@@ -437,4 +477,10 @@ pub fn disconnect_ssh() {
 #[napi]
 pub fn set_font_size(size_px: f64) {
     let _ = engine_tx().send(EngineMsg::SetFontSize(size_px as f32));
+}
+
+/// Scroll terminal scrollback history (`delta > 0` scrolls up into history, `< 0` scrolls down).
+#[napi]
+pub fn scroll_lines(delta: i32) {
+    let _ = engine_tx().send(EngineMsg::ScrollLines(delta));
 }

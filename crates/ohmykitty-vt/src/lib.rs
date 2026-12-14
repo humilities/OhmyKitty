@@ -4,7 +4,7 @@
 //! reserved for Kitty Graphics (APC) and Kitty Keyboard (CSI) protocols.
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{self, Color, NamedColor};
@@ -178,6 +178,12 @@ pub trait TerminalBackend: Send {
 
     /// Capture a renderable snapshot and clear the dirty flag.
     fn take_snapshot(&mut self) -> GridSnapshot;
+
+    /// Scroll the viewport through scrollback history (`delta > 0` scrolls up into history).
+    fn scroll_display(&mut self, delta: i32);
+
+    /// Snap the viewport back to the bottom (live output).
+    fn scroll_to_bottom(&mut self);
 }
 
 #[derive(Default)]
@@ -239,12 +245,13 @@ impl TerminalBackend for AlacrittyBackend {
     fn take_snapshot(&mut self) -> GridSnapshot {
         self.dirty = false;
         let content = self.term.renderable_content();
+        let display_offset = content.display_offset as i32;
         let cursor = content.cursor.point;
         let mut cells = Vec::with_capacity(self.size.cols * self.size.rows);
 
         for indexed in content.display_iter {
-            let line = indexed.point.line.0;
-            if line < 0 {
+            let screen_row = indexed.point.line.0 + display_offset;
+            if screen_row < 0 || screen_row >= self.size.rows as i32 {
                 continue;
             }
             let flags = indexed.cell.flags;
@@ -258,7 +265,7 @@ impl TerminalBackend for AlacrittyBackend {
             }
             cells.push(RenderCell {
                 col: indexed.point.column.0,
-                row: line as usize,
+                row: screen_row as usize,
                 ch: indexed.cell.c,
                 fg,
                 bg,
@@ -268,12 +275,26 @@ impl TerminalBackend for AlacrittyBackend {
             });
         }
 
+        let cursor_row = (cursor.line.0 + display_offset).max(0) as usize;
+
         GridSnapshot {
             size: self.size,
             palette: self.palette,
             cursor_col: cursor.column.0,
-            cursor_row: cursor.line.0.max(0) as usize,
+            cursor_row,
             cells,
         }
+    }
+
+    fn scroll_display(&mut self, delta: i32) {
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+            self.dirty = true;
+        }
+    }
+
+    fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+        self.dirty = true;
     }
 }

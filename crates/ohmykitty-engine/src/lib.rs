@@ -32,6 +32,14 @@ impl SessionEngine {
         self.vt.resize(TerminalSize { cols, rows });
     }
 
+    pub fn scroll_display(&mut self, delta: i32) {
+        self.vt.scroll_display(delta);
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.vt.scroll_to_bottom();
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.vt.is_dirty()
     }

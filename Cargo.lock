@@ -1924,6 +1924,7 @@ dependencies = [
  "crossbeam-channel",
  "glow",
  "khronos-egl",
+ "libc",
  "napi-build-ohos",
  "napi-derive-ohos",
  "napi-ohos",
