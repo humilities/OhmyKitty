@@ -1,0 +1,29 @@
+# Rust
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# HarmonyOS / DevEco Studio / Hvigor
+harmony/.hvigor/
+harmony/.idea/
+harmony/oh_modules/
+harmony/build/
+harmony/**/build/
+harmony/**/oh_modules/
+harmony/local.properties
+*.hap
+*.hsp
+*.app
+
+# Native build artifacts copied into HarmonyOS libs
+# (uncomment if generated via CI/build script)
+# harmony/entry/libs/**/*.so
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
