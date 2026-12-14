@@ -10,9 +10,10 @@
 
 mod egl;
 mod key_handler;
+mod local_shell;
 
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -181,10 +182,13 @@ struct PaneState {
     last_cols: usize,
     last_rows: usize,
     banner_seeded: bool,
+    show_banner: bool,
     selection: Option<SelectionRange>,
+    local_cwd: PathBuf,
     local_chars: Vec<char>,
     local_cursor: usize,
     local_history: Vec<String>,
+    local_transcript: Vec<String>,
     history_idx: usize,
     tab_prefix: String,
     tab_matches: Vec<String>,
@@ -199,6 +203,7 @@ impl PaneState {
         } else {
             engine.set_theme(theme);
         }
+        let local_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         Self {
             label_id,
             engine,
@@ -207,10 +212,13 @@ impl PaneState {
             last_cols: cols,
             last_rows: rows,
             banner_seeded: false,
+            show_banner: true,
             selection: None,
+            local_cwd,
             local_chars: Vec::new(),
             local_cursor: 0,
             local_history: Vec::new(),
+            local_transcript: Vec::new(),
             history_idx: 0,
             tab_prefix: String::new(),
             tab_matches: Vec::new(),
@@ -393,8 +401,8 @@ impl PaneState {
         self.engine.feed_output(seq.as_bytes());
     }
 
-    /// Re-render the active prompt cleanly for the pane's current width after a split
-    /// resize, unsplit, or font-size change (preserving all output above the prompt).
+    /// Deterministically re-render the local pane cleanly from its transcript for the
+    /// exact new column/row dimensions (guarantees zero duplicate or wrapped prompts!).
     fn refresh_after_resize(&mut self) {
         if let Some(h) = &self.ssh_handle {
             let _ = h.resize(self.last_cols as u32, self.last_rows as u32);
@@ -404,33 +412,35 @@ impl PaneState {
             return;
         }
         self.engine.scroll_to_bottom();
-        let snap = self.engine.take_snapshot();
-        // Find the bottom-most row holding our Starship Powerline rounded cap (`\u{e0b6}`)
-        let mut prompt_row: Option<usize> = None;
-        for cell in &snap.cells {
-            if cell.ch == '\u{e0b6}' {
-                prompt_row = Some(prompt_row.map_or(cell.row, |prev| prev.max(cell.row)));
-            }
+        let mut seq = String::from("\x1b[2J\x1b[3J\x1b[H");
+        if self.show_banner {
+            seq.push_str(&format_welcome_header(self.last_cols, self.label_id));
         }
-        let target_row_1 = prompt_row
-            .map(|r| r + 1)
-            .unwrap_or_else(|| snap.cursor_row.saturating_sub(1) + 1)
-            .clamp(1, self.last_rows.max(1));
+        for entry in &self.local_transcript {
+            seq.push_str(entry);
+        }
+        seq.push_str(&format_starship_prompt(self.last_cols, self.label_id));
 
         let line_str: String = self.local_chars.iter().collect();
         let tail_cols: usize = self.local_chars[self.local_cursor..]
             .iter()
             .map(|&c| char_display_width(c))
             .sum();
-
-        let mut seq = format!(
-            "\x1b[{target_row_1};1H\x1b[J{}{line_str}",
-            format_starship_prompt(self.last_cols, self.label_id)
-        );
+        seq.push_str(&line_str);
         if tail_cols > 0 {
             seq.push_str(&format!("\x1b[{tail_cols}D"));
         }
         self.engine.feed_output(seq.as_bytes());
+    }
+
+    fn record_local_output(&mut self, cmd_line: &str, body: &str) {
+        let entry = format!(
+            "\x1b[38;2;147;153;178m\u{f060d} {cmd_line}\x1b[0m\r\n{body}\r\n"
+        );
+        self.local_transcript.push(entry);
+        if self.local_transcript.len() > 24 {
+            self.local_transcript.remove(0);
+        }
     }
 
     fn reset_tab_completion(&mut self) {
@@ -440,25 +450,6 @@ impl PaneState {
     }
 
     fn perform_tab_completion(&mut self) {
-        const ROOT_CMDS: &[&str] = &[
-            "clear",
-            "cls",
-            "date",
-            "fastfetch",
-            "ff",
-            "font",
-            "help",
-            "img",
-            "keys",
-            "kitty",
-            "neofetch",
-            "split",
-            "tab",
-            "theme",
-            "uname",
-        ];
-        const ARG_CMDS: &[&str] = &["theme", "split", "font", "tab", "kitty"];
-
         // Repeated Tab: cycle smoothly through active candidates
         if !self.tab_matches.is_empty() {
             let pick = self.tab_matches[self.tab_cycle_idx % self.tab_matches.len()].clone();
@@ -475,28 +466,20 @@ impl PaneState {
         }
 
         let input: String = self.local_chars.iter().collect();
-        let (base_prefix, word, pool): (String, &str, &[&str]) =
+        let (base_prefix, word, matches): (String, String, Vec<String>) =
             if let Some(sp) = input.find(' ') {
                 let cmd = input[..sp].trim();
                 let arg = input[sp + 1..].trim_start();
-                let candidates: &[&str] = match cmd {
-                    "theme" => &["catppuccin", "dracula", "tokyo-night", "nord", "gruvbox"],
-                    "split" => &["h", "v", "off", "reset"],
-                    "font" => &["+", "-", "reset"],
-                    "tab" => &["new", "next", "prev", "close"],
-                    "kitty" => &["shortcuts", "themes", "version", "img"],
-                    _ => &[],
-                };
-                (format!("{cmd} "), arg, candidates)
+                let cands = local_shell::subcommand_candidates(cmd, arg, &self.local_cwd);
+                (format!("{cmd} "), arg.to_string(), cands)
             } else {
-                (String::new(), input.as_str(), ROOT_CMDS)
+                let cands = local_shell::ALL_COMMANDS
+                    .iter()
+                    .filter(|c| c.starts_with(input.as_str()))
+                    .map(|s| (*s).to_string())
+                    .collect();
+                (String::new(), input.clone(), cands)
             };
-
-        let matches: Vec<String> = pool
-            .iter()
-            .filter(|c| c.starts_with(word))
-            .map(|s| (*s).to_string())
-            .collect();
 
         if matches.is_empty() {
             return;
@@ -504,11 +487,12 @@ impl PaneState {
 
         if matches.len() == 1 {
             let m = &matches[0];
-            let trailing_space = if base_prefix.is_empty() && ARG_CMDS.contains(&m.as_str()) {
-                " "
-            } else {
-                ""
-            };
+            let trailing_space =
+                if base_prefix.is_empty() && local_shell::ARG_COMMANDS.contains(&m.as_str()) {
+                    " "
+                } else {
+                    ""
+                };
             let full = format!("{base_prefix}{m}{trailing_space}");
             self.local_chars = full.chars().collect();
             self.local_cursor = self.local_chars.len();
@@ -567,6 +551,8 @@ impl PaneState {
             self.local_chars.clear();
             self.local_cursor = 0;
             self.selection = None;
+            self.show_banner = false;
+            self.local_transcript.clear();
             self.engine.scroll_to_bottom();
             let out = format!(
                 "\x1b[2J\x1b[3J\x1b[H{}",
@@ -655,9 +641,10 @@ impl PaneState {
             self.local_chars.clear();
             self.local_cursor = 0;
 
-            let mut parts = trimmed.split_whitespace();
+            let mut parts = trimmed.splitn(2, char::is_whitespace);
             let head = parts.next().unwrap_or("");
-            let arg = parts.next().unwrap_or("");
+            let rest = parts.next().unwrap_or("").trim();
+            let arg = rest.split_whitespace().next().unwrap_or("");
 
             match head {
                 "" => {
@@ -669,6 +656,8 @@ impl PaneState {
                 }
                 "clear" | "cls" => {
                     self.selection = None;
+                    self.show_banner = false;
+                    self.local_transcript.clear();
                     self.engine.scroll_to_bottom();
                     let out = format!(
                         "\x1b[2J\x1b[3J\x1b[H{}",
@@ -677,10 +666,191 @@ impl PaneState {
                     self.engine.feed_output(out.as_bytes());
                 }
                 "help" => {
+                    let body = "\x1b[38;2;137;180;250mFiles:\x1b[0m  ls | ll | pwd | cd | cat | echo\r\n\
+                                \x1b[38;2;148;226;213mNet:\x1b[0m    ping | dig | nslookup | ip\r\n\
+                                \x1b[38;2;249;226;175mTools:\x1b[0m  calc | base64 | uuid | cal | date | env | history | whoami | uptime\r\n\
+                                \x1b[38;2;203;166;247mKitty:\x1b[0m  fastfetch | theme | split | font | tab | kitty | img | clear\r\n\
+                                \x1b[38;2;166;173;200mRepo:\x1b[0m   https://github.com/humilities/OhmyKitty\r\n";
+                    self.record_local_output(&trimmed, body);
                     let out = format!(
-                        "\r\n\x1b[38;2;137;180;250mCommands:\x1b[0m fastfetch | theme | split | font | tab | kitty | clear | img\r\n\
-                         \x1b[38;2;148;226;213mRepo:\x1b[0m     https://github.com/humilities/OhmyKitty\r\n\
-                         \x1b[38;2;166;173;200mTip: Press TAB to autocomplete commands & args; 'kitty' lists shortcuts.\x1b[0m\r\n\r\n{}",
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "ls" | "ll" => {
+                    let long = head == "ll" || rest.contains("-l");
+                    let body = local_shell::cmd_ls(&self.local_cwd, arg, long);
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "pwd" => {
+                    let body = format!("{}\r\n", self.local_cwd.display());
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "cd" => {
+                    let target = local_shell::resolve_path(&self.local_cwd, rest);
+                    let body = if target.is_dir() {
+                        self.local_cwd = target;
+                        format!(
+                            "\x1b[38;2;147;153;178m{}\x1b[0m\r\n",
+                            self.local_cwd.display()
+                        )
+                    } else {
+                        format!(
+                            "\x1b[38;2;243;139;168mcd:\x1b[0m no such directory: {rest}\r\n"
+                        )
+                    };
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "cat" => {
+                    let body = local_shell::cmd_cat(&self.local_cwd, rest);
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "echo" => {
+                    let body = local_shell::cmd_echo(rest, &self.local_cwd, ENGINE_VERSION);
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "whoami" | "id" => {
+                    let uid = unsafe { libc::getuid() };
+                    let body = if head == "id" {
+                        format!("uid={uid}(ohmykitty) gid={uid}(ohmykitty) groups=harmony-sandbox\r\n")
+                    } else {
+                        "ohmykitty\r\n".to_string()
+                    };
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "env" => {
+                    let body = format!(
+                        "USER=ohmykitty\r\nTERM=xterm-kitty\r\nCOLORTERM=truecolor\r\nLANG=en_US.UTF-8\r\nOHMYKITTY_VERSION={ENGINE_VERSION}\r\nTHEME={}\r\nPWD={}\r\n",
+                        meta.theme,
+                        self.local_cwd.display()
+                    );
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "history" => {
+                    let mut body = String::new();
+                    for (idx, item) in self.local_history.iter().enumerate() {
+                        body.push_str(&format!(
+                            "\x1b[38;2;147;153;178m{:>3}\x1b[0m  {item}\r\n",
+                            idx + 1
+                        ));
+                    }
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "uptime" => {
+                    let body = format!(
+                        "up {} · {} tab(s) · grid {}x{}\r\n",
+                        format_uptime(meta.uptime_secs),
+                        meta.tab_count,
+                        self.last_cols,
+                        self.last_rows
+                    );
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "cal" => {
+                    let body = local_shell::cmd_cal();
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "ping" => {
+                    let body = local_shell::cmd_ping(arg);
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "dig" | "nslookup" => {
+                    let body = local_shell::cmd_dig(arg);
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "ip" | "ifconfig" => {
+                    let body = local_shell::cmd_ip();
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "base64" => {
+                    let body = local_shell::cmd_base64(rest);
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "uuid" => {
+                    let body = local_shell::cmd_uuid();
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "calc" => {
+                    let body = local_shell::cmd_calc(rest);
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -688,16 +858,16 @@ impl PaneState {
                 "kitty" | "keys" => {
                     let body = match arg {
                         "version" => format!(
-                            "\r\nOhmyKitty v{ENGINE_VERSION} · Kitty Graphics + CSI-u + Splits\r\n\r\n"
+                            "OhmyKitty v{ENGINE_VERSION} · Kitty Graphics + CSI-u + Splits\r\n"
                         ),
-                        "themes" => "\r\n\x1b[38;2;203;166;247mThemes:\x1b[0m catppuccin | dracula | tokyo-night | nord | gruvbox\r\nUse: theme <name>\r\n\r\n".to_string(),
+                        "themes" => "\x1b[38;2;203;166;247mThemes:\x1b[0m catppuccin | dracula | tokyo-night | nord | gruvbox\r\nUse: theme <name>\r\n".to_string(),
                         "img" => {
                             let apc = build_demo_kitty_apc();
                             self.engine.feed_output(apc.as_bytes());
                             String::new()
                         }
                         _ => concat!(
-                            "\r\n\x1b[1;38;2;203;166;247mKitty Shortcuts (BT Keyboard · Ctrl+Shift+...)\x1b[0m\r\n",
+                            "\x1b[1;38;2;203;166;247mKitty Shortcuts (BT Keyboard · Ctrl+Shift+...)\x1b[0m\r\n",
                             "  \x1b[38;2;137;180;250mT / W\x1b[0m         New tab / Close pane or tab\r\n",
                             "  \x1b[38;2;137;180;250m← / →\x1b[0m         Previous / Next tab\r\n",
                             "  \x1b[38;2;137;180;250mEnter / L\x1b[0m     Split pane / Cycle layout\r\n",
@@ -705,12 +875,15 @@ impl PaneState {
                             "  \x1b[38;2;137;180;250m↑ / ↓ / Home\x1b[0m  Scrollback up / down / top\r\n",
                             "\x1b[1;38;2;148;226;213mKitty CLI Commands (TAB autocomplete)\x1b[0m\r\n",
                             "  theme <name>  split <h|v|off|reset>\r\n",
-                            "  font <+|-|px> tab <new|next|prev|close>\r\n\r\n"
+                            "  font <+|-|px> tab <new|next|prev|close>\r\n"
                         )
                         .to_string(),
                     };
+                    if !body.is_empty() {
+                        self.record_local_output(&trimmed, &body);
+                    }
                     let out = format!(
-                        "{body}{}",
+                        "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -718,15 +891,19 @@ impl PaneState {
                 "theme" => {
                     let valid = ["catppuccin", "dracula", "tokyo-night", "nord", "gruvbox"];
                     if valid.contains(&arg) {
+                        let body = format!("\x1b[38;2;166;227;161mTheme switched -> {arg}\x1b[0m\r\n");
+                        self.record_local_output(&trimmed, &body);
                         let out = format!(
-                            "\r\n\x1b[38;2;166;227;161mTheme switched -> {arg}\x1b[0m\r\n\r\n{}",
+                            "\r\n{body}\r\n{}",
                             format_starship_prompt(self.last_cols, self.label_id)
                         );
                         self.engine.feed_output(out.as_bytes());
                         return Some(LocalAction::SetTheme(arg.to_string()));
                     }
+                    let body = "Usage: theme <catppuccin|dracula|tokyo-night|nord|gruvbox>\r\n";
+                    self.record_local_output(&trimmed, body);
                     let out = format!(
-                        "\r\nUsage: theme <catppuccin|dracula|tokyo-night|nord|gruvbox>\r\n\r\n{}",
+                        "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -742,15 +919,19 @@ impl PaneState {
                             .map(|v| LocalAction::SetFontAbsolute(v.clamp(22.0, 64.0))),
                     };
                     if let Some(act) = action {
+                        let body = format!("\x1b[38;2;166;227;161mFont updated ({arg})\x1b[0m\r\n");
+                        self.record_local_output(&trimmed, &body);
                         let out = format!(
-                            "\r\n\x1b[38;2;166;227;161mFont updated ({arg})\x1b[0m\r\n\r\n{}",
+                            "\r\n{body}\r\n{}",
                             format_starship_prompt(self.last_cols, self.label_id)
                         );
                         self.engine.feed_output(out.as_bytes());
                         return Some(act);
                     }
+                    let body = "Usage: font <+|-|reset|22..64>\r\n";
+                    self.record_local_output(&trimmed, body);
                     let out = format!(
-                        "\r\nUsage: font <+|-|reset|22..64>\r\n\r\n{}",
+                        "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -771,8 +952,10 @@ impl PaneState {
                         self.engine.feed_output(out.as_bytes());
                         return Some(act);
                     }
+                    let body = "Usage: split <h|v|off|reset>\r\n";
+                    self.record_local_output(&trimmed, body);
                     let out = format!(
-                        "\r\nUsage: split <h|v|off|reset>\r\n\r\n{}",
+                        "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -793,31 +976,39 @@ impl PaneState {
                         self.engine.feed_output(out.as_bytes());
                         return Some(act);
                     }
+                    let body = "Usage: tab <new|next|prev|close>\r\n";
+                    self.record_local_output(&trimmed, body);
                     let out = format!(
-                        "\r\nUsage: tab <new|next|prev|close>\r\n\r\n{}",
+                        "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
                 }
                 "fastfetch" | "neofetch" | "ff" => {
+                    let ff = format_fastfetch(self.last_cols, self.last_rows, meta);
+                    self.record_local_output(&trimmed, ff.trim_start_matches("\r\n"));
                     let out = format!(
-                        "{}{}",
-                        format_fastfetch(self.last_cols, self.last_rows, meta),
+                        "{ff}{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
                 }
                 "date" => {
+                    let body = format!("{}\r\n", current_local_time_12h());
+                    self.record_local_output(&trimmed, &body);
                     let out = format!(
-                        "\r\n{}\r\n\r\n{}",
-                        current_local_time_12h(),
+                        "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
                 }
                 "uname" => {
+                    let body = format!(
+                        "OhmyKitty v{ENGINE_VERSION} (HarmonyOS NEXT / OpenGL ES 3.0 / SSH+Mosh)\r\n"
+                    );
+                    self.record_local_output(&trimmed, &body);
                     let out = format!(
-                        "\r\nOhmyKitty v{ENGINE_VERSION} (HarmonyOS NEXT / OpenGL ES 3.0 / SSH+Mosh)\r\n\r\n{}",
+                        "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -829,8 +1020,12 @@ impl PaneState {
                     self.engine.feed_output(out.as_bytes());
                 }
                 _ => {
+                    let body = format!(
+                        "\x1b[38;2;249;226;175mlocal:\x1b[0m '{trimmed}' (press TAB or type 'help')\r\n"
+                    );
+                    self.record_local_output(&trimmed, &body);
                     let out = format!(
-                        "\r\n\x1b[38;2;249;226;175mlocal:\x1b[0m '{trimmed}' (press TAB or type 'help')\r\n\r\n{}",
+                        "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -1174,22 +1369,33 @@ fn build_demo_kitty_apc() -> String {
     format!("\r\n\x1b_Ga=T,f=32,s={w},v={h},c=14,r=6;{b64}\x1b\\\r\n\r\n\r\n\r\n\r\n\r\n")
 }
 
-fn seed_welcome_banner(pane: &mut PaneState) {
-    let cols = pane.last_cols;
-    let mut banner = String::new();
-    banner.push_str("\x1b[2J\x1b[H");
-    banner.push_str(&format!(
-        "\x1b[1;38;2;203;166;247m \u{f011b} OhmyKitty\x1b[0m \x1b[38;2;147;153;178mv{ENGINE_VERSION} · HarmonyOS GPU · #{}\x1b[0m\r\n",
-        pane.label_id
-    ));
-    banner.push_str(
+fn format_welcome_header(cols: usize, label_id: u32) -> String {
+    let mut header = String::new();
+    if cols >= 40 {
+        header.push_str(&format!(
+            "\x1b[1;38;2;203;166;247m \u{f011b} OhmyKitty\x1b[0m \x1b[38;2;147;153;178mv{ENGINE_VERSION} · HarmonyOS GPU · #{label_id}\x1b[0m\r\n"
+        ));
+    } else {
+        header.push_str(&format!(
+            "\x1b[1;38;2;203;166;247m \u{f011b} OhmyKitty\x1b[0m \x1b[38;2;147;153;178m#{label_id}\x1b[0m\r\n"
+        ));
+    }
+    header.push_str(
         " \x1b[38;2;243;139;168m● \x1b[38;2;250;179;135m● \x1b[38;2;249;226;175m● \
          \x1b[38;2;166;227;161m● \x1b[38;2;148;226;213m● \x1b[38;2;137;180;250m● \
          \x1b[38;2;203;166;247m● \x1b[38;2;245;194;231m●\x1b[0m\r\n\r\n",
     );
+    header
+}
+
+fn seed_welcome_banner(pane: &mut PaneState) {
+    let cols = pane.last_cols;
+    let mut banner = String::from("\x1b[2J\x1b[3J\x1b[H");
+    banner.push_str(&format_welcome_header(cols, pane.label_id));
     banner.push_str(&format_starship_prompt(cols, pane.label_id));
     pane.engine.feed_output(banner.as_bytes());
     pane.banner_seeded = true;
+    pane.show_banner = true;
 }
 
 fn run_render_thread(rx: Receiver<EngineMsg>) {
