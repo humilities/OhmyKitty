@@ -58,6 +58,9 @@ export declare function runOmkScript(source: string): string
 
 export declare function scrollLines(delta: number): void
 
+/** Scroll the split pane located under physical pixel `(xPx, yPx)` without changing focus. */
+export declare function scrollLinesAt(xPx: number, yPx: number, delta: number): void
+
 export declare function sendInput(text: string): void
 
 export declare function sendRawBytes(bytes: Array<number>): void

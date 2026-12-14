@@ -83,6 +83,11 @@ enum EngineMsg {
         reply: Option<Sender<String>>,
     },
     ScrollLines(i32),
+    ScrollLinesAt {
+        x_px: f32,
+        y_px: f32,
+        delta: i32,
+    },
     SetTheme(String),
     ApplyKittyConf(String),
     DemoKittyImage,
@@ -2068,6 +2073,17 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         needs_redraw = true;
                     }
                 }
+                EngineMsg::ScrollLinesAt { x_px, y_px, delta } => {
+                    // Scroll whichever pane is under the finger WITHOUT stealing input focus
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let (hit, _) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
+                        let idx = hit.min(tab.panes.len().saturating_sub(1));
+                        if let Some(p) = tab.panes.get_mut(idx) {
+                            p.engine.scroll_display(delta);
+                            needs_redraw = true;
+                        }
+                    }
+                }
                 EngineMsg::SetTheme(name) => {
                     active_theme = name;
                     custom_conf = None;
@@ -2968,6 +2984,16 @@ pub fn set_bottom_inset(inset_px: u32) {
 #[napi]
 pub fn scroll_lines(delta: i32) {
     let _ = engine_tx().send(EngineMsg::ScrollLines(delta));
+}
+
+/// Scroll the split pane located under physical pixel `(xPx, yPx)` without changing focus.
+#[napi]
+pub fn scroll_lines_at(x_px: f64, y_px: f64, delta: i32) {
+    let _ = engine_tx().send(EngineMsg::ScrollLinesAt {
+        x_px: x_px as f32,
+        y_px: y_px as f32,
+        delta,
+    });
 }
 
 #[napi]

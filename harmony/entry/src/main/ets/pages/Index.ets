@@ -150,6 +150,8 @@ struct Index {
   private dragStartRatio: number = 0.5;
   private flingTimer: number = -1;
   private flingAccumVp: number = 0;
+  private scrollAnchorXPx: number = 0;
+  private scrollAnchorYPx: number = 0;
   private isSelecting: boolean = false;
   private toastTimer: number = -1;
   private hostStore?: HostStore;
@@ -241,7 +243,7 @@ struct Index {
       const step = this.scrollStepVp();
       if (Math.abs(this.flingAccumVp) >= step) {
         const lines = Math.trunc(this.flingAccumVp / step);
-        ohmykitty.scrollLines(lines);
+        ohmykitty.scrollLinesAt(this.scrollAnchorXPx, this.scrollAnchorYPx, lines);
         this.flingAccumVp -= lines * step;
       }
     }, 12);
@@ -871,13 +873,19 @@ struct Index {
               .onActionStart((event: GestureEvent) => {
                 this.stopScrollFling();
                 this.lastPanY = event.offsetY;
+                // Anchor scrolling to the pane under the finger (not the focused input pane)
+                const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+                if (finger) {
+                  this.scrollAnchorXPx = this.getUIContext().vp2px(finger.localX);
+                  this.scrollAnchorYPx = this.getUIContext().vp2px(finger.localY);
+                }
               })
               .onActionUpdate((event: GestureEvent) => {
                 const dy = event.offsetY - this.lastPanY;
                 const step = this.scrollStepVp();
                 if (Math.abs(dy) >= step) {
                   const lines = Math.trunc(dy / step);
-                  ohmykitty.scrollLines(lines);
+                  ohmykitty.scrollLinesAt(this.scrollAnchorXPx, this.scrollAnchorYPx, lines);
                   this.lastPanY += lines * step;
                 }
               })
