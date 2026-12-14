@@ -9,3 +9,4 @@
 
 ## 文档
 - [项目计划书](docs/PROJECT_PLAN.md)
+- [技术架构与选型文档](docs/ARCHITECTURE.md)
