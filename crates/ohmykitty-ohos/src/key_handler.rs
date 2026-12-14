@@ -1,4 +1,7 @@
 //! NDK-level hardware keyboard (Bluetooth / magnetic keyboard) translation for HarmonyOS.
+//!
+//! Translates standard keys to VT sequences and intercepts classic Kitty `Ctrl+Shift+...`
+//! shortcuts (`kitty_mod`) for tabs, splits, font zooming, and scrollback navigation.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,8 +11,33 @@ static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
 static ALT_DOWN: AtomicBool = AtomicBool::new(false);
 static SHIFT_DOWN: AtomicBool = AtomicBool::new(false);
 
-/// Translate an `OH_NativeXComponent` hardware `KeyEventData` into VT bytes.
-pub fn translate_key_event(ev: &KeyEventData) -> Option<Vec<u8>> {
+/// Classic Kitty `kitty_mod` (`Ctrl+Shift+...`) actions supported by OhmyKitty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KittyShortcut {
+    NewTab,
+    CloseWindow,
+    NextTab,
+    PrevTab,
+    NewSplit,
+    CycleLayout,
+    FontIncrease,
+    FontDecrease,
+    FontReset,
+    ScrollUp,
+    ScrollDown,
+    ScrollTop,
+    ScrollBottom,
+}
+
+/// Result of translating a hardware key event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyOutcome {
+    Bytes(Vec<u8>),
+    Shortcut(KittyShortcut),
+}
+
+/// Translate an `OH_NativeXComponent` hardware `KeyEventData` into VT bytes or a Kitty shortcut.
+pub fn translate_key_event(ev: &KeyEventData) -> Option<KeyOutcome> {
     let pressed = ev.action == Action::Down;
 
     match ev.code {
@@ -35,6 +63,29 @@ pub fn translate_key_event(ev: &KeyEventData) -> Option<Vec<u8>> {
     let ctrl = CTRL_DOWN.load(Ordering::Relaxed);
     let alt = ALT_DOWN.load(Ordering::Relaxed);
     let shift = SHIFT_DOWN.load(Ordering::Relaxed);
+
+    // Classic Kitty `Ctrl+Shift+...` shortcuts (when Alt is not held)
+    if ctrl && shift && !alt {
+        let shortcut = match ev.code {
+            KeyCode::T => Some(KittyShortcut::NewTab),
+            KeyCode::W => Some(KittyShortcut::CloseWindow),
+            KeyCode::DpadRight | KeyCode::RightBracket => Some(KittyShortcut::NextTab),
+            KeyCode::DpadLeft | KeyCode::LeftBracket => Some(KittyShortcut::PrevTab),
+            KeyCode::Enter => Some(KittyShortcut::NewSplit),
+            KeyCode::L => Some(KittyShortcut::CycleLayout),
+            KeyCode::Equals => Some(KittyShortcut::FontIncrease),
+            KeyCode::Minus => Some(KittyShortcut::FontDecrease),
+            KeyCode::Del => Some(KittyShortcut::FontReset),
+            KeyCode::DpadUp => Some(KittyShortcut::ScrollUp),
+            KeyCode::DpadDown => Some(KittyShortcut::ScrollDown),
+            KeyCode::MoveHome => Some(KittyShortcut::ScrollTop),
+            KeyCode::MoveEnd => Some(KittyShortcut::ScrollBottom),
+            _ => None,
+        };
+        if let Some(sc) = shortcut {
+            return Some(KeyOutcome::Shortcut(sc));
+        }
+    }
 
     let mut bytes: Vec<u8> = match ev.code {
         KeyCode::Enter => b"\r".to_vec(),
@@ -65,7 +116,7 @@ pub fn translate_key_event(ev: &KeyEventData) -> Option<Vec<u8>> {
         bytes.insert(0, 0x1b);
     }
 
-    Some(bytes)
+    Some(KeyOutcome::Bytes(bytes))
 }
 
 fn keycode_to_ascii(code: KeyCode, shift: bool) -> Option<char> {

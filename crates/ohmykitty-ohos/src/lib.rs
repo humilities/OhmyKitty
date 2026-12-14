@@ -75,6 +75,8 @@ enum EngineMsg {
     },
     DisconnectSsh,
     SetFontSize(f32),
+    SetBottomInset(u32),
+    KittyShortcut(key_handler::KittyShortcut),
     ScrollLines(i32),
     SetTheme(String),
     ApplyKittyConf(String),
@@ -158,6 +160,19 @@ fn char_display_width(ch: char) -> usize {
     }
 }
 
+enum LocalAction {
+    SetTheme(String),
+    SetFontDelta(f32),
+    SetFontAbsolute(f32),
+    Split { vertical: bool },
+    CloseSplit,
+    ResetSplitRatio,
+    NewTab,
+    NextTab,
+    PrevTab,
+    CloseActiveTab,
+}
+
 struct PaneState {
     label_id: u32,
     engine: SessionEngine,
@@ -171,6 +186,9 @@ struct PaneState {
     local_cursor: usize,
     local_history: Vec<String>,
     history_idx: usize,
+    tab_prefix: String,
+    tab_matches: Vec<String>,
+    tab_cycle_idx: usize,
 }
 
 impl PaneState {
@@ -194,6 +212,9 @@ impl PaneState {
             local_cursor: 0,
             local_history: Vec::new(),
             history_idx: 0,
+            tab_prefix: String::new(),
+            tab_matches: Vec::new(),
+            tab_cycle_idx: 0,
         }
     }
 
@@ -412,7 +433,125 @@ impl PaneState {
         self.engine.feed_output(seq.as_bytes());
     }
 
-    fn handle_local_input(&mut self, bytes: &[u8], meta: &FastfetchMeta<'_>) {
+    fn reset_tab_completion(&mut self) {
+        self.tab_prefix.clear();
+        self.tab_matches.clear();
+        self.tab_cycle_idx = 0;
+    }
+
+    fn perform_tab_completion(&mut self) {
+        const ROOT_CMDS: &[&str] = &[
+            "clear",
+            "cls",
+            "date",
+            "fastfetch",
+            "ff",
+            "font",
+            "help",
+            "img",
+            "keys",
+            "kitty",
+            "neofetch",
+            "split",
+            "tab",
+            "theme",
+            "uname",
+        ];
+        const ARG_CMDS: &[&str] = &["theme", "split", "font", "tab", "kitty"];
+
+        // Repeated Tab: cycle smoothly through active candidates
+        if !self.tab_matches.is_empty() {
+            let pick = self.tab_matches[self.tab_cycle_idx % self.tab_matches.len()].clone();
+            self.tab_cycle_idx = (self.tab_cycle_idx + 1) % self.tab_matches.len();
+            let full = if self.tab_prefix.is_empty() {
+                pick
+            } else {
+                format!("{}{pick}", self.tab_prefix)
+            };
+            self.local_chars = full.chars().collect();
+            self.local_cursor = self.local_chars.len();
+            self.redraw_local_line();
+            return;
+        }
+
+        let input: String = self.local_chars.iter().collect();
+        let (base_prefix, word, pool): (String, &str, &[&str]) =
+            if let Some(sp) = input.find(' ') {
+                let cmd = input[..sp].trim();
+                let arg = input[sp + 1..].trim_start();
+                let candidates: &[&str] = match cmd {
+                    "theme" => &["catppuccin", "dracula", "tokyo-night", "nord", "gruvbox"],
+                    "split" => &["h", "v", "off", "reset"],
+                    "font" => &["+", "-", "reset"],
+                    "tab" => &["new", "next", "prev", "close"],
+                    "kitty" => &["shortcuts", "themes", "version", "img"],
+                    _ => &[],
+                };
+                (format!("{cmd} "), arg, candidates)
+            } else {
+                (String::new(), input.as_str(), ROOT_CMDS)
+            };
+
+        let matches: Vec<String> = pool
+            .iter()
+            .filter(|c| c.starts_with(word))
+            .map(|s| (*s).to_string())
+            .collect();
+
+        if matches.is_empty() {
+            return;
+        }
+
+        if matches.len() == 1 {
+            let m = &matches[0];
+            let trailing_space = if base_prefix.is_empty() && ARG_CMDS.contains(&m.as_str()) {
+                " "
+            } else {
+                ""
+            };
+            let full = format!("{base_prefix}{m}{trailing_space}");
+            self.local_chars = full.chars().collect();
+            self.local_cursor = self.local_chars.len();
+            self.redraw_local_line();
+            return;
+        }
+
+        // Compute longest common prefix across all matches
+        let mut lcp = matches[0].clone();
+        for m in &matches[1..] {
+            let common_len = lcp
+                .chars()
+                .zip(m.chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.len_utf8())
+                .sum();
+            lcp.truncate(common_len);
+        }
+
+        if lcp.len() > word.len() {
+            let full = format!("{base_prefix}{lcp}");
+            self.local_chars = full.chars().collect();
+            self.local_cursor = self.local_chars.len();
+            self.redraw_local_line();
+            return;
+        }
+
+        // Ambiguous prefix: print clean candidate list and enable cycling on next Tab
+        self.tab_prefix = base_prefix;
+        self.tab_matches = matches.clone();
+        self.tab_cycle_idx = 0;
+        let list = matches.join("  ");
+        let cur: String = self.local_chars.iter().collect();
+        let out = format!(
+            "\r\n\x1b[38;2;148;226;213m{list}\x1b[0m\r\n \x1b[38;2;203;166;247m\u{f060d}\x1b[0m {cur}"
+        );
+        self.engine.feed_output(out.as_bytes());
+    }
+
+    fn handle_local_input(&mut self, bytes: &[u8], meta: &FastfetchMeta<'_>) -> Option<LocalAction> {
+        if bytes != b"\t" {
+            self.reset_tab_completion();
+        }
         if bytes == b"\x03" {
             self.local_chars.clear();
             self.local_cursor = 0;
@@ -422,7 +561,7 @@ impl PaneState {
                 format_starship_prompt(self.last_cols, self.label_id)
             );
             self.engine.feed_output(out.as_bytes());
-            return;
+            return None;
         }
         if bytes == b"\x0c" {
             self.local_chars.clear();
@@ -434,7 +573,7 @@ impl PaneState {
                 format_starship_prompt(self.last_cols, self.label_id)
             );
             self.engine.feed_output(out.as_bytes());
-            return;
+            return None;
         }
         if bytes == b"\x1b[D" || bytes == b"\x1bOD" {
             if self.local_cursor > 0 {
@@ -442,7 +581,7 @@ impl PaneState {
                 let w = char_display_width(self.local_chars[self.local_cursor]);
                 self.engine.feed_output(format!("\x1b[{w}D").as_bytes());
             }
-            return;
+            return None;
         }
         if bytes == b"\x1b[C" || bytes == b"\x1bOC" {
             if self.local_cursor < self.local_chars.len() {
@@ -450,7 +589,7 @@ impl PaneState {
                 self.local_cursor += 1;
                 self.engine.feed_output(format!("\x1b[{w}C").as_bytes());
             }
-            return;
+            return None;
         }
         if bytes == b"\x1b[A" || bytes == b"\x1bOA" {
             if self.history_idx > 0 {
@@ -459,7 +598,7 @@ impl PaneState {
                 self.local_cursor = self.local_chars.len();
                 self.redraw_local_line();
             }
-            return;
+            return None;
         }
         if bytes == b"\x1b[B" || bytes == b"\x1bOB" {
             if self.history_idx < self.local_history.len() {
@@ -472,27 +611,21 @@ impl PaneState {
                 self.local_cursor = self.local_chars.len();
                 self.redraw_local_line();
             }
-            return;
+            return None;
         }
         if bytes == b"\x1b[H" {
             self.local_cursor = 0;
             self.redraw_local_line();
-            return;
+            return None;
         }
         if bytes == b"\x1b[F" {
             self.local_cursor = self.local_chars.len();
             self.redraw_local_line();
-            return;
+            return None;
         }
         if bytes == b"\t" {
-            let prefix: String = self.local_chars.iter().collect();
-            let cmds = ["help", "fastfetch", "clear", "date", "uname", "img"];
-            if let Some(matched) = cmds.iter().find(|c| c.starts_with(prefix.as_str())) {
-                self.local_chars = matched.chars().collect();
-                self.local_cursor = self.local_chars.len();
-                self.redraw_local_line();
-            }
-            return;
+            self.perform_tab_completion();
+            return None;
         }
         if bytes == b"\x7f" || bytes == b"\x08" {
             if self.local_cursor > 0 {
@@ -500,14 +633,14 @@ impl PaneState {
                 self.local_chars.remove(self.local_cursor);
                 self.redraw_local_line();
             }
-            return;
+            return None;
         }
         if bytes == b"\x1b[3~" {
             if self.local_cursor < self.local_chars.len() {
                 self.local_chars.remove(self.local_cursor);
                 self.redraw_local_line();
             }
-            return;
+            return None;
         }
         if bytes == b"\r" || bytes == b"\n" {
             let cmd: String = self.local_chars.iter().collect();
@@ -522,7 +655,11 @@ impl PaneState {
             self.local_chars.clear();
             self.local_cursor = 0;
 
-            match trimmed.as_str() {
+            let mut parts = trimmed.split_whitespace();
+            let head = parts.next().unwrap_or("");
+            let arg = parts.next().unwrap_or("");
+
+            match head {
                 "" => {
                     let out = format!(
                         "\r\n{}",
@@ -541,9 +678,123 @@ impl PaneState {
                 }
                 "help" => {
                     let out = format!(
-                        "\r\n\x1b[38;2;137;180;250mLocal:\x1b[0m help | fastfetch | clear | date | uname | img\r\n\
-                         \x1b[38;2;148;226;213mRepo:\x1b[0m  https://github.com/humilities/OhmyKitty\r\n\
-                         \x1b[38;2;166;173;200mTip: Double-tap URL to open; Long-press+drag to copy.\x1b[0m\r\n\r\n{}",
+                        "\r\n\x1b[38;2;137;180;250mCommands:\x1b[0m fastfetch | theme | split | font | tab | kitty | clear | img\r\n\
+                         \x1b[38;2;148;226;213mRepo:\x1b[0m     https://github.com/humilities/OhmyKitty\r\n\
+                         \x1b[38;2;166;173;200mTip: Press TAB to autocomplete commands & args; 'kitty' lists shortcuts.\x1b[0m\r\n\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "kitty" | "keys" => {
+                    let body = match arg {
+                        "version" => format!(
+                            "\r\nOhmyKitty v{ENGINE_VERSION} · Kitty Graphics + CSI-u + Splits\r\n\r\n"
+                        ),
+                        "themes" => "\r\n\x1b[38;2;203;166;247mThemes:\x1b[0m catppuccin | dracula | tokyo-night | nord | gruvbox\r\nUse: theme <name>\r\n\r\n".to_string(),
+                        "img" => {
+                            let apc = build_demo_kitty_apc();
+                            self.engine.feed_output(apc.as_bytes());
+                            String::new()
+                        }
+                        _ => concat!(
+                            "\r\n\x1b[1;38;2;203;166;247mKitty Shortcuts (BT Keyboard · Ctrl+Shift+...)\x1b[0m\r\n",
+                            "  \x1b[38;2;137;180;250mT / W\x1b[0m         New tab / Close pane or tab\r\n",
+                            "  \x1b[38;2;137;180;250m← / →\x1b[0m         Previous / Next tab\r\n",
+                            "  \x1b[38;2;137;180;250mEnter / L\x1b[0m     Split pane / Cycle layout\r\n",
+                            "  \x1b[38;2;137;180;250m+ / - / BS\x1b[0m    Font size + / - / Reset\r\n",
+                            "  \x1b[38;2;137;180;250m↑ / ↓ / Home\x1b[0m  Scrollback up / down / top\r\n",
+                            "\x1b[1;38;2;148;226;213mKitty CLI Commands (TAB autocomplete)\x1b[0m\r\n",
+                            "  theme <name>  split <h|v|off|reset>\r\n",
+                            "  font <+|-|px> tab <new|next|prev|close>\r\n\r\n"
+                        )
+                        .to_string(),
+                    };
+                    let out = format!(
+                        "{body}{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "theme" => {
+                    let valid = ["catppuccin", "dracula", "tokyo-night", "nord", "gruvbox"];
+                    if valid.contains(&arg) {
+                        let out = format!(
+                            "\r\n\x1b[38;2;166;227;161mTheme switched -> {arg}\x1b[0m\r\n\r\n{}",
+                            format_starship_prompt(self.last_cols, self.label_id)
+                        );
+                        self.engine.feed_output(out.as_bytes());
+                        return Some(LocalAction::SetTheme(arg.to_string()));
+                    }
+                    let out = format!(
+                        "\r\nUsage: theme <catppuccin|dracula|tokyo-night|nord|gruvbox>\r\n\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "font" => {
+                    let action = match arg {
+                        "+" | "up" => Some(LocalAction::SetFontDelta(3.0)),
+                        "-" | "down" => Some(LocalAction::SetFontDelta(-3.0)),
+                        "reset" => Some(LocalAction::SetFontAbsolute(36.0)),
+                        n => n
+                            .parse::<f32>()
+                            .ok()
+                            .map(|v| LocalAction::SetFontAbsolute(v.clamp(22.0, 64.0))),
+                    };
+                    if let Some(act) = action {
+                        let out = format!(
+                            "\r\n\x1b[38;2;166;227;161mFont updated ({arg})\x1b[0m\r\n\r\n{}",
+                            format_starship_prompt(self.last_cols, self.label_id)
+                        );
+                        self.engine.feed_output(out.as_bytes());
+                        return Some(act);
+                    }
+                    let out = format!(
+                        "\r\nUsage: font <+|-|reset|22..64>\r\n\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "split" => {
+                    let action = match arg {
+                        "h" | "lr" => Some(LocalAction::Split { vertical: true }),
+                        "v" | "tb" => Some(LocalAction::Split { vertical: false }),
+                        "off" | "close" | "single" => Some(LocalAction::CloseSplit),
+                        "reset" => Some(LocalAction::ResetSplitRatio),
+                        _ => None,
+                    };
+                    if let Some(act) = action {
+                        let out = format!(
+                            "\r\n{}",
+                            format_starship_prompt(self.last_cols, self.label_id)
+                        );
+                        self.engine.feed_output(out.as_bytes());
+                        return Some(act);
+                    }
+                    let out = format!(
+                        "\r\nUsage: split <h|v|off|reset>\r\n\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "tab" => {
+                    let action = match arg {
+                        "new" => Some(LocalAction::NewTab),
+                        "next" => Some(LocalAction::NextTab),
+                        "prev" => Some(LocalAction::PrevTab),
+                        "close" => Some(LocalAction::CloseActiveTab),
+                        _ => None,
+                    };
+                    if let Some(act) = action {
+                        let out = format!(
+                            "\r\n{}",
+                            format_starship_prompt(self.last_cols, self.label_id)
+                        );
+                        self.engine.feed_output(out.as_bytes());
+                        return Some(act);
+                    }
+                    let out = format!(
+                        "\r\nUsage: tab <new|next|prev|close>\r\n\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
@@ -579,16 +830,16 @@ impl PaneState {
                 }
                 _ => {
                     let out = format!(
-                        "\r\n\x1b[38;2;249;226;175mlocal:\x1b[0m '{trimmed}' (type 'help' or open SSH/Mosh drawer)\r\n\r\n{}",
+                        "\r\n\x1b[38;2;249;226;175mlocal:\x1b[0m '{trimmed}' (press TAB or type 'help')\r\n\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
                 }
             }
-            return;
+            return None;
         }
         if bytes.first() == Some(&0x1b) {
-            return;
+            return None;
         }
         if let Ok(s) = std::str::from_utf8(bytes) {
             let mut inserted = false;
@@ -601,6 +852,7 @@ impl PaneState {
                 self.redraw_local_line();
             }
         }
+        None
     }
 }
 
@@ -957,6 +1209,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
 
     let mut viewport_w: u32 = 1080;
     let mut viewport_h: u32 = 1920;
+    let mut bottom_inset_px: u32 = 0;
     let mut needs_redraw = false;
     let started_at = std::time::Instant::now();
 
@@ -976,6 +1229,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
         }
 
         for msg in msgs {
+            let usable_h = viewport_h.saturating_sub(bottom_inset_px).max(160);
             match msg {
                 EngineMsg::SurfaceCreated {
                     window_ptr,
@@ -987,11 +1241,12 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     }
                     viewport_w = width.max(1);
                     viewport_h = height.max(1);
+                    let uh = viewport_h.saturating_sub(bottom_inset_px).max(160);
                     if let Ok(ctx) = unsafe { OhosEglContext::new(window_ptr as *mut c_void) } {
                         let _ = unsafe { shared_renderer.init_gl(ctx.gl()) };
                         egl_ctx = Some(ctx);
                         for tab in &mut tabs {
-                            tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                            tab.update_all_grids(viewport_w, uh, &fonts);
                             for pane in &mut tab.panes {
                                 if !pane.banner_seeded {
                                     seed_welcome_banner(pane);
@@ -1004,8 +1259,9 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 EngineMsg::SurfaceChanged { width, height } => {
                     viewport_w = width.max(1);
                     viewport_h = height.max(1);
+                    let uh = viewport_h.saturating_sub(bottom_inset_px).max(160);
                     for tab in &mut tabs {
-                        tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                        tab.update_all_grids(viewport_w, uh, &fonts);
                     }
                     needs_redraw = true;
                 }
@@ -1016,6 +1272,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::SendInput(bytes) => {
                     let tabs_len_hint = tabs.len();
+                    let mut local_action: Option<LocalAction> = None;
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         let pane = tab.active_pane_mut();
                         pane.selection = None;
@@ -1037,9 +1294,79 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                                 viewport_w,
                                 viewport_h,
                             };
-                            pane.handle_local_input(&bytes, &meta);
+                            local_action = pane.handle_local_input(&bytes, &meta);
                             needs_redraw = true;
                         }
+                    }
+                    if let Some(act) = local_action {
+                        match act {
+                            LocalAction::SetTheme(name) => {
+                                active_theme = name;
+                                custom_conf = None;
+                                for tab in &mut tabs {
+                                    for pane in &mut tab.panes {
+                                        pane.engine.set_theme(&active_theme);
+                                    }
+                                }
+                            }
+                            LocalAction::SetFontDelta(delta) => {
+                                if let Some(fc) = fonts.as_mut() {
+                                    let next = (fc.metrics().font_size + delta).clamp(22.0, 64.0);
+                                    fc.set_font_size(next);
+                                    for tab in &mut tabs {
+                                        tab.update_all_grids(viewport_w, usable_h, &fonts);
+                                        for pane in &mut tab.panes {
+                                            pane.refresh_after_resize();
+                                        }
+                                    }
+                                }
+                            }
+                            LocalAction::SetFontAbsolute(px) => {
+                                if let Some(fc) = fonts.as_mut() {
+                                    fc.set_font_size(px.clamp(22.0, 64.0));
+                                    for tab in &mut tabs {
+                                        tab.update_all_grids(viewport_w, usable_h, &fonts);
+                                        for pane in &mut tab.panes {
+                                            pane.refresh_after_resize();
+                                        }
+                                    }
+                                }
+                            }
+                            LocalAction::Split { vertical } => {
+                                let _ = engine_tx().send(EngineMsg::SplitPane { vertical });
+                            }
+                            LocalAction::CloseSplit => {
+                                let _ = engine_tx().send(EngineMsg::CloseSplit);
+                            }
+                            LocalAction::ResetSplitRatio => {
+                                let _ = engine_tx().send(EngineMsg::SetSplitRatio(0.5));
+                                let _ = engine_tx().send(EngineMsg::RefreshSplitPanes);
+                            }
+                            LocalAction::NewTab => {
+                                let next_id = NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let _ = engine_tx().send(EngineMsg::CreateTab(next_id));
+                            }
+                            LocalAction::NextTab => {
+                                if tabs.len() > 1 {
+                                    active_idx = (active_idx + 1) % tabs.len();
+                                }
+                            }
+                            LocalAction::PrevTab => {
+                                if tabs.len() > 1 {
+                                    active_idx = if active_idx == 0 {
+                                        tabs.len() - 1
+                                    } else {
+                                        active_idx - 1
+                                    };
+                                }
+                            }
+                            LocalAction::CloseActiveTab => {
+                                if let Some(t) = tabs.get(active_idx) {
+                                    let _ = engine_tx().send(EngineMsg::CloseTab(t.id));
+                                }
+                            }
+                        }
+                        needs_redraw = true;
                     }
                 }
                 EngineMsg::ConnectRemote {
@@ -1129,12 +1456,119 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     if let Some(fc) = fonts.as_mut() {
                         fc.set_font_size(px);
                         for tab in &mut tabs {
-                            tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                            tab.update_all_grids(viewport_w, usable_h, &fonts);
                             for pane in &mut tab.panes {
                                 pane.refresh_after_resize();
                             }
                         }
                         needs_redraw = true;
+                    }
+                }
+                EngineMsg::SetBottomInset(inset) => {
+                    if inset != bottom_inset_px {
+                        bottom_inset_px = inset;
+                        let next_h = viewport_h.saturating_sub(bottom_inset_px).max(160);
+                        for tab in &mut tabs {
+                            tab.update_all_grids(viewport_w, next_h, &fonts);
+                            for pane in &mut tab.panes {
+                                pane.engine.scroll_to_bottom();
+                                pane.refresh_after_resize();
+                            }
+                        }
+                        needs_redraw = true;
+                    }
+                }
+                EngineMsg::KittyShortcut(sc) => {
+                    use key_handler::KittyShortcut;
+                    match sc {
+                        KittyShortcut::NewTab => {
+                            let next_id = NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let _ = engine_tx().send(EngineMsg::CreateTab(next_id));
+                        }
+                        KittyShortcut::CloseWindow => {
+                            if let Some(tab) = tabs.get(active_idx) {
+                                if tab.split_mode != SplitMode::None && tab.panes.len() > 1 {
+                                    let _ = engine_tx().send(EngineMsg::CloseSplit);
+                                } else if tabs.len() > 1 {
+                                    let _ = engine_tx().send(EngineMsg::CloseTab(tab.id));
+                                }
+                            }
+                        }
+                        KittyShortcut::NextTab => {
+                            if tabs.len() > 1 {
+                                active_idx = (active_idx + 1) % tabs.len();
+                                needs_redraw = true;
+                            }
+                        }
+                        KittyShortcut::PrevTab => {
+                            if tabs.len() > 1 {
+                                active_idx = if active_idx == 0 {
+                                    tabs.len() - 1
+                                } else {
+                                    active_idx - 1
+                                };
+                                needs_redraw = true;
+                            }
+                        }
+                        KittyShortcut::NewSplit => {
+                            let _ = engine_tx().send(EngineMsg::SplitPane { vertical: true });
+                        }
+                        KittyShortcut::CycleLayout => {
+                            if let Some(tab) = tabs.get(active_idx) {
+                                match tab.split_mode {
+                                    SplitMode::None => {
+                                        let _ = engine_tx()
+                                            .send(EngineMsg::SplitPane { vertical: true });
+                                    }
+                                    SplitMode::Vertical => {
+                                        let _ = engine_tx()
+                                            .send(EngineMsg::SplitPane { vertical: false });
+                                    }
+                                    SplitMode::Horizontal => {
+                                        let _ = engine_tx().send(EngineMsg::CloseSplit);
+                                    }
+                                }
+                            }
+                        }
+                        KittyShortcut::FontIncrease => {
+                            if let Some(fc) = fonts.as_ref() {
+                                let next = (fc.metrics().font_size + 3.0).clamp(22.0, 64.0);
+                                let _ = engine_tx().send(EngineMsg::SetFontSize(next));
+                            }
+                        }
+                        KittyShortcut::FontDecrease => {
+                            if let Some(fc) = fonts.as_ref() {
+                                let next = (fc.metrics().font_size - 3.0).clamp(22.0, 64.0);
+                                let _ = engine_tx().send(EngineMsg::SetFontSize(next));
+                            }
+                        }
+                        KittyShortcut::FontReset => {
+                            let _ = engine_tx().send(EngineMsg::SetFontSize(36.0));
+                        }
+                        KittyShortcut::ScrollUp => {
+                            if let Some(tab) = tabs.get_mut(active_idx) {
+                                tab.active_pane_mut().engine.scroll_display(3);
+                                needs_redraw = true;
+                            }
+                        }
+                        KittyShortcut::ScrollDown => {
+                            if let Some(tab) = tabs.get_mut(active_idx) {
+                                tab.active_pane_mut().engine.scroll_display(-3);
+                                needs_redraw = true;
+                            }
+                        }
+                        KittyShortcut::ScrollTop => {
+                            if let Some(tab) = tabs.get_mut(active_idx) {
+                                tab.active_pane_mut().engine.scroll_display(500);
+                                needs_redraw = true;
+                            }
+                        }
+                        KittyShortcut::ScrollBottom => {
+                            if let Some(tab) = tabs.get_mut(active_idx) {
+                                tab.active_pane_mut().engine.scroll_to_bottom();
+                                needs_redraw = true;
+                            }
+                        }
                     }
                 }
                 EngineMsg::ScrollLines(delta) => {
@@ -1171,7 +1605,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::CreateTab(new_id) => {
                     let mut tab = TabSession::new(new_id, 54, 24, &active_theme, &custom_conf);
-                    tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                    tab.update_all_grids(viewport_w, usable_h, &fonts);
                     seed_welcome_banner(&mut tab.panes[0]);
                     tabs.push(tab);
                     active_idx = tabs.len() - 1;
@@ -1221,7 +1655,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             tab.panes.push(new_pane);
                         }
                         tab.active_pane = 1;
-                        tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                        tab.update_all_grids(viewport_w, usable_h, &fonts);
                         tab.panes[0].refresh_after_resize();
                         if !tab.panes[1].banner_seeded {
                             seed_welcome_banner(&mut tab.panes[1]);
@@ -1235,14 +1669,14 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         if tab.split_mode != SplitMode::None && tab.panes.len() > 1 {
                             tab.split_ratio = ratio.clamp(0.2, 0.8);
-                            tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                            tab.update_all_grids(viewport_w, usable_h, &fonts);
                             needs_redraw = true;
                         }
                     }
                 }
                 EngineMsg::RefreshSplitPanes => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                        tab.update_all_grids(viewport_w, usable_h, &fonts);
                         for pane in &mut tab.panes {
                             pane.refresh_after_resize();
                         }
@@ -1261,7 +1695,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         tab.split_mode = SplitMode::None;
                         tab.split_ratio = 0.5;
                         tab.active_pane = 0;
-                        tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                        tab.update_all_grids(viewport_w, usable_h, &fonts);
                         for pane in &mut tab.panes {
                             pane.refresh_after_resize();
                         }
@@ -1270,7 +1704,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::FocusPaneAt { x_px, y_px } => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        let (hit, _) = tab.hit_test_pane(x_px, y_px, viewport_w, viewport_h);
+                        let (hit, _) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
                         if hit != tab.active_pane && hit < tab.panes.len() {
                             tab.active_pane = hit;
                             needs_redraw = true;
@@ -1280,7 +1714,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 EngineMsg::StartSelection { x_px, y_px, reply } => {
                     let mut started = false;
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, viewport_h);
+                        let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
                         if hit < tab.panes.len() {
                             let pane = &mut tab.panes[hit];
                             if let Some((raw_c, raw_r)) = pane.pixel_to_cell_checked(
@@ -1306,7 +1740,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::UpdateSelection { x_px, y_px } => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        let rects = tab.pane_rects(viewport_w, viewport_h);
+                        let rects = tab.pane_rects(viewport_w, usable_h);
                         let p_idx = tab.active_pane.min(tab.panes.len().saturating_sub(1));
                         let rect = rects[p_idx];
                         let pane = &mut tab.panes[p_idx];
@@ -1343,7 +1777,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 EngineMsg::DetectUrlAt { x_px, y_px, reply } => {
                     let mut found = String::new();
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, viewport_h);
+                        let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
                         if hit < tab.panes.len() {
                             let pane = &mut tab.panes[hit];
                             let (c, r) = pane.pixel_to_cell(
@@ -1494,16 +1928,22 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
             if let (Some(ctx), Some(fc), Some(tab)) =
                 (&egl_ctx, fonts.as_mut(), tabs.get_mut(active_idx))
             {
-                let rects = tab.pane_rects(viewport_w, viewport_h);
+                let usable_h = viewport_h.saturating_sub(bottom_inset_px).max(160);
+                let rects = tab.pane_rects(viewport_w, usable_h);
                 let is_split = tab.panes.len() > 1 && tab.split_mode != SplitMode::None;
 
-                // Clear full surface with subtle divider color (#313244) when split
-                if is_split {
+                // Clear full surface (theme bg below keyboard inset, subtle divider in split gap)
+                if is_split || bottom_inset_px > 0 {
+                    let bg = if is_split {
+                        [0.192, 0.196, 0.267, 1.0]
+                    } else {
+                        [0.118, 0.118, 0.180, 1.0]
+                    };
                     unsafe {
                         ctx.gl().disable(glow::SCISSOR_TEST);
                         ctx.gl()
                             .viewport(0, 0, viewport_w as i32, viewport_h as i32);
-                        ctx.gl().clear_color(0.192, 0.196, 0.267, 1.0);
+                        ctx.gl().clear_color(bg[0], bg[1], bg[2], bg[3]);
                         ctx.gl().clear(glow::COLOR_BUFFER_BIT);
                     }
                 }
@@ -1568,8 +2008,15 @@ pub fn init_xcomponent(exports: napi_ohos::JsObject, env: Env) -> napi_ohos::Res
         xc.on_surface_changed(on_surface_changed);
         xc.on_surface_destroyed(on_surface_destroyed);
         let _ = xc.on_key_event(|_xc: XComponentRaw, _win: WindowRaw, ev: KeyEventData| {
-            if let Some(bytes) = key_handler::translate_key_event(&ev) {
-                let _ = engine_tx().send(EngineMsg::SendInput(bytes));
+            if let Some(outcome) = key_handler::translate_key_event(&ev) {
+                match outcome {
+                    key_handler::KeyOutcome::Bytes(bytes) => {
+                        let _ = engine_tx().send(EngineMsg::SendInput(bytes));
+                    }
+                    key_handler::KeyOutcome::Shortcut(sc) => {
+                        let _ = engine_tx().send(EngineMsg::KittyShortcut(sc));
+                    }
+                }
             }
             Ok(())
         });
@@ -1729,6 +2176,13 @@ pub fn disconnect_ssh() {
 #[napi]
 pub fn set_font_size(size_px: f64) {
     let _ = engine_tx().send(EngineMsg::SetFontSize(size_px as f32));
+}
+
+/// Reserve bottom pixels (soft keyboard + floating dock) so the active prompt and
+/// scrollback stay visible and scrollable above the keyboard with zero EGL flicker.
+#[napi]
+pub fn set_bottom_inset(inset_px: u32) {
+    let _ = engine_tx().send(EngineMsg::SetBottomInset(inset_px));
 }
 
 #[napi]

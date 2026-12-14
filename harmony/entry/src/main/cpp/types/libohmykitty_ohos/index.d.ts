@@ -53,6 +53,12 @@ export declare function sendInput(text: string): void
 
 export declare function sendRawBytes(bytes: Array<number>): void
 
+/**
+  * Reserve bottom pixels (soft keyboard + floating dock) so the active prompt and
+  * scrollback stay visible and scrollable above the keyboard with zero EGL flicker.
+  */
+export declare function setBottomInset(insetPx: number): void
+
 export declare function setFontSize(sizePx: number): void
 
 /** Adjust active split pane ratio (`0.2`..=`0.8`, default `0.5`). */

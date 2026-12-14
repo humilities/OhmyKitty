@@ -482,8 +482,20 @@ struct Index {
     }
   }
 
+  private usableHeightVp(): number {
+    if (this.keyboardHeightPx > 0) {
+      const kbVp = this.getUIContext().px2vp(this.keyboardHeightPx);
+      return Math.max(160, this.canvasHeightVp - kbVp - 56);
+    }
+    return this.canvasHeightVp;
+  }
+
   private onKeyboardHeightChange(): void {
     this.keyboardVisible = this.keyboardHeightPx > 0;
+    const insetPx = this.keyboardHeightPx > 0
+      ? Math.round(this.keyboardHeightPx + this.getUIContext().vp2px(56))
+      : 0;
+    ohmykitty.setBottomInset(insetPx);
   }
 
   private dockBottomMarginVp(): number {
@@ -769,6 +781,20 @@ struct Index {
                 this.fontSizePx = next;
                 ohmykitty.setFontSize(this.fontSizePx);
               }),
+            // Smooth 1-finger vertical scrollback (placed before LongPress so swipes engage immediately, even while typing!)
+            PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 6 })
+              .onActionStart((event: GestureEvent) => {
+                this.lastPanY = event.offsetY;
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                const dy = event.offsetY - this.lastPanY;
+                const step = 10;
+                if (Math.abs(dy) >= step) {
+                  const lines = Math.trunc(dy / step);
+                  ohmykitty.scrollLines(lines);
+                  this.lastPanY += lines * step;
+                }
+              }),
             // Long-press + drag for GPU free-selection text copy (only starts on actual text)
             GestureGroup(GestureMode.Sequence,
               LongPressGesture({ fingers: 1, duration: 360 })
@@ -815,19 +841,6 @@ struct Index {
                   }
                 })
             ),
-            PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 8 })
-              .onActionStart((event: GestureEvent) => {
-                this.lastPanY = event.offsetY;
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                const dy = event.offsetY - this.lastPanY;
-                const step = 10;
-                if (Math.abs(dy) >= step) {
-                  const lines = Math.trunc(dy / step);
-                  ohmykitty.scrollLines(lines);
-                  this.lastPanY += lines * step;
-                }
-              }),
             // Double-tap a URL (http:// or https://) to open directly in HarmonyOS browser
             TapGesture({ count: 2 })
               .onAction((event: GestureEvent) => {
@@ -890,7 +903,7 @@ struct Index {
         }
         .width('100%')
         .height(30)
-        .position({ x: 0, y: Math.round(this.canvasHeightVp * this.splitRatio) })
+        .position({ x: 0, y: Math.round(this.usableHeightVp() * this.splitRatio) })
         .markAnchor({ x: 0, y: 15 })
         .gesture(
           GestureGroup(GestureMode.Exclusive,
@@ -906,8 +919,9 @@ struct Index {
                 this.dragStartRatio = this.splitRatio;
               })
               .onActionUpdate((event: GestureEvent) => {
-                if (this.canvasHeightVp > 0) {
-                  this.applySplitRatio(this.dragStartRatio + event.offsetY / this.canvasHeightVp);
+                const uh = this.usableHeightVp();
+                if (uh > 0) {
+                  this.applySplitRatio(this.dragStartRatio + event.offsetY / uh);
                 }
               })
               .onActionEnd(() => {
@@ -947,7 +961,7 @@ struct Index {
           }
         }
         .width(30)
-        .height('100%')
+        .height(this.usableHeightVp())
         .position({ x: Math.round(this.canvasWidthVp * this.splitRatio), y: 0 })
         .markAnchor({ x: 15, y: 0 })
         .gesture(
