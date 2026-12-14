@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 
 pub const ALL_COMMANDS: &[&str] = &[
+    "@",
     "base64",
+    "broadcast",
     "cal",
     "calc",
     "cat",
@@ -34,8 +36,10 @@ pub const ALL_COMMANDS: &[&str] = &[
     "kitty",
     "ll",
     "ls",
+    "mark",
     "neofetch",
     "nslookup",
+    "omk",
     "ping",
     "pwd",
     "split",
@@ -48,8 +52,8 @@ pub const ALL_COMMANDS: &[&str] = &[
 ];
 
 pub const ARG_COMMANDS: &[&str] = &[
-    "base64", "calc", "cat", "cd", "dig", "echo", "font", "kitty", "ls", "nslookup", "ping",
-    "split", "tab", "theme",
+    "@", "base64", "broadcast", "calc", "cat", "cd", "dig", "echo", "font", "kitty", "ls", "mark",
+    "nslookup", "omk", "ping", "split", "tab", "theme",
 ];
 
 /// Return candidate completions for the second token of `cmd`.
@@ -61,6 +65,20 @@ pub fn subcommand_candidates(cmd: &str, arg_prefix: &str, cwd: &Path) -> Vec<Str
         "tab" => &["new", "next", "prev", "close"],
         "kitty" => &["shortcuts", "themes", "version", "img"],
         "base64" => &["enc", "dec"],
+        "mark" => &["ERROR", "WARN", "INFO", "OK", "clear"],
+        "broadcast" => &["on", "off"],
+        "omk" => &["demo", "run", "disasm", "syntax"],
+        "@" => &[
+            "theme",
+            "split",
+            "font",
+            "mark",
+            "broadcast",
+            "notify",
+            "copy",
+            "send",
+            "tab",
+        ],
         _ => &[],
     };
     if !static_pool.is_empty() {

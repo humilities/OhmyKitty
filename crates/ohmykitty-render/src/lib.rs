@@ -435,6 +435,57 @@ impl GlRenderer {
             }
         }
 
+        // Draw Kitty-style GPU Marker highlight quads (case-insensitive pattern matches)
+        if !snapshot.markers.is_empty() {
+            const MARKER_PALETTE: [[f32; 4]; 4] = [
+                [0.980, 0.702, 0.529, 0.36], // Peach (e.g. ERROR)
+                [0.976, 0.886, 0.686, 0.32], // Yellow (e.g. WARN)
+                [0.580, 0.886, 0.835, 0.30], // Teal
+                [0.961, 0.761, 0.906, 0.32], // Pink
+            ];
+            let lower_markers: Vec<Vec<char>> = snapshot
+                .markers
+                .iter()
+                .map(|m| m.chars().flat_map(|c| c.to_lowercase()).collect())
+                .filter(|v: &Vec<char>| !v.is_empty())
+                .collect();
+
+            let mut row_chars: Vec<char> = Vec::with_capacity(cols);
+            for r in 0..rows {
+                row_chars.clear();
+                for c in 0..cols {
+                    let ch = self.grid_index_buf[r * cols + c]
+                        .map(|idx| snapshot.cells[idx].ch)
+                        .unwrap_or(' ');
+                    row_chars.push(ch.to_ascii_lowercase());
+                }
+                for (m_idx, pat) in lower_markers.iter().enumerate() {
+                    let plen = pat.len();
+                    if plen == 0 || plen > cols {
+                        continue;
+                    }
+                    let color = MARKER_PALETTE[m_idx % MARKER_PALETTE.len()];
+                    let mut c = 0usize;
+                    while c + plen <= cols {
+                        if row_chars[c..c + plen] == pat[..] {
+                            self.bg_instances.push(BgInstance {
+                                rect: [
+                                    pad + c as f32 * metrics.cell_width,
+                                    pad + r as f32 * metrics.cell_height,
+                                    metrics.cell_width * plen as f32,
+                                    metrics.cell_height,
+                                ],
+                                color,
+                            });
+                            c += plen;
+                        } else {
+                            c += 1;
+                        }
+                    }
+                }
+            }
+        }
+
         // Draw translucent selection highlight quads for free-selection copy
         if let Some(sel) = snapshot.selection {
             for r in 0..rows {

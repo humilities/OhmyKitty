@@ -23,9 +23,9 @@ use napi_derive_ohos::{module_exports, napi};
 use napi_ohos::bindgen_prelude::Object;
 use napi_ohos::Env;
 use ohmykitty_engine::{
-    AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, HostKeyChallenge,
-    SelectionRange, SessionEngine, SftpDirListing, SshConfig, SshSessionHandle, TransportEvent,
-    spawn_mosh_session, spawn_ssh_session,
+    AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, HostKeyChallenge, OmkOp,
+    OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing, SshConfig, SshSessionHandle,
+    TransportEvent, compile_omk, spawn_mosh_session, spawn_ssh_session,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -78,6 +78,10 @@ enum EngineMsg {
     SetFontSize(f32),
     SetBottomInset(u32),
     KittyShortcut(key_handler::KittyShortcut),
+    RunOmk {
+        source: String,
+        reply: Option<Sender<String>>,
+    },
     ScrollLines(i32),
     SetTheme(String),
     ApplyKittyConf(String),
@@ -136,9 +140,30 @@ enum EngineMsg {
 static ENGINE_TX: OnceLock<Sender<EngineMsg>> = OnceLock::new();
 static NEXT_TAB_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
 static PENDING_CHALLENGE: OnceLock<Mutex<Option<HostKeyChallenge>>> = OnceLock::new();
+static HOST_EVENTS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
 fn pending_challenge() -> &'static Mutex<Option<HostKeyChallenge>> {
     PENDING_CHALLENGE.get_or_init(|| Mutex::new(None))
+}
+
+fn push_host_event(json: String) {
+    let q = HOST_EVENTS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut guard) = q.lock() {
+        if guard.len() < 32 {
+            guard.push(json);
+        }
+    }
+}
+
+fn emit_split_sync(mode: SplitMode, ratio: f32) {
+    let m = match mode {
+        SplitMode::None => "none",
+        SplitMode::Vertical => "h",
+        SplitMode::Horizontal => "v",
+    };
+    push_host_event(format!(
+        "{{\"type\":\"split\",\"mode\":\"{m}\",\"ratio\":{ratio:.3}}}"
+    ));
 }
 
 fn engine_tx() -> &'static Sender<EngineMsg> {
@@ -173,6 +198,8 @@ enum LocalAction {
     NextTab,
     PrevTab,
     CloseActiveTab,
+    SetBroadcast(bool),
+    RunOmkOps(Vec<OmkOp>),
 }
 
 struct PaneState {
@@ -670,7 +697,7 @@ impl PaneState {
                     let body = "\x1b[38;2;137;180;250mFiles:\x1b[0m  ls | ll | pwd | cd | cat | echo\r\n\
                                 \x1b[38;2;148;226;213mNet:\x1b[0m    ping | dig | nslookup | ip\r\n\
                                 \x1b[38;2;249;226;175mTools:\x1b[0m  calc | base64 | uuid | cal | date | env | history | whoami | uptime\r\n\
-                                \x1b[38;2;203;166;247mKitty:\x1b[0m  fastfetch | theme | split | font | tab | kitty | img | clear\r\n\
+                                \x1b[38;2;203;166;247mKitty:\x1b[0m  fastfetch | theme | split | font | tab | mark | broadcast | @ | omk | kitty | img\r\n\
                                 \x1b[38;2;166;173;200mRepo:\x1b[0m   https://github.com/humilities/OhmyKitty\r\n";
                     self.record_local_output(&trimmed, body);
                     let out = format!(
@@ -678,6 +705,189 @@ impl PaneState {
                         format_starship_prompt(self.last_cols, self.label_id)
                     );
                     self.engine.feed_output(out.as_bytes());
+                }
+                "mark" => {
+                    let body = if rest.is_empty() {
+                        "Usage: mark <pattern|clear> (GPU highlights matches in real time)\r\n"
+                            .to_string()
+                    } else if arg == "clear" || arg == "off" {
+                        self.engine.clear_markers();
+                        "\x1b[38;2;148;226;213mMarkers cleared.\x1b[0m\r\n".to_string()
+                    } else {
+                        self.engine.add_marker(rest.to_string());
+                        format!(
+                            "\x1b[38;2;250;179;135mGPU Marker active:\x1b[0m '{rest}' (use 'mark clear' to remove)\r\n"
+                        )
+                    };
+                    self.record_local_output(&trimmed, &body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "broadcast" => {
+                    let on = match arg {
+                        "on" | "1" | "true" => Some(true),
+                        "off" | "0" | "false" => Some(false),
+                        _ => None,
+                    };
+                    if let Some(enabled) = on {
+                        let body = format!(
+                            "\x1b[38;2;245;194;231mBroadcast mode:\x1b[0m {}\r\n",
+                            if enabled { "ON (typing goes to ALL panes)" } else { "OFF" }
+                        );
+                        self.record_local_output(&trimmed, &body);
+                        let out = format!(
+                            "\r\n{body}\r\n{}",
+                            format_starship_prompt(self.last_cols, self.label_id)
+                        );
+                        self.engine.feed_output(out.as_bytes());
+                        return Some(LocalAction::SetBroadcast(enabled));
+                    }
+                    let body = "Usage: broadcast <on|off>\r\n";
+                    self.record_local_output(&trimmed, body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "@" => {
+                    if rest.is_empty() {
+                        let body = "Usage: @ <omk-stmt> (e.g. @ theme dracula; split h 0.4; mark ERROR)\r\n";
+                        self.record_local_output(&trimmed, body);
+                        let out = format!(
+                            "\r\n{body}\r\n{}",
+                            format_starship_prompt(self.last_cols, self.label_id)
+                        );
+                        self.engine.feed_output(out.as_bytes());
+                    } else {
+                        match compile_omk(rest) {
+                            Ok(prog) => {
+                                let body = format!(
+                                    "\x1b[38;2;166;227;161mOMK @ executed:\x1b[0m {} op(s) in {} µs\r\n",
+                                    prog.ops.len(),
+                                    prog.compile_micros
+                                );
+                                self.record_local_output(&trimmed, &body);
+                                let out = format!(
+                                    "\r\n{body}\r\n{}",
+                                    format_starship_prompt(self.last_cols, self.label_id)
+                                );
+                                self.engine.feed_output(out.as_bytes());
+                                return Some(LocalAction::RunOmkOps(prog.ops));
+                            }
+                            Err(e) => {
+                                let body = format!(
+                                    "\x1b[38;2;243;139;168mOMK compile error:\x1b[0m {e}\r\n"
+                                );
+                                self.record_local_output(&trimmed, &body);
+                                let out = format!(
+                                    "\r\n{body}\r\n{}",
+                                    format_starship_prompt(self.last_cols, self.label_id)
+                                );
+                                self.engine.feed_output(out.as_bytes());
+                            }
+                        }
+                    }
+                }
+                "omk" => {
+                    let mut sub_parts = rest.splitn(2, char::is_whitespace);
+                    let sub = sub_parts.next().unwrap_or("");
+                    let script_body = sub_parts.next().unwrap_or("").trim();
+                    match sub {
+                        "demo" => {
+                            let demo_src = r#"
+                                let t = "tokyo-night"
+                                macro workspace {
+                                  theme $t
+                                  split h 0.45
+                                  mark "OhmyKitty"
+                                  send 0 "fastfetch"
+                                  send 1 "cal"
+                                  notify "OMK-IR Workspace Ready!"
+                                }
+                                run workspace
+                            "#;
+                            if let Ok(prog) = compile_omk(demo_src) {
+                                let dis = prog.disassemble();
+                                self.record_local_output(&trimmed, &dis);
+                                let out = format!(
+                                    "\r\n\x1b[38;2;203;166;247m{dis}\x1b[0m\r\n{}",
+                                    format_starship_prompt(self.last_cols, self.label_id)
+                                );
+                                self.engine.feed_output(out.as_bytes());
+                                return Some(LocalAction::RunOmkOps(prog.ops));
+                            }
+                        }
+                        "run" => match compile_omk(script_body) {
+                            Ok(prog) => {
+                                let body = format!(
+                                    "\x1b[38;2;166;227;161mOMK-IR ran {} ops\x1b[0m (compiled in {} µs)\r\n",
+                                    prog.ops.len(),
+                                    prog.compile_micros
+                                );
+                                self.record_local_output(&trimmed, &body);
+                                let out = format!(
+                                    "\r\n{body}\r\n{}",
+                                    format_starship_prompt(self.last_cols, self.label_id)
+                                );
+                                self.engine.feed_output(out.as_bytes());
+                                return Some(LocalAction::RunOmkOps(prog.ops));
+                            }
+                            Err(e) => {
+                                let body = format!(
+                                    "\x1b[38;2;243;139;168mOMK compile error:\x1b[0m {e}\r\n"
+                                );
+                                self.record_local_output(&trimmed, &body);
+                                let out = format!(
+                                    "\r\n{body}\r\n{}",
+                                    format_starship_prompt(self.last_cols, self.label_id)
+                                );
+                                self.engine.feed_output(out.as_bytes());
+                            }
+                        },
+                        "disasm" => match compile_omk(script_body) {
+                            Ok(prog) => {
+                                let dis = prog.disassemble();
+                                self.record_local_output(&trimmed, &dis);
+                                let out = format!(
+                                    "\r\n\x1b[38;2;148;226;213m{dis}\x1b[0m\r\n{}",
+                                    format_starship_prompt(self.last_cols, self.label_id)
+                                );
+                                self.engine.feed_output(out.as_bytes());
+                            }
+                            Err(e) => {
+                                let body = format!(
+                                    "\x1b[38;2;243;139;168mOMK compile error:\x1b[0m {e}\r\n"
+                                );
+                                self.record_local_output(&trimmed, &body);
+                                let out = format!(
+                                    "\r\n{body}\r\n{}",
+                                    format_starship_prompt(self.last_cols, self.label_id)
+                                );
+                                self.engine.feed_output(out.as_bytes());
+                            }
+                        },
+                        _ => {
+                            let body = concat!(
+                                "\x1b[1;38;2;203;166;247mOMK-IR Compiled Bytecode DSL\x1b[0m\r\n",
+                                "  omk demo                  Run compiled multi-pane showcase\r\n",
+                                "  omk run <script>          Compile & execute inline script\r\n",
+                                "  omk disasm <script>       Show flat bytecode + µs timing\r\n",
+                                "  @ <stmt>                  Quick Kitty remote-control alias\r\n",
+                                "\x1b[38;2;148;226;213mOps:\x1b[0m let | macro/run/repeat | theme | split | font | mark | broadcast | send | notify | copy\r\n",
+                                "\x1b[38;2;166;173;200mRemote SSH/Mosh:\x1b[0m printf '\\x1b]7770;theme dracula; mark ERROR\\x1b\\\\'\r\n"
+                            );
+                            self.record_local_output(&trimmed, body);
+                            let out = format!(
+                                "\r\n{body}\r\n{}",
+                                format_starship_prompt(self.last_cols, self.label_id)
+                            );
+                            self.engine.feed_output(out.as_bytes());
+                        }
+                    }
                 }
                 "ls" | "ll" => {
                     let long = head == "ll" || rest.contains("-l");
@@ -1149,6 +1359,7 @@ struct TabSession {
     id: u32,
     split_mode: SplitMode,
     split_ratio: f32,
+    broadcast: bool,
     panes: Vec<PaneState>,
     active_pane: usize,
 }
@@ -1159,6 +1370,7 @@ impl TabSession {
             id,
             split_mode: SplitMode::None,
             split_ratio: 0.5,
+            broadcast: false,
             panes: vec![PaneState::new(id, cols, rows, theme, custom_conf)],
             active_pane: 0,
         }
@@ -1479,30 +1691,51 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::SendInput(bytes) => {
                     let tabs_len_hint = tabs.len();
+                    let font_px = fonts
+                        .as_ref()
+                        .map(|f| f.metrics().font_size.round() as u32)
+                        .unwrap_or(36);
+                    let meta = FastfetchMeta {
+                        theme: &active_theme,
+                        font_px,
+                        uptime_secs: started_at.elapsed().as_secs(),
+                        tab_count: tabs_len_hint,
+                        viewport_w,
+                        viewport_h,
+                    };
                     let mut local_action: Option<LocalAction> = None;
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        let pane = tab.active_pane_mut();
-                        pane.selection = None;
-                        pane.engine.scroll_to_bottom();
-                        if let Some(h) = &pane.ssh_handle {
-                            let translated =
-                                translate_ssh_arrows(bytes, pane.engine.app_cursor_mode());
-                            let _ = h.write(translated);
-                        } else {
-                            let font_px = fonts
-                                .as_ref()
-                                .map(|f| f.metrics().font_size.round() as u32)
-                                .unwrap_or(36);
-                            let meta = FastfetchMeta {
-                                theme: &active_theme,
-                                font_px,
-                                uptime_secs: started_at.elapsed().as_secs(),
-                                tab_count: tabs_len_hint,
-                                viewport_w,
-                                viewport_h,
-                            };
-                            local_action = pane.handle_local_input(&bytes, &meta);
+                        if tab.broadcast && tab.panes.len() > 1 {
+                            let active_p = tab.active_pane;
+                            for (p_idx, pane) in tab.panes.iter_mut().enumerate() {
+                                pane.selection = None;
+                                pane.engine.scroll_to_bottom();
+                                if let Some(h) = &pane.ssh_handle {
+                                    let translated = translate_ssh_arrows(
+                                        bytes.clone(),
+                                        pane.engine.app_cursor_mode(),
+                                    );
+                                    let _ = h.write(translated);
+                                } else {
+                                    let act = pane.handle_local_input(&bytes, &meta);
+                                    if p_idx == active_p {
+                                        local_action = act;
+                                    }
+                                }
+                            }
                             needs_redraw = true;
+                        } else {
+                            let pane = tab.active_pane_mut();
+                            pane.selection = None;
+                            pane.engine.scroll_to_bottom();
+                            if let Some(h) = &pane.ssh_handle {
+                                let translated =
+                                    translate_ssh_arrows(bytes, pane.engine.app_cursor_mode());
+                                let _ = h.write(translated);
+                            } else {
+                                local_action = pane.handle_local_input(&bytes, &meta);
+                                needs_redraw = true;
+                            }
                         }
                     }
                     if let Some(act) = local_action {
@@ -1550,7 +1783,8 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                                 let _ = engine_tx().send(EngineMsg::RefreshSplitPanes);
                             }
                             LocalAction::NewTab => {
-                                let next_id = NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let next_id = NEXT_TAB_ID
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 let _ = engine_tx().send(EngineMsg::CreateTab(next_id));
                             }
                             LocalAction::NextTab => {
@@ -1572,8 +1806,58 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                                     let _ = engine_tx().send(EngineMsg::CloseTab(t.id));
                                 }
                             }
+                            LocalAction::SetBroadcast(on) => {
+                                if let Some(t) = tabs.get_mut(active_idx) {
+                                    t.broadcast = on;
+                                }
+                                push_host_event(format!(
+                                    "{{\"type\":\"notify\",\"msg\":\"Broadcast {}\"}}",
+                                    if on { "ON" } else { "OFF" }
+                                ));
+                            }
+                            LocalAction::RunOmkOps(ops) => {
+                                execute_omk_ops(
+                                    &ops,
+                                    &mut tabs,
+                                    &mut active_idx,
+                                    &mut active_theme,
+                                    &mut custom_conf,
+                                    &mut fonts,
+                                    viewport_w,
+                                    usable_h,
+                                    viewport_h,
+                                    started_at.elapsed().as_secs(),
+                                );
+                            }
                         }
                         needs_redraw = true;
+                    }
+                }
+                EngineMsg::RunOmk { source, reply } => {
+                    let result_str = match compile_omk(&source) {
+                        Ok(prog) => {
+                            let dis = prog.disassemble();
+                            execute_omk_ops(
+                                &prog.ops,
+                                &mut tabs,
+                                &mut active_idx,
+                                &mut active_theme,
+                                &mut custom_conf,
+                                &mut fonts,
+                                viewport_w,
+                                usable_h,
+                                viewport_h,
+                                started_at.elapsed().as_secs(),
+                            );
+                            needs_redraw = true;
+                            format!("{{\"ok\":true,\"output\":\"{}\"}}", json_escape(&dis))
+                        }
+                        Err(e) => {
+                            format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string()))
+                        }
+                    };
+                    if let Some(tx) = reply {
+                        let _ = tx.send(result_str);
                     }
                 }
                 EngineMsg::ConnectRemote {
@@ -1869,6 +2153,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         } else {
                             tab.panes[1].refresh_after_resize();
                         }
+                        emit_split_sync(tab.split_mode, tab.split_ratio);
                         needs_redraw = true;
                     }
                 }
@@ -1888,6 +2173,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         for pane in &mut tab.panes {
                             pane.refresh_after_resize();
                         }
+                        emit_split_sync(SplitMode::None, 0.5);
                         needs_redraw = true;
                     }
                 }
@@ -1907,6 +2193,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         for pane in &mut tab.panes {
                             pane.refresh_after_resize();
                         }
+                        emit_split_sync(SplitMode::None, 0.5);
                         needs_redraw = true;
                     }
                 }
@@ -2130,6 +2417,57 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
             }
         }
 
+        // Drain Kitty OSC 52 (clipboard), OSC 99 (notify), and OSC 7770 (remote OMK) across panes
+        let mut pending_remote_omk: Vec<String> = Vec::new();
+        for tab in &mut tabs {
+            for pane in &mut tab.panes {
+                for ev in pane.engine.take_osc_events() {
+                    match ev {
+                        OscExtensionEvent::ClipboardSet(text) => {
+                            push_host_event(format!(
+                                "{{\"type\":\"clipboard\",\"text\":\"{}\"}}",
+                                json_escape(&text)
+                            ));
+                        }
+                        OscExtensionEvent::Notify { title, body } => {
+                            let msg = if title.is_empty() {
+                                body
+                            } else if body.is_empty() {
+                                title
+                            } else {
+                                format!("{title}: {body}")
+                            };
+                            push_host_event(format!(
+                                "{{\"type\":\"notify\",\"msg\":\"{}\"}}",
+                                json_escape(&msg)
+                            ));
+                        }
+                        OscExtensionEvent::RemoteOmk(src) => {
+                            pending_remote_omk.push(src);
+                        }
+                    }
+                }
+            }
+        }
+        for src in pending_remote_omk {
+            if let Ok(prog) = compile_omk(&src) {
+                let usable_h = viewport_h.saturating_sub(bottom_inset_px).max(160);
+                execute_omk_ops(
+                    &prog.ops,
+                    &mut tabs,
+                    &mut active_idx,
+                    &mut active_theme,
+                    &mut custom_conf,
+                    &mut fonts,
+                    viewport_w,
+                    usable_h,
+                    viewport_h,
+                    started_at.elapsed().as_secs(),
+                );
+                needs_redraw = true;
+            }
+        }
+
         let active_dirty = tabs
             .get(active_idx)
             .map(|t| t.panes.iter().any(|p| p.engine.is_dirty()))
@@ -2180,6 +2518,210 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 ctx.swap_buffers();
             }
             needs_redraw = false;
+        }
+    }
+}
+
+/// Zero-overhead stackless VM executing compiled flat OMK-IR bytecode instructions.
+#[allow(clippy::too_many_arguments)]
+fn execute_omk_ops(
+    ops: &[OmkOp],
+    tabs: &mut Vec<TabSession>,
+    active_idx: &mut usize,
+    active_theme: &mut String,
+    custom_conf: &mut Option<String>,
+    fonts: &mut Option<FontCollection>,
+    viewport_w: u32,
+    usable_h: u32,
+    viewport_h: u32,
+    uptime_secs: u64,
+) {
+    for op in ops {
+        match op {
+            OmkOp::SetTheme(name) => {
+                *active_theme = name.clone();
+                *custom_conf = None;
+                for tab in tabs.iter_mut() {
+                    for pane in &mut tab.panes {
+                        pane.engine.set_theme(active_theme);
+                    }
+                }
+            }
+            OmkOp::SetFont(px) => {
+                if let Some(fc) = fonts.as_mut() {
+                    fc.set_font_size(px.clamp(22.0, 64.0));
+                    for tab in tabs.iter_mut() {
+                        tab.update_all_grids(viewport_w, usable_h, fonts);
+                        for pane in &mut tab.panes {
+                            pane.refresh_after_resize();
+                        }
+                    }
+                }
+            }
+            OmkOp::FontDelta(delta) => {
+                if let Some(fc) = fonts.as_mut() {
+                    let next = (fc.metrics().font_size + delta).clamp(22.0, 64.0);
+                    fc.set_font_size(next);
+                    for tab in tabs.iter_mut() {
+                        tab.update_all_grids(viewport_w, usable_h, fonts);
+                        for pane in &mut tab.panes {
+                            pane.refresh_after_resize();
+                        }
+                    }
+                }
+            }
+            OmkOp::Split { vertical, ratio } => {
+                if let Some(tab) = tabs.get_mut(*active_idx) {
+                    tab.split_mode = if *vertical {
+                        SplitMode::Vertical
+                    } else {
+                        SplitMode::Horizontal
+                    };
+                    if let Some(r) = ratio {
+                        tab.split_ratio = r.clamp(0.2, 0.8);
+                    }
+                    if tab.panes.len() < 2 {
+                        let new_pane =
+                            PaneState::new(tab.id * 10 + 2, 40, 16, active_theme, custom_conf);
+                        tab.panes.push(new_pane);
+                    }
+                    tab.update_all_grids(viewport_w, usable_h, fonts);
+                    tab.panes[0].refresh_after_resize();
+                    if !tab.panes[1].banner_seeded {
+                        seed_welcome_banner(&mut tab.panes[1]);
+                    } else {
+                        tab.panes[1].refresh_after_resize();
+                    }
+                    emit_split_sync(tab.split_mode, tab.split_ratio);
+                }
+            }
+            OmkOp::CloseSplit => {
+                if let Some(tab) = tabs.get_mut(*active_idx) {
+                    if tab.panes.len() > 1 {
+                        let remove_idx = if tab.active_pane == 0 { 1 } else { 0 };
+                        let mut removed = tab.panes.remove(remove_idx);
+                        if let Some(h) = removed.ssh_handle.take() {
+                            h.disconnect();
+                        }
+                    }
+                    tab.split_mode = SplitMode::None;
+                    tab.split_ratio = 0.5;
+                    tab.active_pane = 0;
+                    tab.update_all_grids(viewport_w, usable_h, fonts);
+                    for pane in &mut tab.panes {
+                        pane.refresh_after_resize();
+                    }
+                    emit_split_sync(SplitMode::None, 0.5);
+                }
+            }
+            OmkOp::NewTab => {
+                let new_id = NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut tab = TabSession::new(new_id, 54, 24, active_theme, custom_conf);
+                tab.update_all_grids(viewport_w, usable_h, fonts);
+                seed_welcome_banner(&mut tab.panes[0]);
+                tabs.push(tab);
+                *active_idx = tabs.len() - 1;
+                emit_split_sync(SplitMode::None, 0.5);
+            }
+            OmkOp::NextTab => {
+                if tabs.len() > 1 {
+                    *active_idx = (*active_idx + 1) % tabs.len();
+                    if let Some(t) = tabs.get(*active_idx) {
+                        emit_split_sync(t.split_mode, t.split_ratio);
+                    }
+                }
+            }
+            OmkOp::PrevTab => {
+                if tabs.len() > 1 {
+                    *active_idx = if *active_idx == 0 {
+                        tabs.len() - 1
+                    } else {
+                        *active_idx - 1
+                    };
+                    if let Some(t) = tabs.get(*active_idx) {
+                        emit_split_sync(t.split_mode, t.split_ratio);
+                    }
+                }
+            }
+            OmkOp::FocusPane(idx) => {
+                if let Some(tab) = tabs.get_mut(*active_idx) {
+                    if *idx < tab.panes.len() {
+                        tab.active_pane = *idx;
+                    }
+                }
+            }
+            OmkOp::SendPane { pane, text } => {
+                let tabs_len = tabs.len();
+                let font_px = fonts
+                    .as_ref()
+                    .map(|f| f.metrics().font_size.round() as u32)
+                    .unwrap_or(36);
+                let meta = FastfetchMeta {
+                    theme: active_theme.as_str(),
+                    font_px,
+                    uptime_secs,
+                    tab_count: tabs_len,
+                    viewport_w,
+                    viewport_h,
+                };
+                if let Some(tab) = tabs.get_mut(*active_idx) {
+                    let target_idx = pane.unwrap_or(tab.active_pane).min(tab.panes.len().saturating_sub(1));
+                    if let Some(p) = tab.panes.get_mut(target_idx) {
+                        if let Some(h) = &p.ssh_handle {
+                            let mut cmd_bytes = text.as_bytes().to_vec();
+                            cmd_bytes.push(b'\r');
+                            let _ = h.write(cmd_bytes);
+                        } else {
+                            let _ = p.handle_local_input(text.as_bytes(), &meta);
+                            let _ = p.handle_local_input(b"\r", &meta);
+                        }
+                    }
+                }
+            }
+            OmkOp::Broadcast(on) => {
+                if let Some(tab) = tabs.get_mut(*active_idx) {
+                    tab.broadcast = *on;
+                }
+            }
+            OmkOp::AddMarker(pat) => {
+                if let Some(tab) = tabs.get_mut(*active_idx) {
+                    for p in &mut tab.panes {
+                        p.engine.add_marker(pat.clone());
+                    }
+                }
+            }
+            OmkOp::ClearMarkers => {
+                if let Some(tab) = tabs.get_mut(*active_idx) {
+                    for p in &mut tab.panes {
+                        p.engine.clear_markers();
+                    }
+                }
+            }
+            OmkOp::Notify(msg) => {
+                push_host_event(format!(
+                    "{{\"type\":\"notify\",\"msg\":\"{}\"}}",
+                    json_escape(msg)
+                ));
+            }
+            OmkOp::CopyClipboard(text) => {
+                push_host_event(format!(
+                    "{{\"type\":\"clipboard\",\"text\":\"{}\"}}",
+                    json_escape(text)
+                ));
+            }
+            OmkOp::ClearScreen => {
+                if let Some(tab) = tabs.get_mut(*active_idx) {
+                    let p = tab.active_pane_mut();
+                    p.show_banner = false;
+                    p.local_transcript.clear();
+                    p.engine.scroll_to_bottom();
+                    let out = format!(
+                        "\x1b[2J\x1b[3J\x1b[H{}",
+                        format_starship_prompt(p.last_cols, p.label_id)
+                    );
+                    p.engine.feed_output(out.as_bytes());
+                }
+            }
         }
     }
 }
@@ -2363,6 +2905,33 @@ pub fn poll_host_key_challenge() -> String {
         }
     }
     String::new()
+}
+
+/// Drain pending Kitty OSC 52 clipboard / OSC 99 notification / split-sync host events as JSON array.
+#[napi]
+pub fn poll_host_events() -> String {
+    let q = HOST_EVENTS.get_or_init(|| Mutex::new(Vec::new()));
+    let items = if let Ok(mut guard) = q.lock() {
+        std::mem::take(&mut *guard)
+    } else {
+        Vec::new()
+    };
+    if items.is_empty() {
+        return String::new();
+    }
+    format!("[{}]", items.join(","))
+}
+
+/// Compile and execute an OMK-IR script directly from ArkTS UI or automation.
+#[napi]
+pub fn run_omk_script(source: String) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::RunOmk {
+        source,
+        reply: Some(tx),
+    });
+    rx.recv_timeout(Duration::from_secs(3))
+        .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"OMK execution timed out\"}".to_string())
 }
 
 #[napi]

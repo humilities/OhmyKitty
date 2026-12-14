@@ -6,8 +6,9 @@ pub use ohmykitty_net::{
 };
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
 pub use ohmykitty_vt::{
-    AlacrittyBackend, ColorPalette, GridSnapshot, InlineImage, KeyModifiers, Rgb, SelectionRange,
-    TerminalBackend, TerminalSize, encode_key_csi_u, encode_special_key,
+    AlacrittyBackend, ColorPalette, CompileError, GridSnapshot, InlineImage, KeyModifiers, OmkOp,
+    OmkProgram, OscExtensionEvent, Rgb, SelectionRange, TerminalBackend, TerminalSize, compile_omk,
+    encode_key_csi_u, encode_special_key,
 };
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -52,6 +53,18 @@ impl SessionEngine {
 
     pub fn app_cursor_mode(&self) -> bool {
         self.vt.app_cursor_mode()
+    }
+
+    pub fn take_osc_events(&mut self) -> Vec<OscExtensionEvent> {
+        self.vt.take_osc_events()
+    }
+
+    pub fn add_marker(&mut self, pattern: String) {
+        self.vt.add_marker(pattern);
+    }
+
+    pub fn clear_markers(&mut self) {
+        self.vt.clear_markers();
     }
 
     pub fn is_dirty(&self) -> bool {

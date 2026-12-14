@@ -5,6 +5,8 @@
 
 pub mod kitty_graphics;
 pub mod kitty_keyboard;
+pub mod omk_lang;
+pub mod osc_ext;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -14,6 +16,8 @@ use alacritty_terminal::vte::ansi::{self, Color, NamedColor};
 
 pub use kitty_graphics::{InlineImage, KittyGraphicsParser};
 pub use kitty_keyboard::{KeyModifiers, encode_key_csi_u, encode_special_key};
+pub use omk_lang::{CompileError, OmkOp, OmkProgram, compile_omk};
+pub use osc_ext::{OscExtensionEvent, OscExtensionParser};
 
 /// Terminal dimensions in cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,6 +367,7 @@ pub struct GridSnapshot {
     pub cells: Vec<RenderCell>,
     pub images: Vec<InlineImage>,
     pub selection: Option<SelectionRange>,
+    pub markers: Vec<String>,
 }
 
 /// Abstraction over the underlying VT state machine (`alacritty_terminal`, or `libghostty-vt` later).
@@ -390,6 +395,15 @@ pub trait TerminalBackend: Send {
 
     /// Whether DECCKM Application Cursor Keys mode is active (used by nvim/htop/less).
     fn app_cursor_mode(&self) -> bool;
+
+    /// Drain parsed Kitty OSC extension events (`OSC 52` clipboard, `OSC 99` notify, `OSC 7770` remote OMK).
+    fn take_osc_events(&mut self) -> Vec<OscExtensionEvent>;
+
+    /// Add a Kitty-style GPU highlight marker pattern (case-insensitive substring).
+    fn add_marker(&mut self, pattern: String);
+
+    /// Clear all active GPU highlight markers.
+    fn clear_markers(&mut self);
 }
 
 #[derive(Default)]
@@ -404,6 +418,8 @@ pub struct AlacrittyBackend {
     term: Term<NoopEventListener>,
     parser: ansi::Processor,
     graphics: KittyGraphicsParser,
+    osc_ext: OscExtensionParser,
+    markers: Vec<String>,
     size: TerminalSize,
     palette: ColorPalette,
     dirty: bool,
@@ -416,6 +432,8 @@ impl AlacrittyBackend {
             term,
             parser: ansi::Processor::new(),
             graphics: KittyGraphicsParser::new(),
+            osc_ext: OscExtensionParser::new(),
+            markers: Vec::new(),
             size,
             palette: ColorPalette::default(),
             dirty: true,
@@ -429,11 +447,12 @@ impl TerminalBackend for AlacrittyBackend {
             return;
         }
         let cursor = self.term.renderable_content().cursor.point;
-        let (clean_vt, gfx_changed) = self.graphics.filter_bytes(
+        let (after_gfx, gfx_changed) = self.graphics.filter_bytes(
             bytes,
             cursor.column.0,
             cursor.line.0.max(0) as usize,
         );
+        let clean_vt = self.osc_ext.filter_bytes(&after_gfx);
         if !clean_vt.is_empty() {
             // Clear inline Kitty Graphics placements when a full screen/scrollback clear or reset arrives
             if contains_subslice(&clean_vt, b"\x1b[2J")
@@ -506,6 +525,7 @@ impl TerminalBackend for AlacrittyBackend {
             cells,
             images: self.graphics.images().to_vec(),
             selection: None,
+            markers: self.markers.clone(),
         }
     }
 
@@ -528,6 +548,28 @@ impl TerminalBackend for AlacrittyBackend {
 
     fn app_cursor_mode(&self) -> bool {
         self.term.mode().contains(TermMode::APP_CURSOR)
+    }
+
+    fn take_osc_events(&mut self) -> Vec<OscExtensionEvent> {
+        self.osc_ext.drain_events()
+    }
+
+    fn add_marker(&mut self, pattern: String) {
+        let p = pattern.trim().to_string();
+        if !p.is_empty() && !self.markers.iter().any(|m| m.eq_ignore_ascii_case(&p)) {
+            if self.markers.len() >= 8 {
+                self.markers.remove(0);
+            }
+            self.markers.push(p);
+            self.dirty = true;
+        }
+    }
+
+    fn clear_markers(&mut self) {
+        if !self.markers.is_empty() {
+            self.markers.clear();
+            self.dirty = true;
+        }
     }
 }
 

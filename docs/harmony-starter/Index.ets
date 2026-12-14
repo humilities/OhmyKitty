@@ -27,6 +27,14 @@ interface TabItem {
   splitRatio?: number;
 }
 
+interface HostBridgeEvent {
+  type: string;
+  text?: string;
+  msg?: string;
+  mode?: string;
+  ratio?: number;
+}
+
 interface HostKeyChallengeInfo {
   host: string;
   port: number;
@@ -285,6 +293,29 @@ struct Index {
       return;
     }
     this.tofuPollTimer = setInterval(() => {
+      // 1. Drain Kitty OSC 52 clipboard / OSC 99 notification / OMK split-sync events
+      const evRaw = ohmykitty.pollHostEvents();
+      if (evRaw && evRaw.length > 0) {
+        try {
+          const evs = JSON.parse(evRaw) as HostBridgeEvent[];
+          for (const ev of evs) {
+            if (ev.type === 'clipboard' && ev.text) {
+              this.copyTextToClipboard(ev.text, `OSC 52 · Copied ${ev.text.length} chars`);
+            } else if (ev.type === 'notify' && ev.msg) {
+              this.showToast(ev.msg);
+            } else if (ev.type === 'split') {
+              const mode: SplitDirection =
+                ev.mode === 'h' ? 'h' : (ev.mode === 'v' ? 'v' : 'none');
+              const ratio = typeof ev.ratio === 'number' ? ev.ratio : 0.5;
+              this.updateActiveTabSplit(mode, ratio);
+            }
+          }
+        } catch (_) {
+          // ignore
+        }
+      }
+
+      // 2. Poll SSH TOFU host-key challenge
       if (this.pendingChallenge !== null) {
         return;
       }

@@ -43,12 +43,18 @@ export declare function finishSelection(): string
   */
 export declare function focusPaneAt(xPx: number, yPx: number): boolean
 
+/** Drain pending Kitty OSC 52 clipboard / OSC 99 notification / split-sync host events as JSON array. */
+export declare function pollHostEvents(): string
+
 export declare function pollHostKeyChallenge(): string
 
 /** Immediately refresh prompts & PTY dimensions across all panes in the active tab. */
 export declare function refreshSplitPanes(): void
 
 export declare function respondHostKey(trusted: boolean): void
+
+/** Compile and execute an OMK-IR script directly from ArkTS UI or automation. */
+export declare function runOmkScript(source: string): string
 
 export declare function scrollLines(delta: number): void
 
