@@ -8,9 +8,14 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-napi-derive-ohos = "1"
-napi-ohos = "1"
+crossbeam-channel.workspace = true
+glow.workspace = true
+khronos-egl = { version = "6.0", features = ["static", "no-pkg-config"] }
+napi-derive-ohos = { version = "1", features = ["compat-mode"] }
+napi-ohos = { version = "1", features = ["compat-mode"] }
 ohmykitty-engine.workspace = true
+ohos-xcomponent-binding = "0.7"
+tokio.workspace = true
 
 [build-dependencies]
 napi-build-ohos = "1"
