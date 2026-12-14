@@ -5,4 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+crossbeam-channel.workspace = true
+glow.workspace = true
+glutin = "0.32"
+glutin-winit = "0.5"
 ohmykitty-engine.workspace = true
+raw-window-handle = "0.6"
+tokio.workspace = true
+winit = "0.30"

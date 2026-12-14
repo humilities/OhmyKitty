@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bytemuck = { version = "1", features = ["derive"] }
 glow.workspace = true
 log.workspace = true
 ohmykitty-vt.workspace = true

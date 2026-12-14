@@ -1,15 +1,18 @@
 //! Platform-agnostic terminal session controller combining VT, Net, and Render layers.
 
-use ohmykitty_net::SshClientConfig;
-use ohmykitty_render::GlRenderer;
-use ohmykitty_vt::{AlacrittyBackend, GridSnapshot, TerminalBackend, TerminalSize};
+pub use ohmykitty_net::{
+    AuthMethod, SshConfig, SshSessionHandle, TransportEvent, spawn_ssh_session,
+};
+pub use ohmykitty_render::{FontCollection, FontMetrics, GlRenderer};
+pub use ohmykitty_vt::{
+    AlacrittyBackend, ColorPalette, GridSnapshot, Rgb, TerminalBackend, TerminalSize,
+};
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct SessionEngine {
     vt: Box<dyn TerminalBackend>,
     renderer: GlRenderer,
-    _ssh_cfg: SshClientConfig,
 }
 
 impl SessionEngine {
@@ -18,7 +21,6 @@ impl SessionEngine {
         Self {
             vt: Box::new(AlacrittyBackend::new(size)),
             renderer: GlRenderer::new(),
-            _ssh_cfg: SshClientConfig::default(),
         }
     }
 
@@ -30,11 +32,19 @@ impl SessionEngine {
         self.vt.resize(TerminalSize { cols, rows });
     }
 
+    pub fn is_dirty(&self) -> bool {
+        self.vt.is_dirty()
+    }
+
     pub fn take_snapshot(&mut self) -> GridSnapshot {
         self.vt.take_snapshot()
     }
 
     pub fn renderer(&self) -> &GlRenderer {
         &self.renderer
+    }
+
+    pub fn renderer_mut(&mut self) -> &mut GlRenderer {
+        &mut self.renderer
     }
 }
