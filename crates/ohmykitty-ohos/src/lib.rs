@@ -1,6 +1,7 @@
 //! HarmonyOS NEXT NAPI + XComponent + EGL/GLES3 bridge for OhmyKitty.
 
 mod egl;
+mod key_handler;
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -15,7 +16,7 @@ use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, SessionEngine, SshConfig,
     SshSessionHandle, TransportEvent, spawn_ssh_session,
 };
-use ohos_xcomponent_binding::{WindowRaw, XComponent, XComponentRaw};
+use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
 use crate::egl::OhosEglContext;
 
@@ -402,6 +403,12 @@ pub fn init_xcomponent(exports: napi_ohos::JsObject, env: Env) -> napi_ohos::Res
         xc.on_surface_created(on_surface_created);
         xc.on_surface_changed(on_surface_changed);
         xc.on_surface_destroyed(on_surface_destroyed);
+        let _ = xc.on_key_event(|_xc: XComponentRaw, _win: WindowRaw, ev: KeyEventData| {
+            if let Some(bytes) = key_handler::translate_key_event(&ev) {
+                let _ = engine_tx().send(EngineMsg::SendInput(bytes));
+            }
+            Ok(())
+        });
         xc.register_callback()?;
     }
     Ok(())

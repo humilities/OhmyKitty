@@ -1,4 +1,7 @@
+import { common } from '@kit.AbilityKit';
 import ohmykitty from 'libohmykitty_ohos.so';
+import { AuthType, HostProfile, HostStore } from '../model/HostStore';
+import { KeyVault } from '../model/KeyVault';
 
 interface VirtualKey {
   label: string;
@@ -11,16 +14,27 @@ interface VirtualKey {
 struct Index {
   @State ctrlActive: boolean = false;
   @State altActive: boolean = false;
+  @State keyboardVisible: boolean = false;
   @State imeBuffer: string = '';
+
   @State showConnectBar: boolean = false;
+  @State showAddForm: boolean = false;
+  @State savedHosts: HostProfile[] = [];
+  @State statusNotice: string = '';
+
+  @State aliasName: string = '';
   @State host: string = '';
   @State port: string = '22';
   @State username: string = 'root';
+  @State authType: AuthType = 'password';
   @State password: string = '';
+  @State privateKeyPem: string = '';
+
   @State activeTarget: string = 'local';
   @State fontSizePx: number = 36;
 
   private lastPanY: number = 0;
+  private hostStore?: HostStore;
 
   private readonly keys: VirtualKey[] = [
     { label: 'ESC', bytes: [0x1b] },
@@ -40,13 +54,41 @@ struct Index {
     { label: 'RET', bytes: [0x0d] },
   ];
 
-  private summonKeyboard(): void {
+  aboutToAppear(): void {
     try {
-      const fc = this.getUIContext().getFocusController();
-      fc.clearFocus();
-      fc.requestFocus('ohmykitty_ime');
+      const ctx = this.getUIContext().getHostContext() as common.Context;
+      if (ctx) {
+        this.hostStore = new HostStore(ctx);
+        this.savedHosts = this.hostStore.list();
+      }
     } catch (_) {
-      // Fallback
+      this.savedHosts = [];
+    }
+  }
+
+  private hideKeyboard(): void {
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (_) {
+      // ignore
+    }
+    this.keyboardVisible = false;
+  }
+
+  private showKeyboard(): void {
+    try {
+      this.getUIContext().getFocusController().requestFocus('ohmykitty_ime');
+      this.keyboardVisible = true;
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  private toggleKeyboard(): void {
+    if (this.keyboardVisible) {
+      this.hideKeyboard();
+    } else {
+      this.showKeyboard();
     }
   }
 
@@ -88,9 +130,83 @@ struct Index {
     ohmykitty.setFontSize(this.fontSizePx);
   }
 
+  private async connectSavedHost(profile: HostProfile): Promise<void> {
+    this.statusNotice = 'Unlocking HUKS vault...';
+    try {
+      const secret = await KeyVault.decryptSecret(profile.encryptedSecret);
+      if (profile.authType === 'key') {
+        ohmykitty.connectSshWithKey(profile.host, profile.port, profile.username, secret);
+      } else {
+        ohmykitty.connectSsh(profile.host, profile.port, profile.username, secret);
+      }
+      this.activeTarget = `${profile.username}@${profile.host}`;
+      this.statusNotice = '';
+      this.showConnectBar = false;
+      this.hideKeyboard();
+    } catch (err) {
+      this.statusNotice = `HUKS decrypt failed: ${JSON.stringify(err)}`;
+    }
+  }
+
+  private async saveAndConnect(): Promise<void> {
+    const h = this.host.trim();
+    if (!h) {
+      this.statusNotice = 'Please enter Host / IP';
+      return;
+    }
+    const u = this.username.trim() || 'root';
+    const p = parseInt(this.port, 10) || 22;
+    const rawSecret = this.authType === 'key' ? this.privateKeyPem.trim() : this.password;
+
+    let encrypted = '';
+    if (rawSecret.length > 0) {
+      try {
+        encrypted = await KeyVault.encryptSecret(rawSecret);
+      } catch (err) {
+        this.statusNotice = `HUKS encrypt failed: ${JSON.stringify(err)}`;
+        return;
+      }
+    }
+
+    const profile: HostProfile = {
+      id: `${Date.now()}`,
+      name: this.aliasName.trim() || `${u}@${h}`,
+      host: h,
+      port: p,
+      username: u,
+      authType: this.authType,
+      encryptedSecret: encrypted,
+    };
+
+    if (this.hostStore) {
+      this.savedHosts = this.hostStore.upsert(profile);
+    }
+
+    if (this.authType === 'key') {
+      ohmykitty.connectSshWithKey(h, p, u, rawSecret);
+    } else {
+      ohmykitty.connectSsh(h, p, u, rawSecret);
+    }
+
+    this.activeTarget = `${u}@${h}`;
+    this.aliasName = '';
+    this.password = '';
+    this.privateKeyPem = '';
+    this.statusNotice = '';
+    this.showAddForm = false;
+    this.showConnectBar = false;
+    this.hideKeyboard();
+  }
+
+  private deleteHost(id: string): void {
+    if (this.hostStore) {
+      this.savedHosts = this.hostStore.remove(id);
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      // Nearly-invisible focusable IME proxy (opacity 0.01 ensures ArkUI reliably attaches soft keyboard)
+      // Nearly-invisible focusable IME proxy
       TextInput({ text: this.imeBuffer })
         .id('ohmykitty_ime')
         .width(24)
@@ -101,6 +217,12 @@ struct Index {
         .caretColor(Color.Transparent)
         .backgroundColor(Color.Transparent)
         .enterKeyType(EnterKeyType.Send)
+        .onFocus(() => {
+          this.keyboardVisible = true;
+        })
+        .onBlur(() => {
+          this.keyboardVisible = false;
+        })
         .onChange((val: string) => {
           if (val.length > 0) {
             this.dispatchCommittedText(val);
@@ -109,7 +231,7 @@ struct Index {
         })
         .onSubmit(() => {
           ohmykitty.sendRawBytes([0x0d]);
-          this.summonKeyboard();
+          this.showKeyboard();
         })
 
       // Main 100% Fullscreen Terminal + Slim Bottom Keycap Bar
@@ -127,8 +249,9 @@ struct Index {
                 .onAction(() => {
                   if (this.showConnectBar) {
                     this.showConnectBar = false;
+                    this.hideKeyboard();
                   } else {
-                    this.summonKeyboard();
+                    this.toggleKeyboard();
                   }
                 }),
               PinchGesture({ fingers: 2 })
@@ -153,7 +276,7 @@ struct Index {
             )
           )
 
-        // Ultra-slim single-row bottom bar (zero overlap with terminal canvas!)
+        // Ultra-slim single-row bottom bar
         Row({ space: 4 }) {
           Button('SSH', { type: ButtonType.Normal })
             .height(28)
@@ -166,6 +289,9 @@ struct Index {
             .border({ width: 1, color: '#313244', radius: 6 })
             .onClick(() => {
               this.showConnectBar = !this.showConnectBar;
+              if (this.showConnectBar) {
+                this.hideKeyboard();
+              }
             })
 
           Button('KB', { type: ButtonType.Normal })
@@ -174,10 +300,10 @@ struct Index {
             .fontSize(11)
             .fontFamily('monospace')
             .fontWeight(FontWeight.Medium)
-            .backgroundColor('#181825')
-            .fontColor('#A6E3A1')
+            .backgroundColor(this.keyboardVisible ? '#A6E3A1' : '#181825')
+            .fontColor(this.keyboardVisible ? '#11111B' : '#A6E3A1')
             .border({ width: 1, color: '#313244', radius: 6 })
-            .onClick(() => this.summonKeyboard())
+            .onClick(() => this.toggleKeyboard())
 
           Scroll() {
             Row({ space: 4 }) {
@@ -223,102 +349,233 @@ struct Index {
       .height('100%')
       .backgroundColor('#1E1E2E')
 
-      // Floating Frosted SSH & Font Settings Drawer (only visible when SSH button tapped)
+      // Floating Frosted SSH Host Manager & HUKS Key Vault Drawer
       if (this.showConnectBar) {
-        Column({ space: 8 }) {
+        Column({ space: 10 }) {
+          // Drawer Header
           Row({ space: 8 }) {
             Row()
               .width(6)
               .height(6)
               .borderRadius(3)
               .backgroundColor(this.activeTarget === 'local' ? '#A6E3A1' : '#89B4FA')
-            Text(`OhmyKitty · ${this.activeTarget}`)
+            Text(`Hosts · ${this.activeTarget}`)
               .fontColor('#CDD6F4')
               .fontSize(12)
               .fontFamily('monospace')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
+
+            if (this.activeTarget !== 'local') {
+              Button('Disc', { type: ButtonType.Normal })
+                .height(24)
+                .padding({ left: 7, right: 7 })
+                .fontSize(10)
+                .fontColor('#F38BA8')
+                .backgroundColor('#1E1E2E')
+                .border({ width: 1, color: '#313244', radius: 5 })
+                .onClick(() => {
+                  ohmykitty.disconnectSsh();
+                  this.activeTarget = 'local';
+                })
+            }
+
             Button('A-', { type: ButtonType.Normal })
               .height(24)
-              .padding({ left: 8, right: 8 })
+              .padding({ left: 7, right: 7 })
               .fontSize(11)
               .fontColor('#BAC2DE')
               .backgroundColor('#1E1E2E')
               .border({ width: 1, color: '#313244', radius: 5 })
               .onClick(() => this.adjustFontSize(-3))
+
             Button('A+', { type: ButtonType.Normal })
               .height(24)
-              .padding({ left: 8, right: 8 })
+              .padding({ left: 7, right: 7 })
               .fontSize(11)
               .fontColor('#BAC2DE')
               .backgroundColor('#1E1E2E')
               .border({ width: 1, color: '#313244', radius: 5 })
               .onClick(() => this.adjustFontSize(3))
-          }
 
-          Row({ space: 8 }) {
-            TextInput({ placeholder: 'Host / IP', text: this.host })
-              .layoutWeight(3)
-              .height(34)
-              .fontSize(13)
-              .fontColor('#CDD6F4')
-              .placeholderColor('#6C7086')
-              .backgroundColor('#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 6 })
-              .onChange((v) => { this.host = v; })
-
-            TextInput({ placeholder: '22', text: this.port })
-              .layoutWeight(1)
-              .height(34)
-              .fontSize(13)
-              .fontColor('#CDD6F4')
-              .backgroundColor('#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 6 })
-              .onChange((v) => { this.port = v; })
-          }
-
-          Row({ space: 8 }) {
-            TextInput({ placeholder: 'User', text: this.username })
-              .layoutWeight(1)
-              .height(34)
-              .fontSize(13)
-              .fontColor('#CDD6F4')
-              .placeholderColor('#6C7086')
-              .backgroundColor('#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 6 })
-              .onChange((v) => { this.username = v; })
-
-            TextInput({ placeholder: 'Password', text: this.password })
-              .type(InputType.Password)
-              .layoutWeight(1)
-              .height(34)
-              .fontSize(13)
-              .fontColor('#CDD6F4')
-              .placeholderColor('#6C7086')
-              .backgroundColor('#1E1E2E')
-              .border({ width: 1, color: '#313244', radius: 6 })
-              .onChange((v) => { this.password = v; })
-
-            Button('Connect', { type: ButtonType.Normal })
-              .height(34)
-              .padding({ left: 12, right: 12 })
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .backgroundColor('#A6E3A1')
+            Button(this.showAddForm ? 'List' : '+ Host', { type: ButtonType.Normal })
+              .height(24)
+              .padding({ left: 8, right: 8 })
+              .fontSize(11)
               .fontColor('#11111B')
-              .borderRadius(6)
+              .backgroundColor('#89B4FA')
+              .borderRadius(5)
               .onClick(() => {
-                const h = this.host.trim();
-                const u = this.username.trim() || 'root';
-                if (h.length > 0) {
-                  ohmykitty.connectSsh(h, parseInt(this.port, 10) || 22, u, this.password);
-                  this.activeTarget = `${u}@${h}`;
-                  this.showConnectBar = false;
-                }
+                this.showAddForm = !this.showAddForm;
+                this.statusNotice = '';
               })
+          }
+
+          if (this.statusNotice.length > 0) {
+            Text(this.statusNotice)
+              .fontColor('#F38BA8')
+              .fontSize(11)
+              .width('100%')
+          }
+
+          // Saved Hosts List
+          if (!this.showAddForm && this.savedHosts.length > 0) {
+            Scroll() {
+              Column({ space: 6 }) {
+                ForEach(this.savedHosts, (item: HostProfile) => {
+                  Row({ space: 8 }) {
+                    Column({ space: 2 }) {
+                      Text(item.name)
+                        .fontColor('#CDD6F4')
+                        .fontSize(13)
+                        .fontWeight(FontWeight.Medium)
+                      Text(`${item.username}@${item.host}:${item.port} · ${item.authType === 'key' ? 'HUKS Key' : 'HUKS Pass'}`)
+                        .fontColor('#9399B2')
+                        .fontSize(11)
+                        .fontFamily('monospace')
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+
+                    Button('Conn', { type: ButtonType.Normal })
+                      .height(28)
+                      .padding({ left: 10, right: 10 })
+                      .fontSize(11)
+                      .fontColor('#11111B')
+                      .backgroundColor('#A6E3A1')
+                      .borderRadius(6)
+                      .onClick(() => {
+                        this.connectSavedHost(item);
+                      })
+
+                    Button('✕', { type: ButtonType.Normal })
+                      .height(28)
+                      .width(28)
+                      .fontSize(11)
+                      .fontColor('#F38BA8')
+                      .backgroundColor('#1E1E2E')
+                      .border({ width: 1, color: '#313244', radius: 6 })
+                      .onClick(() => this.deleteHost(item.id))
+                  }
+                  .width('100%')
+                  .padding(8)
+                  .backgroundColor('#1E1E2E')
+                  .border({ width: 1, color: '#313244', radius: 8 })
+                })
+              }
+            }
+            .constraintSize({ maxHeight: 200 })
+          }
+
+          // Add Host / Quick Connect Form (shown when + Host clicked OR list is empty)
+          if (this.showAddForm || this.savedHosts.length === 0) {
+            Column({ space: 8 }) {
+              Row({ space: 8 }) {
+                TextInput({ placeholder: 'Alias (optional)', text: this.aliasName })
+                  .layoutWeight(2)
+                  .height(34)
+                  .fontSize(12)
+                  .fontColor('#CDD6F4')
+                  .placeholderColor('#6C7086')
+                  .backgroundColor('#1E1E2E')
+                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .onChange((v) => { this.aliasName = v; })
+
+                Button('Pass', { type: ButtonType.Normal })
+                  .height(34)
+                  .padding({ left: 10, right: 10 })
+                  .fontSize(11)
+                  .fontColor(this.authType === 'password' ? '#11111B' : '#BAC2DE')
+                  .backgroundColor(this.authType === 'password' ? '#CBA6F7' : '#1E1E2E')
+                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .onClick(() => { this.authType = 'password'; })
+
+                Button('Key', { type: ButtonType.Normal })
+                  .height(34)
+                  .padding({ left: 10, right: 10 })
+                  .fontSize(11)
+                  .fontColor(this.authType === 'key' ? '#11111B' : '#BAC2DE')
+                  .backgroundColor(this.authType === 'key' ? '#CBA6F7' : '#1E1E2E')
+                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .onClick(() => { this.authType = 'key'; })
+              }
+
+              Row({ space: 8 }) {
+                TextInput({ placeholder: 'Host / IP', text: this.host })
+                  .layoutWeight(3)
+                  .height(34)
+                  .fontSize(13)
+                  .fontColor('#CDD6F4')
+                  .placeholderColor('#6C7086')
+                  .backgroundColor('#1E1E2E')
+                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .onChange((v) => { this.host = v; })
+
+                TextInput({ placeholder: '22', text: this.port })
+                  .layoutWeight(1)
+                  .height(34)
+                  .fontSize(13)
+                  .fontColor('#CDD6F4')
+                  .backgroundColor('#1E1E2E')
+                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .onChange((v) => { this.port = v; })
+              }
+
+              Row({ space: 8 }) {
+                TextInput({ placeholder: 'User', text: this.username })
+                  .layoutWeight(1)
+                  .height(34)
+                  .fontSize(13)
+                  .fontColor('#CDD6F4')
+                  .placeholderColor('#6C7086')
+                  .backgroundColor('#1E1E2E')
+                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .onChange((v) => { this.username = v; })
+
+                if (this.authType === 'password') {
+                  TextInput({ placeholder: 'Password (HUKS encrypted)', text: this.password })
+                    .type(InputType.Password)
+                    .layoutWeight(2)
+                    .height(34)
+                    .fontSize(12)
+                    .fontColor('#CDD6F4')
+                    .placeholderColor('#6C7086')
+                    .backgroundColor('#1E1E2E')
+                    .border({ width: 1, color: '#313244', radius: 6 })
+                    .onChange((v) => { this.password = v; })
+                }
+              }
+
+              if (this.authType === 'key') {
+                TextArea({ placeholder: 'Paste OpenSSH / PEM Private Key (stored in HUKS)...', text: this.privateKeyPem })
+                  .width('100%')
+                  .height(72)
+                  .fontSize(11)
+                  .fontFamily('monospace')
+                  .fontColor('#CDD6F4')
+                  .placeholderColor('#6C7086')
+                  .backgroundColor('#1E1E2E')
+                  .border({ width: 1, color: '#313244', radius: 6 })
+                  .onChange((v) => { this.privateKeyPem = v; })
+              }
+
+              Button('Save to HUKS & Connect', { type: ButtonType.Normal })
+                .width('100%')
+                .height(34)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .backgroundColor('#A6E3A1')
+                .fontColor('#11111B')
+                .borderRadius(6)
+                .onClick(() => {
+                  this.saveAndConnect();
+                })
+            }
           }
         }
         .width('92%')
-        .margin({ top: 18 })
+        .margin({ top: 14 })
         .padding(12)
         .backgroundColor('#F2181825')
         .border({ width: 1, color: '#45475A', radius: 10 })
