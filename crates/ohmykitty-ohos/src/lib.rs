@@ -94,6 +94,7 @@ enum EngineMsg {
     FocusPaneAt {
         x_px: f32,
         y_px: f32,
+        reply: Sender<bool>,
     },
     StartSelection {
         x_px: f32,
@@ -1874,8 +1875,9 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 EngineMsg::SetSplitRatio(ratio) => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         if tab.split_mode != SplitMode::None && tab.panes.len() > 1 {
+                            // GPU-only scissor/viewport slide during live drag (120 FPS, zero Term::resize reflow).
+                            // Full grid resize & prompt redraw runs once on finger release via RefreshSplitPanes.
                             tab.split_ratio = ratio.clamp(0.2, 0.8);
-                            tab.update_all_grids(viewport_w, usable_h, &fonts);
                             needs_redraw = true;
                         }
                     }
@@ -1908,14 +1910,17 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         needs_redraw = true;
                     }
                 }
-                EngineMsg::FocusPaneAt { x_px, y_px } => {
+                EngineMsg::FocusPaneAt { x_px, y_px, reply } => {
+                    let mut switched = false;
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         let (hit, _) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
                         if hit != tab.active_pane && hit < tab.panes.len() {
                             tab.active_pane = hit;
+                            switched = true;
                             needs_redraw = true;
                         }
                     }
+                    let _ = reply.send(switched);
                 }
                 EngineMsg::StartSelection { x_px, y_px, reply } => {
                     let mut started = false;
@@ -2453,12 +2458,16 @@ pub fn close_split() {
 }
 
 /// Focus whichever split pane contains physical pixel `(xPx, yPx)`.
+/// Returns `true` if focus switched from a different pane, `false` if already focused.
 #[napi]
-pub fn focus_pane_at(x_px: f64, y_px: f64) {
+pub fn focus_pane_at(x_px: f64, y_px: f64) -> bool {
+    let (tx, rx) = unbounded();
     let _ = engine_tx().send(EngineMsg::FocusPaneAt {
         x_px: x_px as f32,
         y_px: y_px as f32,
+        reply: tx,
     });
+    rx.recv_timeout(Duration::from_millis(200)).unwrap_or(false)
 }
 
 /// Begin free-selection text highlight at physical pixel `(xPx, yPx)`.

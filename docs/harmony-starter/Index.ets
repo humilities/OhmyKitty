@@ -140,6 +140,8 @@ struct Index {
 
   private lastPanY: number = 0;
   private dragStartRatio: number = 0.5;
+  private flingTimer: number = -1;
+  private flingAccumVp: number = 0;
   private isSelecting: boolean = false;
   private toastTimer: number = -1;
   private hostStore?: HostStore;
@@ -198,6 +200,43 @@ struct Index {
       clearTimeout(this.toastTimer);
       this.toastTimer = -1;
     }
+    this.stopScrollFling();
+  }
+
+  private scrollStepVp(): number {
+    return Math.max(8, this.getUIContext().px2vp(this.fontSizePx * 1.25));
+  }
+
+  private stopScrollFling(): void {
+    if (this.flingTimer >= 0) {
+      clearInterval(this.flingTimer);
+      this.flingTimer = -1;
+    }
+    this.flingAccumVp = 0;
+  }
+
+  private startScrollFling(velocityVpPerSec: number): void {
+    this.stopScrollFling();
+    let vel = velocityVpPerSec;
+    if (Math.abs(vel) < 120) {
+      return;
+    }
+    this.flingAccumVp = 0;
+    const dtSec = 0.012;
+    this.flingTimer = setInterval(() => {
+      vel *= 0.90;
+      if (Math.abs(vel) < 60) {
+        this.stopScrollFling();
+        return;
+      }
+      this.flingAccumVp += vel * dtSec;
+      const step = this.scrollStepVp();
+      if (Math.abs(this.flingAccumVp) >= step) {
+        const lines = Math.trunc(this.flingAccumVp / step);
+        ohmykitty.scrollLines(lines);
+        this.flingAccumVp -= lines * step;
+      }
+    }, 12);
   }
 
   private showToast(msg: string): void {
@@ -316,6 +355,21 @@ struct Index {
       }
       return t;
     });
+  }
+
+  // Zero-alloc live drag update: touches only scalar splitRatio + GPU scissor (120 FPS!)
+  private previewSplitRatio(nextRatio: number): void {
+    const clamped = Math.min(0.8, Math.max(0.2, Math.round(nextRatio * 1000) / 1000));
+    if (clamped !== this.splitRatio) {
+      this.splitRatio = clamped;
+      ohmykitty.setSplitRatio(clamped);
+    }
+  }
+
+  // Finalize split drag: persist onto tab state & trigger single clean PTY/prompt reflow
+  private commitSplitRatio(): void {
+    this.updateActiveTabSplit(this.splitMode, this.splitRatio);
+    ohmykitty.refreshSplitPanes();
   }
 
   private applySplitRatio(nextRatio: number): void {
@@ -781,19 +835,23 @@ struct Index {
                 this.fontSizePx = next;
                 ohmykitty.setFontSize(this.fontSizePx);
               }),
-            // Smooth 1-finger vertical scrollback (placed before LongPress so swipes engage immediately, even while typing!)
+            // Smooth 1:1 vertical scrollback with kinetic momentum fling (works even while typing!)
             PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 6 })
               .onActionStart((event: GestureEvent) => {
+                this.stopScrollFling();
                 this.lastPanY = event.offsetY;
               })
               .onActionUpdate((event: GestureEvent) => {
                 const dy = event.offsetY - this.lastPanY;
-                const step = 10;
+                const step = this.scrollStepVp();
                 if (Math.abs(dy) >= step) {
                   const lines = Math.trunc(dy / step);
                   ohmykitty.scrollLines(lines);
                   this.lastPanY += lines * step;
                 }
+              })
+              .onActionEnd((event: GestureEvent) => {
+                this.startScrollFling(event.velocityY);
               }),
             // Long-press + drag for GPU free-selection text copy (only starts on actual text)
             GestureGroup(GestureMode.Sequence,
@@ -859,15 +917,22 @@ struct Index {
               }),
             TapGesture({ count: 1 })
               .onAction((event: GestureEvent) => {
+                this.stopScrollFling();
+                let switchedPane = false;
                 const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
                 if (finger) {
                   const xPx = this.getUIContext().vp2px(finger.localX);
                   const yPx = this.getUIContext().vp2px(finger.localY);
-                  ohmykitty.focusPaneAt(xPx, yPx);
+                  switchedPane = ohmykitty.focusPaneAt(xPx, yPx);
                 }
                 if (this.showConnectBar) {
                   this.showConnectBar = false;
                   this.hideKeyboard();
+                } else if (switchedPane) {
+                  // Tapping another split pane switches focus WITHOUT dismissing keyboard!
+                  if (!this.keyboardVisible) {
+                    this.showKeyboard();
+                  }
                 } else {
                   this.toggleKeyboard();
                 }
@@ -921,16 +986,16 @@ struct Index {
               .onActionUpdate((event: GestureEvent) => {
                 const uh = this.usableHeightVp();
                 if (uh > 0) {
-                  this.applySplitRatio(this.dragStartRatio + event.offsetY / uh);
+                  this.previewSplitRatio(this.dragStartRatio + event.offsetY / uh);
                 }
               })
               .onActionEnd(() => {
                 this.isDraggingSplit = false;
-                ohmykitty.refreshSplitPanes();
+                this.commitSplitRatio();
               })
               .onActionCancel(() => {
                 this.isDraggingSplit = false;
-                ohmykitty.refreshSplitPanes();
+                this.commitSplitRatio();
               })
           )
         )
@@ -979,16 +1044,16 @@ struct Index {
               })
               .onActionUpdate((event: GestureEvent) => {
                 if (this.canvasWidthVp > 0) {
-                  this.applySplitRatio(this.dragStartRatio + event.offsetX / this.canvasWidthVp);
+                  this.previewSplitRatio(this.dragStartRatio + event.offsetX / this.canvasWidthVp);
                 }
               })
               .onActionEnd(() => {
                 this.isDraggingSplit = false;
-                ohmykitty.refreshSplitPanes();
+                this.commitSplitRatio();
               })
               .onActionCancel(() => {
                 this.isDraggingSplit = false;
-                ohmykitty.refreshSplitPanes();
+                this.commitSplitRatio();
               })
           )
         )

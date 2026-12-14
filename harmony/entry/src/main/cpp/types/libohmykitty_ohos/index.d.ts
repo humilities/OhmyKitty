@@ -37,8 +37,11 @@ export declare function engineVersion(): string
 /** Extract selected text and clear the GPU highlight. */
 export declare function finishSelection(): string
 
-/** Focus whichever split pane contains physical pixel `(xPx, yPx)`. */
-export declare function focusPaneAt(xPx: number, yPx: number): void
+/**
+  * Focus whichever split pane contains physical pixel `(xPx, yPx)`.
+  * Returns `true` if focus switched from a different pane, `false` if already focused.
+  */
+export declare function focusPaneAt(xPx: number, yPx: number): boolean
 
 export declare function pollHostKeyChallenge(): string
 
