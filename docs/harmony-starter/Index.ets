@@ -863,7 +863,8 @@ struct Index {
         )
 
       // Interactive Draggable Split Divider Handle (drag to resize panes, double-tap to reset 50/50)
-      if (this.splitMode === 'h') {
+      // 'v' = Top/Bottom stacked panes (horizontal divider), 'h' = Left/Right side-by-side panes (vertical divider)
+      if (this.splitMode === 'v') {
         Stack({ alignContent: Alignment.Center }) {
           Row()
             .width('100%')
@@ -896,6 +897,7 @@ struct Index {
             TapGesture({ count: 2 })
               .onAction(() => {
                 this.applySplitRatio(0.5);
+                ohmykitty.refreshSplitPanes();
                 this.showToast('Split reset · 50% / 50%');
               }),
             PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 1 })
@@ -910,15 +912,17 @@ struct Index {
               })
               .onActionEnd(() => {
                 this.isDraggingSplit = false;
+                ohmykitty.refreshSplitPanes();
               })
               .onActionCancel(() => {
                 this.isDraggingSplit = false;
+                ohmykitty.refreshSplitPanes();
               })
           )
         )
       }
 
-      if (this.splitMode === 'v') {
+      if (this.splitMode === 'h') {
         Stack({ alignContent: Alignment.Center }) {
           Column()
             .width(this.isDraggingSplit ? 3 : 2)
@@ -951,6 +955,7 @@ struct Index {
             TapGesture({ count: 2 })
               .onAction(() => {
                 this.applySplitRatio(0.5);
+                ohmykitty.refreshSplitPanes();
                 this.showToast('Split reset · 50% / 50%');
               }),
             PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 1 })
@@ -965,9 +970,11 @@ struct Index {
               })
               .onActionEnd(() => {
                 this.isDraggingSplit = false;
+                ohmykitty.refreshSplitPanes();
               })
               .onActionCancel(() => {
                 this.isDraggingSplit = false;
+                ohmykitty.refreshSplitPanes();
               })
           )
         )
@@ -1189,7 +1196,8 @@ struct Index {
                 .backgroundColor(this.splitMode === 'h' ? '#24304A' : '#242638')
                 .border({ width: 1, color: this.splitMode === 'h' ? '#89B4FA' : '#34374E', radius: 6 })
                 .onClick(() => {
-                  ohmykitty.splitPane(false);
+                  // Left | Right side-by-side layout (panes arranged horizontally)
+                  ohmykitty.splitPane(true);
                   this.updateActiveTabSplit('h', this.splitMode === 'h' ? this.splitRatio : 0.5);
                   this.showConnectBar = false;
                 })
@@ -1203,7 +1211,8 @@ struct Index {
                 .backgroundColor(this.splitMode === 'v' ? '#24304A' : '#242638')
                 .border({ width: 1, color: this.splitMode === 'v' ? '#89B4FA' : '#34374E', radius: 6 })
                 .onClick(() => {
-                  ohmykitty.splitPane(true);
+                  // Top / Bottom stacked layout (panes arranged vertically)
+                  ohmykitty.splitPane(false);
                   this.updateActiveTabSplit('v', this.splitMode === 'v' ? this.splitRatio : 0.5);
                   this.showConnectBar = false;
                 })

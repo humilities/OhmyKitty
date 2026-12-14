@@ -86,6 +86,7 @@ enum EngineMsg {
         vertical: bool,
     },
     SetSplitRatio(f32),
+    RefreshSplitPanes,
     CloseSplit,
     FocusPaneAt {
         x_px: f32,
@@ -365,6 +366,46 @@ impl PaneState {
             .map(|&c| char_display_width(c))
             .sum();
         let mut seq = format!("{prompt}{line_str}");
+        if tail_cols > 0 {
+            seq.push_str(&format!("\x1b[{tail_cols}D"));
+        }
+        self.engine.feed_output(seq.as_bytes());
+    }
+
+    /// Re-render the active prompt cleanly for the pane's current width after a split
+    /// resize, unsplit, or font-size change (preserving all output above the prompt).
+    fn refresh_after_resize(&mut self) {
+        if let Some(h) = &self.ssh_handle {
+            let _ = h.resize(self.last_cols as u32, self.last_rows as u32);
+            return;
+        }
+        if !self.banner_seeded {
+            return;
+        }
+        self.engine.scroll_to_bottom();
+        let snap = self.engine.take_snapshot();
+        // Find the bottom-most row holding our Starship Powerline rounded cap (`\u{e0b6}`)
+        let mut prompt_row: Option<usize> = None;
+        for cell in &snap.cells {
+            if cell.ch == '\u{e0b6}' {
+                prompt_row = Some(prompt_row.map_or(cell.row, |prev| prev.max(cell.row)));
+            }
+        }
+        let target_row_1 = prompt_row
+            .map(|r| r + 1)
+            .unwrap_or_else(|| snap.cursor_row.saturating_sub(1) + 1)
+            .clamp(1, self.last_rows.max(1));
+
+        let line_str: String = self.local_chars.iter().collect();
+        let tail_cols: usize = self.local_chars[self.local_cursor..]
+            .iter()
+            .map(|&c| char_display_width(c))
+            .sum();
+
+        let mut seq = format!(
+            "\x1b[{target_row_1};1H\x1b[J{}{line_str}",
+            format_starship_prompt(self.last_cols, self.label_id)
+        );
         if tail_cols > 0 {
             seq.push_str(&format!("\x1b[{tail_cols}D"));
         }
@@ -822,14 +863,39 @@ fn format_starship_prompt(cols: usize, tab_id: u32) -> String {
     };
     let left_vis = 4 + name_text.len() + 1 + 3;
     let right_vis = 1 + time_str.len() + 2 + 1;
-    let gap = cols.saturating_sub(left_vis + right_vis).max(1);
-    let spaces = " ".repeat(gap);
+
+    if cols >= left_vis + right_vis + 1 {
+        let gap = cols.saturating_sub(left_vis + right_vis).max(1);
+        let spaces = " ".repeat(gap);
+        return format!(
+            "\x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;203;166;247m\u{f011b} {name_text}\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m \
+             \x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;137;180;250m~\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\
+             {spaces}\
+             \x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;243;139;168m{time_str} \u{f43a}\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\r\n \
+             \x1b[38;2;203;166;247m\u{f060d}\x1b[0m "
+        );
+    }
+
+    // Compact responsive prompt for narrow split panes so it never wraps
+    let short_name = if tab_id == 1 {
+        "kitty".to_string()
+    } else {
+        format!("#{tab_id}")
+    };
+    let short_left_vis = 4 + short_name.len();
+    if cols >= short_left_vis + right_vis + 1 {
+        let gap = cols.saturating_sub(short_left_vis + right_vis).max(1);
+        let spaces = " ".repeat(gap);
+        return format!(
+            "\x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;203;166;247m\u{f011b} {short_name}\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\
+             {spaces}\
+             \x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;243;139;168m{time_str} \u{f43a}\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\r\n \
+             \x1b[38;2;203;166;247m\u{f060d}\x1b[0m "
+        );
+    }
 
     format!(
-        "\x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;203;166;247m\u{f011b} {name_text}\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m \
-         \x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;137;180;250m~\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\
-         {spaces}\
-         \x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;243;139;168m{time_str} \u{f43a}\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\r\n \
+        "\x1b[38;2;49;50;68m\u{e0b6}\x1b[48;2;49;50;68m\x1b[38;2;203;166;247m\u{f011b} \x1b[38;2;137;180;250m~\x1b[0m\x1b[38;2;49;50;68m\u{e0b4}\x1b[0m\r\n \
          \x1b[38;2;203;166;247m\u{f060d}\x1b[0m "
     )
 }
@@ -1064,6 +1130,9 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         fc.set_font_size(px);
                         for tab in &mut tabs {
                             tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                            for pane in &mut tab.panes {
+                                pane.refresh_after_resize();
+                            }
                         }
                         needs_redraw = true;
                     }
@@ -1153,8 +1222,11 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                         tab.active_pane = 1;
                         tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                        tab.panes[0].refresh_after_resize();
                         if !tab.panes[1].banner_seeded {
                             seed_welcome_banner(&mut tab.panes[1]);
+                        } else {
+                            tab.panes[1].refresh_after_resize();
                         }
                         needs_redraw = true;
                     }
@@ -1166,6 +1238,15 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             tab.update_all_grids(viewport_w, viewport_h, &fonts);
                             needs_redraw = true;
                         }
+                    }
+                }
+                EngineMsg::RefreshSplitPanes => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                        for pane in &mut tab.panes {
+                            pane.refresh_after_resize();
+                        }
+                        needs_redraw = true;
                     }
                 }
                 EngineMsg::CloseSplit => {
@@ -1181,6 +1262,9 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         tab.split_ratio = 0.5;
                         tab.active_pane = 0;
                         tab.update_all_grids(viewport_w, viewport_h, &fonts);
+                        for pane in &mut tab.panes {
+                            pane.refresh_after_resize();
+                        }
                         needs_redraw = true;
                     }
                 }
@@ -1694,6 +1778,12 @@ pub fn split_pane(vertical: bool) {
 #[napi]
 pub fn set_split_ratio(ratio: f64) {
     let _ = engine_tx().send(EngineMsg::SetSplitRatio(ratio as f32));
+}
+
+/// Immediately refresh prompts & PTY dimensions across all panes in the active tab.
+#[napi]
+pub fn refresh_split_panes() {
+    let _ = engine_tx().send(EngineMsg::RefreshSplitPanes);
 }
 
 /// Close the secondary split pane and restore single-pane fullscreen.

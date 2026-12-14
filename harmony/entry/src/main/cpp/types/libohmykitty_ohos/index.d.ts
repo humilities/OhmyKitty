@@ -42,6 +42,9 @@ export declare function focusPaneAt(xPx: number, yPx: number): void
 
 export declare function pollHostKeyChallenge(): string
 
+/** Immediately refresh prompts & PTY dimensions across all panes in the active tab. */
+export declare function refreshSplitPanes(): void
+
 export declare function respondHostKey(trusted: boolean): void
 
 export declare function scrollLines(delta: number): void
