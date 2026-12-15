@@ -49,6 +49,8 @@ export default class EntryAbility extends UIAbility {
     try {
       mainWindow.setWindowBackgroundColor('#1E1E2E');
       mainWindow.setWindowLayoutFullScreen(true);
+      // Prefer Landscape on startup for full-width terminal & Neovim experience
+      mainWindow.setPreferredOrientation(window.Orientation.LANDSCAPE);
       // Hide both top status bar (clock/battery/signal) and bottom nav bar like Termux
       mainWindow.setWindowSystemBarEnable([]);
       mainWindow.setSpecificSystemBarEnabled('navigationIndicator', false);

@@ -594,107 +594,166 @@ async fn run_mosh_session(
     let mut send_seq: u64 = 1;
     let mut frag_id: u64 = 1;
     let mut client_state_num: u64 = 0;
+    let mut acked_client_num: u64 = 0;
     let mut server_ack_num: u64 = 0;
-    let mut last_server_ts: u16 = 0;
-    let mut last_rtt_ms: u32 = 20;
+    let mut last_server_ts: u16 = 0xFFFF;
     let mut last_recv = Instant::now();
 
-    // Unacknowledged outbound diffs (state_num, diff_bytes) for automatic retransmission on roam
+    // Unacknowledged outbound diffs (state_num, diff_bytes) for cumulative SSP sync & roaming
     let mut unacked: VecDeque<(u64, Vec<u8>)> = VecDeque::new();
     // Reassembly buffer for multi-fragment server SSP instructions
     let mut reasm_id: u64 = 0;
     let mut reasm_chunks: Vec<(u16, Vec<u8>)> = Vec::new();
-    // Predictive local echo counter
-    let mut predicted_chars: usize = 0;
 
-    // Queue initial terminal resize so mosh-server matches phone dimensions immediately
+    // Helper: build cumulative UserMessage diff from `acked_client_num` -> `client_state_num`
+    // and transmit an authenticated OCB3 UDP packet (rebinding socket automatically on roam).
+    async fn send_ssp_state(
+        socket: &mut UdpSocket,
+        server_addr: SocketAddr,
+        crypto: &MoshCrypto,
+        start_time: Instant,
+        send_seq: &mut u64,
+        frag_id: &mut u64,
+        acked_client_num: u64,
+        client_state_num: u64,
+        server_ack_num: u64,
+        last_server_ts: u16,
+        unacked: &VecDeque<(u64, Vec<u8>)>,
+        event_tx: &Sender<TransportEvent>,
+    ) {
+        let mut cumulative_diff = Vec::new();
+        for (n, d) in unacked {
+            if *n > acked_client_num {
+                cumulative_diff.extend_from_slice(d);
+            }
+        }
+        let old_n = if cumulative_diff.is_empty() {
+            client_state_num
+        } else {
+            acked_client_num
+        };
+        let inst = TransportInstruction {
+            protocol_version: MOSH_PROTOCOL_VERSION,
+            old_num: old_n,
+            new_num: client_state_num,
+            ack_num: server_ack_num,
+            throwaway_num: acked_client_num,
+            diff: cumulative_diff,
+        };
+        let now_ms = (start_time.elapsed().as_millis() & 0xFFFF) as u16;
+        if let Ok(frag) = wrap_single_fragment(*frag_id, &inst.encode()) {
+            *frag_id += 1;
+            if let Ok(pkt) =
+                crypto.encrypt_packet(DIR_TO_SERVER, *send_seq, now_ms, last_server_ts, &frag)
+            {
+                *send_seq += 1;
+                if socket.send_to(&pkt, server_addr).await.is_err() {
+                    if let Ok(new_sock) = UdpSocket::bind("0.0.0.0:0").await {
+                        *socket = new_sock;
+                        let _ = socket.send_to(&pkt, server_addr).await;
+                        let _ = event_tx.send(TransportEvent::Notice(
+                            "[Mosh] Network changed — UDP socket rebound seamlessly".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // Queue & immediately send initial terminal resize so mosh-server matches phone dimensions right away
     client_state_num += 1;
     unacked.push_back((client_state_num, encode_user_resize(cfg.cols, cfg.rows)));
+    send_ssp_state(
+        &mut socket,
+        server_addr,
+        &crypto,
+        start_time,
+        &mut send_seq,
+        &mut frag_id,
+        acked_client_num,
+        client_state_num,
+        server_ack_num,
+        last_server_ts,
+        &unacked,
+        &event_tx,
+    )
+    .await;
 
     let mut recv_buf = vec![0u8; 65536];
-    let mut tick = tokio::time::interval(Duration::from_millis(350));
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
 
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                // Rebind UDP socket if network interface changed or server silent > 6s
                 let idle_secs = last_recv.elapsed().as_secs();
                 let need_heartbeat = !unacked.is_empty() || idle_secs >= 3;
                 if need_heartbeat {
-                    let now_ms = (start_time.elapsed().as_millis() & 0xFFFF) as u16;
-                    let (old_n, new_n, diff) = if let Some((n, d)) = unacked.front() {
-                        (n.saturating_sub(1), *n, d.clone())
-                    } else {
-                        (client_state_num, client_state_num, Vec::new())
-                    };
-                    let inst = TransportInstruction {
-                        protocol_version: MOSH_PROTOCOL_VERSION,
-                        old_num: old_n,
-                        new_num: new_n,
-                        ack_num: server_ack_num,
-                        throwaway_num: server_ack_num,
-                        diff,
-                    };
-                    if let Ok(frag) = wrap_single_fragment(frag_id, &inst.encode()) {
-                        frag_id += 1;
-                        if let Ok(pkt) = crypto.encrypt_packet(DIR_TO_SERVER, send_seq, now_ms, last_server_ts, &frag) {
-                            send_seq += 1;
-                            if socket.send_to(&pkt, server_addr).await.is_err() {
-                                // Network roamed (Wi-Fi <-> 5G / airplane mode) -> rebind fresh UDP socket!
-                                if let Ok(new_sock) = UdpSocket::bind("0.0.0.0:0").await {
-                                    socket = new_sock;
-                                    let _ = socket.send_to(&pkt, server_addr).await;
-                                    let _ = event_tx.send(TransportEvent::Notice(
-                                        "[Mosh] Network changed — UDP socket rebound seamlessly".to_string(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
+                    send_ssp_state(
+                        &mut socket,
+                        server_addr,
+                        &crypto,
+                        start_time,
+                        &mut send_seq,
+                        &mut frag_id,
+                        acked_client_num,
+                        client_state_num,
+                        server_ack_num,
+                        last_server_ts,
+                        &unacked,
+                        &event_tx,
+                    )
+                    .await;
                 }
             }
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
                     Some(TransportCommand::Write(bytes)) => {
-                        // Predictive local echo under weak network (RTT > 60ms) for printable ASCII
-                        if last_rtt_ms > 60 && bytes.len() == 1 && bytes[0].is_ascii_graphic() {
-                            predicted_chars += 1;
-                            let preview = format!("\x1b[2;4m{}\x1b[0m", bytes[0] as char);
-                            let _ = event_tx.send(TransportEvent::Output(preview.into_bytes()));
+                        if bytes.is_empty() {
+                            continue;
                         }
                         client_state_num += 1;
                         let diff = encode_user_keystroke(&bytes);
-                        unacked.push_back((client_state_num, diff.clone()));
-                        if unacked.len() > 64 {
-                            unacked.pop_front();
-                        }
-
-                        let now_ms = (start_time.elapsed().as_millis() & 0xFFFF) as u16;
-                        let inst = TransportInstruction {
-                            protocol_version: MOSH_PROTOCOL_VERSION,
-                            old_num: client_state_num - 1,
-                            new_num: client_state_num,
-                            ack_num: server_ack_num,
-                            throwaway_num: server_ack_num,
-                            diff,
-                        };
-                        if let Ok(frag) = wrap_single_fragment(frag_id, &inst.encode()) {
-                            frag_id += 1;
-                            if let Ok(pkt) = crypto.encrypt_packet(DIR_TO_SERVER, send_seq, now_ms, last_server_ts, &frag) {
-                                send_seq += 1;
-                                if socket.send_to(&pkt, server_addr).await.is_err() {
-                                    if let Ok(new_sock) = UdpSocket::bind("0.0.0.0:0").await {
-                                        socket = new_sock;
-                                        let _ = socket.send_to(&pkt, server_addr).await;
-                                    }
-                                }
+                        unacked.push_back((client_state_num, diff));
+                        while unacked.len() > 128 {
+                            if let Some((dropped, _)) = unacked.pop_front() {
+                                acked_client_num = acked_client_num.max(dropped);
                             }
                         }
+                        send_ssp_state(
+                            &mut socket,
+                            server_addr,
+                            &crypto,
+                            start_time,
+                            &mut send_seq,
+                            &mut frag_id,
+                            acked_client_num,
+                            client_state_num,
+                            server_ack_num,
+                            last_server_ts,
+                            &unacked,
+                            &event_tx,
+                        )
+                        .await;
                     }
                     Some(TransportCommand::Resize { cols, rows }) => {
                         client_state_num += 1;
                         let diff = encode_user_resize(cols, rows);
                         unacked.push_back((client_state_num, diff));
+                        send_ssp_state(
+                            &mut socket,
+                            server_addr,
+                            &crypto,
+                            start_time,
+                            &mut send_seq,
+                            &mut frag_id,
+                            acked_client_num,
+                            client_state_num,
+                            server_ack_num,
+                            last_server_ts,
+                            &unacked,
+                            &event_tx,
+                        )
+                        .await;
                     }
                     Some(TransportCommand::Disconnect) | None => {
                         break;
@@ -704,14 +763,12 @@ async fn run_mosh_session(
             }
             recv_res = socket.recv_from(&mut recv_buf) => {
                 if let Ok((len, _peer)) = recv_res {
-                    if let Ok((dir, _seq, srv_ts, ts_reply, frag_payload)) = crypto.decrypt_packet(&recv_buf[..len]) {
+                    if let Ok((dir, _seq, srv_ts, _ts_reply, frag_payload)) = crypto.decrypt_packet(&recv_buf[..len]) {
                         if dir != DIR_TO_CLIENT {
                             continue;
                         }
                         last_recv = Instant::now();
                         last_server_ts = srv_ts;
-                        let now_ms = (start_time.elapsed().as_millis() & 0xFFFF) as u16;
-                        last_rtt_ms = now_ms.wrapping_sub(ts_reply) as u32;
 
                         if let Ok((fid, fnum, is_final, chunk)) = unwrap_fragment(&frag_payload) {
                             if fid != reasm_id {
@@ -727,9 +784,12 @@ async fn run_mosh_session(
                                 }
                                 if let Ok(raw_proto) = zlib_decompress(&combined) {
                                     if let Some(inst) = TransportInstruction::decode(&raw_proto) {
-                                        // Clear acknowledged client diffs
+                                        // Advance acked_client_num and prune acknowledged client diffs
+                                        if inst.ack_num > acked_client_num {
+                                            acked_client_num = inst.ack_num;
+                                        }
                                         while let Some((n, _)) = unacked.front() {
-                                            if *n <= inst.ack_num {
+                                            if *n <= acked_client_num {
                                                 unacked.pop_front();
                                             } else {
                                                 break;
@@ -740,15 +800,25 @@ async fn run_mosh_session(
                                             if !inst.diff.is_empty() {
                                                 let (host_bytes, _echo_ack) = decode_host_message(&inst.diff);
                                                 if !host_bytes.is_empty() {
-                                                    // Reconcile any speculative predictive echo before authoritative server bytes
-                                                    if predicted_chars > 0 {
-                                                        let erase = "\x08 \x08".repeat(predicted_chars);
-                                                        predicted_chars = 0;
-                                                        let _ = event_tx.send(TransportEvent::Output(erase.into_bytes()));
-                                                    }
                                                     let _ = event_tx.send(TransportEvent::Output(host_bytes));
                                                 }
                                             }
+                                            // Immediately ACK the new server state so mosh-server stays snappy
+                                            send_ssp_state(
+                                                &mut socket,
+                                                server_addr,
+                                                &crypto,
+                                                start_time,
+                                                &mut send_seq,
+                                                &mut frag_id,
+                                                acked_client_num,
+                                                client_state_num,
+                                                server_ack_num,
+                                                last_server_ts,
+                                                &unacked,
+                                                &event_tx,
+                                            )
+                                            .await;
                                         }
                                     }
                                 }

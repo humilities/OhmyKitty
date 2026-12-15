@@ -104,9 +104,9 @@ struct Index {
   @State splitMode: SplitDirection = 'none';
   @State splitRatio: number = 0.5;
   @State isDraggingSplit: boolean = false;
-  @State canvasWidthVp: number = 360;
-  @State canvasHeightVp: number = 780;
-  @State isLandscape: boolean = false;
+  @State canvasWidthVp: number = 780;
+  @State canvasHeightVp: number = 360;
+  @State isLandscape: boolean = true;
 
   // SFTP browser state
   @State sftpPath: string = '.';
