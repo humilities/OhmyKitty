@@ -7,10 +7,10 @@ pub use ohmykitty_net::{
 };
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
 pub use ohmykitty_vt::{
-    AlacrittyBackend, ColorPalette, CompileError, GridSnapshot, InlineImage, KeyModifiers, OmkOp,
-    OmkProgram, OscExtensionEvent, Rgb, SearchHighlightSpan, SearchSummary, SelectionRange,
-    TerminalBackend, TerminalSize, compile_omk, encode_key_csi_u, encode_paste_bytes,
-    encode_special_key,
+    AlacrittyBackend, ColorPalette, CompileError, DetectedPath, GridSnapshot, InlineImage,
+    KeyModifiers, OmkOp, OmkProgram, OscExtensionEvent, Rgb, SearchHighlightSpan, SearchSummary,
+    SelectionRange, TerminalBackend, TerminalSize, compile_omk, detect_path_at_col,
+    encode_key_csi_u, encode_paste_bytes, encode_special_key, resolve_remote_path,
 };
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

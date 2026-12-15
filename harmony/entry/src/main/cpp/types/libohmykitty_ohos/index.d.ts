@@ -33,6 +33,9 @@ export declare function createTab(): number
 
 export declare function demoKittyImage(): void
 
+/** Detect either a URL or a file path / compiler error (`path:line:col`) at physical pixel `(xPx, yPx)`. */
+export declare function detectTargetAt(xPx: number, yPx: number): string
+
 /** Detect an `http://` or `https://` URL at physical pixel `(xPx, yPx)`. */
 export declare function detectUrlAt(xPx: number, yPx: number): string
 
@@ -48,6 +51,9 @@ export declare function finishSelection(): string
   * Returns `true` if focus switched from a different pane, `false` if already focused.
   */
 export declare function focusPaneAt(xPx: number, yPx: number): boolean
+
+/** Return the active pane's remote working directory reported via `OSC 7` (empty if unknown). */
+export declare function getActiveCwd(): string
 
 /** Return the active pane's real terminal grid dimensions (`{"cols":N,"rows":M}`). */
 export declare function getActiveGridSize(): string

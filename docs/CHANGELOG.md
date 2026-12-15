@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-12-16 · Sprint 3B 落地（Mobile Development Workspace — OSC 7 与终端 ↔ SFTP 双向联动）
+
+### Sprint 3B — OSC 7 目录实时追踪、模块化 SFTP 双向联动 & 终端路径/报错行号直达定位
+- **使用技术**：
+  - **OSC 7 解析器与终端路径/报错行号识别引擎**（`crates/ohmykitty-vt/src/osc_ext.rs`）：新增 `OscExtensionEvent::CwdChanged { host, path }`，完整支持 `OSC 7`（`file://host/path`、`file:///path` 及原始 `/path`）与 UTF-8 百分号解码（空格与中文路径零乱码）；新增 `detect_path_at_col()` 与 `resolve_remote_path()`，精准识别 Unix 绝对/相对路径及 Rust/GCC/TypeScript/ArkTS/Python 报错格式（`path:line:col`、`path(line,col)`、`File "...", line N`），自动结合当前窗格 `OSC 7` 目录消解 `./`、`../` 并排除 URL 与 `12/86` 类数字比值误判；
+  - **按窗格隔离的 `remote_cwd` 状态与统一命中 NAPI**（`crates/ohmykitty-ohos/src/lib.rs`）：每个分屏窗格独立维护 `remote_cwd`，切标签/切分屏/断线自动同步与清空；新增 `getActiveCwd()` 与 `detectTargetAt(xPx, yPx)`；
+  - **模块化 `FileBrowser` 与 `FileEditor` 行号定位**（`components/sftp/FileBrowser.ets`、`FileEditor.ets`、`CommandEditor.ets`、`pages/Index.ets`）：
+    - 抽离独立 `FileBrowser.ets`，首次打开文件页自动跟随当前终端 `OSC 7` 目录，顶部与 T1 标题栏提供 `📍 一键跳转终端目录` 与 **`在此开终端`**（安全单引号转义 `cd '<dir>'`）；
+    - 文件/文件夹支持点击 `⋯` 或长按展开双向动作条：**`在此开终端` / `插入终端` / `插入 AI 框`（带 `@path` 直接进 AI Prompt 模式）/ `复制路径` / `预览` / `下载`**；
+    - 终端双击文件路径或编译报错行弹出快捷操作卡片，可一键 **`SFTP 定位此行`**（`FileEditor` 顶部高亮渲染目标行及上下文行号，并附 **`问 AI 修复此行`** 一键带代码上下文转入 `CommandEditor`）。
+- **问题与改进**：
+  1. 打通终端、SFTP 文件浏览器与 AI Prompt 多行编辑框之间的三向联动，手机排错与远程改代码不再需要反复手敲长路径；
+  2. 新增 2 项 `ohmykitty-vt::osc_ext` 专项单元测试（全库 **21/21** 通过）。
+
 ## 2026-12-16 · Sprint 3A 落地（Mobile Development Workspace — `tmux` 图形化会话管理器）
 
 ### Sprint 3A — 远端 `tmux` 探测、图形化会话/窗口工作台、桌面端尺寸保护 & 主机自动接入模式

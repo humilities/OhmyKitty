@@ -26,8 +26,8 @@ use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, ExecOutput, FontCollection,
     HostKeyChallenge, OmkOp, OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing,
     SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent,
-    classify_disconnect_reason, compile_omk, encode_paste_bytes, spawn_mosh_session,
-    spawn_ssh_session, tmux,
+    classify_disconnect_reason, compile_omk, detect_path_at_col, encode_paste_bytes,
+    resolve_remote_path, spawn_mosh_session, spawn_ssh_session, tmux,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -160,6 +160,12 @@ enum EngineMsg {
         y_px: f32,
         reply: Sender<String>,
     },
+    DetectTargetAt {
+        x_px: f32,
+        y_px: f32,
+        reply: Sender<String>,
+    },
+    GetActiveCwd(Sender<String>),
     CopyVisibleText(Sender<String>),
     SftpListDir {
         path: String,
@@ -274,6 +280,7 @@ struct PaneState {
     remote_ever_connected: bool,
     remote_use_mosh: bool,
     offline_hold: bool,
+    remote_cwd: String,
     last_cols: usize,
     last_rows: usize,
     banner_seeded: bool,
@@ -308,6 +315,7 @@ impl PaneState {
             remote_ever_connected: false,
             remote_use_mosh: false,
             offline_hold: false,
+            remote_cwd: String::new(),
             last_cols: cols,
             last_rows: rows,
             banner_seeded: false,
@@ -482,6 +490,37 @@ impl PaneState {
                     }
                 }
             }
+        }
+        String::new()
+    }
+
+    fn detect_target_at_cell(&mut self, col: usize, row: usize) -> String {
+        let url = self.detect_url_at_cell(col, row);
+        if !url.is_empty() {
+            return format!("{{\"kind\":\"url\",\"url\":\"{}\"}}", json_escape(&url));
+        }
+        let snap = self.engine.take_snapshot();
+        if row >= snap.size.rows {
+            return String::new();
+        }
+        let mut line: Vec<char> = vec![' '; snap.size.cols];
+        for cell in &snap.cells {
+            if cell.row == row && cell.col < snap.size.cols && !cell.wide_spacer {
+                line[cell.col] = cell.ch;
+            }
+        }
+        let row_str: String = line.into_iter().collect();
+        if let Some(hit) = detect_path_at_col(&row_str, col) {
+            let resolved = resolve_remote_path(&hit.path, &self.remote_cwd);
+            let line_num = hit.line.unwrap_or(0);
+            let col_num = hit.col.unwrap_or(0);
+            return format!(
+                "{{\"kind\":\"path\",\"path\":\"{}\",\"resolvedPath\":\"{}\",\"line\":{},\"col\":{}}}",
+                json_escape(&hit.path),
+                json_escape(&resolved),
+                line_num,
+                col_num
+            );
         }
         String::new()
     }
@@ -2175,6 +2214,8 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         pane.is_prod = false;
                         pane.remote_ever_connected = false;
                         pane.offline_hold = false;
+                        pane.remote_cwd.clear();
+                        push_host_event("{\"type\":\"cwd\",\"path\":\"\"}".to_string());
                         let out = format!(
                             "\r\n\x1b[38;2;166;173;200m[已主动断开连接]\x1b[0m\r\n{}",
                             format_starship_prompt(pane.last_cols, pane.label_id)
@@ -2197,6 +2238,8 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         pane.is_prod = false;
                         pane.remote_ever_connected = false;
                         pane.offline_hold = false;
+                        pane.remote_cwd.clear();
+                        push_host_event("{\"type\":\"cwd\",\"path\":\"\"}".to_string());
                         pane.local_chars.clear();
                         pane.local_cursor = 0;
                         let prompt = format!(
@@ -2551,6 +2594,11 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                         active_idx = pos;
                         sync_active_pane(tabs[active_idx].active_pane);
+                        let cwd = tabs[active_idx].active_pane_ref().remote_cwd.clone();
+                        push_host_event(format!(
+                            "{{\"type\":\"cwd\",\"path\":\"{}\"}}",
+                            json_escape(&cwd)
+                        ));
                         needs_redraw = true;
                     }
                 }
@@ -2652,6 +2700,11 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         if hit != tab.active_pane && hit < tab.panes.len() {
                             tab.active_pane = hit;
                             sync_active_pane(hit);
+                            let cwd = tab.panes[hit].remote_cwd.clone();
+                            push_host_event(format!(
+                                "{{\"type\":\"cwd\",\"path\":\"{}\"}}",
+                                json_escape(&cwd)
+                            ));
                             switched = true;
                             needs_redraw = true;
                         }
@@ -2736,6 +2789,29 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                     let _ = reply.send(found);
+                }
+                EngineMsg::DetectTargetAt { x_px, y_px, reply } => {
+                    let mut found = String::new();
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
+                        if hit < tab.panes.len() {
+                            let pane = &mut tab.panes[hit];
+                            let (c, r) = pane.pixel_to_cell(
+                                x_px - rect.x as f32,
+                                y_px - rect.y as f32,
+                                &fonts,
+                            );
+                            found = pane.detect_target_at_cell(c, r);
+                        }
+                    }
+                    let _ = reply.send(found);
+                }
+                EngineMsg::GetActiveCwd(reply) => {
+                    let cwd = tabs
+                        .get(active_idx)
+                        .map(|t| t.active_pane_ref().remote_cwd.clone())
+                        .unwrap_or_default();
+                    let _ = reply.send(cwd);
                 }
                 EngineMsg::CopyVisibleText(reply_tx) => {
                     let mut text = String::new();
@@ -2960,12 +3036,24 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
             }
         }
 
-        // Drain Kitty OSC 52 (clipboard), OSC 99 (notify), and OSC 7770 (remote OMK) across panes
+        // Drain Kitty OSC 7 (CWD), OSC 52 (clipboard), OSC 99 (notify), and OSC 7770 (remote OMK) across panes
         let mut pending_remote_omk: Vec<String> = Vec::new();
-        for tab in &mut tabs {
-            for pane in &mut tab.panes {
+        for (t_idx, tab) in tabs.iter_mut().enumerate() {
+            let active_p = tab.active_pane;
+            for (p_idx, pane) in tab.panes.iter_mut().enumerate() {
                 for ev in pane.engine.take_osc_events() {
                     match ev {
+                        OscExtensionEvent::CwdChanged { path, .. } => {
+                            if pane.remote_cwd != path {
+                                pane.remote_cwd = path.clone();
+                                if t_idx == active_idx && p_idx == active_p {
+                                    push_host_event(format!(
+                                        "{{\"type\":\"cwd\",\"path\":\"{}\"}}",
+                                        json_escape(&path)
+                                    ));
+                                }
+                            }
+                        }
                         OscExtensionEvent::ClipboardSet(text) => {
                             push_host_event(format!(
                                 "{{\"type\":\"clipboard\",\"text\":\"{}\"}}",
@@ -3785,6 +3873,28 @@ pub fn detect_url_at(x_px: f64, y_px: f64) -> String {
         reply: tx,
     });
     rx.recv_timeout(Duration::from_millis(300))
+        .unwrap_or_default()
+}
+
+/// Detect either a URL or a file path / compiler error (`path:line:col`) at physical pixel `(xPx, yPx)`.
+#[napi]
+pub fn detect_target_at(x_px: f64, y_px: f64) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::DetectTargetAt {
+        x_px: x_px as f32,
+        y_px: y_px as f32,
+        reply: tx,
+    });
+    rx.recv_timeout(Duration::from_millis(300))
+        .unwrap_or_default()
+}
+
+/// Return the active pane's remote working directory reported via `OSC 7` (empty if unknown).
+#[napi]
+pub fn get_active_cwd() -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::GetActiveCwd(tx));
+    rx.recv_timeout(Duration::from_millis(200))
         .unwrap_or_default()
 }
 

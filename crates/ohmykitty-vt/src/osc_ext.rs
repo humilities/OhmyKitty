@@ -1,4 +1,5 @@
 //! Kitty-compatible OSC extensions parser:
+//! - **OSC 7**: Current Working Directory reporting (`ESC ] 7 ; file://<host><path> BEL/ST`)
 //! - **OSC 52**: Clipboard write (`ESC ] 52 ; c ; <base64> BEL/ST`) for remote vim/tmux/shell copy
 //! - **OSC 99**: Kitty Desktop Notifications (`ESC ] 99 ; <meta> ; <payload> BEL/ST`)
 //! - **OSC 7770**: OhmyKitty Remote Control (`ESC ] 7770 ; <omk-script> BEL/ST`)
@@ -8,12 +9,277 @@ use base64::Engine;
 /// Structured event extracted from Kitty/OhmyKitty OSC escape sequences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OscExtensionEvent {
+    /// Remote shell reported its current working directory (`OSC 7`).
+    CwdChanged { host: String, path: String },
     /// Remote program requested copying UTF-8 text into the host clipboard (`OSC 52`).
     ClipboardSet(String),
     /// Remote program sent a Kitty Desktop Notification (`OSC 99`).
     Notify { title: String, body: String },
     /// Remote script sent an OMK-IR control script (`OSC 7770`).
     RemoteOmk(String),
+}
+
+/// File path + optional compiler/stacktrace line & column detected in a terminal row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedPath {
+    pub path: String,
+    pub line: Option<u32>,
+    pub col: Option<u32>,
+}
+
+/// Percent-decode a UTF-8 URI path (`%20` -> ` `, `%E4%B8%AD` -> `中`).
+pub fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parse an `OSC 7` payload (`file://host/path`, `file:///path`, or raw `/path`) into `(host, decoded_path)`.
+pub fn decode_osc7_uri(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("file://")
+        .or_else(|| trimmed.strip_prefix("FILE://"))
+    {
+        let slash = rest.find('/')?;
+        let host = rest[..slash].to_string();
+        let decoded = percent_decode_utf8(&rest[slash..]);
+        if decoded.is_empty() {
+            return None;
+        }
+        return Some((host, decoded));
+    }
+    if trimmed.starts_with('/') {
+        return Some((String::new(), percent_decode_utf8(trimmed)));
+    }
+    None
+}
+
+fn looks_like_file_path(candidate: &str) -> bool {
+    if candidate.len() < 2
+        || candidate.starts_with("http://")
+        || candidate.starts_with("https://")
+        || candidate.contains("://")
+    {
+        return false;
+    }
+    if candidate.starts_with('/') || candidate.starts_with("~/") || candidate.starts_with("./") || candidate.starts_with("../") {
+        // Reject lone "/" or "//"
+        return candidate.chars().any(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    }
+    if candidate.contains('/') {
+        let parts: Vec<&str> = candidate.split('/').collect();
+        if parts.len() >= 2 && parts.iter().any(|p| !p.is_empty() && p.chars().any(|c| c.is_alphanumeric())) {
+            // Avoid matching fractions/ratios like "12/86" or dates like "12/16"
+            let all_numeric = parts
+                .iter()
+                .filter(|p| !p.is_empty())
+                .all(|p| p.chars().all(|c| c.is_ascii_digit()));
+            return !all_numeric;
+        }
+    }
+    // Single-segment filename with known code/config/doc extension
+    if let Some((_, ext)) = candidate.rsplit_once('.') {
+        let lower = ext.to_ascii_lowercase();
+        return matches!(
+            lower.as_str(),
+            "rs" | "ts"
+                | "ets"
+                | "tsx"
+                | "js"
+                | "jsx"
+                | "py"
+                | "go"
+                | "c"
+                | "cc"
+                | "cpp"
+                | "h"
+                | "hpp"
+                | "java"
+                | "kt"
+                | "swift"
+                | "sh"
+                | "bash"
+                | "zsh"
+                | "toml"
+                | "json"
+                | "json5"
+                | "yaml"
+                | "yml"
+                | "md"
+                | "tex"
+                | "txt"
+                | "log"
+                | "conf"
+                | "cfg"
+                | "ini"
+                | "env"
+                | "sql"
+                | "html"
+                | "css"
+                | "xml"
+                | "pdf"
+                | "docx"
+        );
+    }
+    false
+}
+
+/// Detect a file path (and optional `:line`, `:line:col`, `(line,col)`, or Python `, line N`)
+/// at character column `col` in a rendered terminal line.
+pub fn detect_path_at_col(row_str: &str, col: usize) -> Option<DetectedPath> {
+    let chars: Vec<char> = row_str.chars().collect();
+    if chars.is_empty() || col >= chars.len() {
+        return None;
+    }
+
+    // Locate whitespace-delimited token containing `col`
+    let mut idx = 0usize;
+    while idx < chars.len() {
+        while idx < chars.len() && chars[idx].is_whitespace() {
+            idx += 1;
+        }
+        let start = idx;
+        while idx < chars.len() && !chars[idx].is_whitespace() {
+            idx += 1;
+        }
+        if start <= col && col < idx {
+            let raw_token: String = chars[start..idx].iter().collect();
+            let rest_of_line: String = chars[idx..].iter().collect();
+            let cleaned = raw_token.trim_matches(|c: char| {
+                matches!(c, '"' | '\'' | '`' | '<' | '>' | '[' | ']' | '{' | '}' | ',' | ';' | ':')
+            });
+            if cleaned.is_empty() {
+                return None;
+            }
+
+            // 1. Check `path(line,col)` or `path(line)` format (e.g. TypeScript/MSBuild)
+            if let Some(open) = cleaned.rfind('(') {
+                if cleaned.ends_with(')') && open > 0 {
+                    let path_part = &cleaned[..open];
+                    let inside = &cleaned[open + 1..cleaned.len() - 1];
+                    let mut nums = inside.split(',');
+                    if let Some(Ok(l)) = nums.next().map(|s| s.trim().parse::<u32>()) {
+                        let c = nums.next().and_then(|s| s.trim().parse::<u32>().ok());
+                        if looks_like_file_path(path_part) {
+                            return Some(DetectedPath {
+                                path: path_part.to_string(),
+                                line: Some(l),
+                                col: c,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Strip outer parens for standard colon-separated formats
+            let token = cleaned.trim_matches(|c: char| matches!(c, '(' | ')' | ':'));
+            // 2. Check `path:line:col` or `path:line`
+            let mut path_part = token;
+            let mut line: Option<u32> = None;
+            let mut col_num: Option<u32> = None;
+
+            if let Some((before_last, last)) = path_part.rsplit_once(':') {
+                if let Ok(n1) = last.parse::<u32>() {
+                    if let Some((before_mid, mid)) = before_last.rsplit_once(':') {
+                        if let Ok(n0) = mid.parse::<u32>() {
+                            path_part = before_mid;
+                            line = Some(n0);
+                            col_num = Some(n1);
+                        } else {
+                            path_part = before_last;
+                            line = Some(n1);
+                        }
+                    } else {
+                        path_part = before_last;
+                        line = Some(n1);
+                    }
+                }
+            }
+
+            // 3. Check Python traceback style: `File "/app/main.py", line 42`
+            if line.is_none() {
+                let tail = rest_of_line.trim_start();
+                if let Some(after_kw) = tail.strip_prefix("line ") {
+                    let digits: String = after_kw.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(l) = digits.parse::<u32>() {
+                        line = Some(l);
+                    }
+                }
+            }
+
+            let path_part = path_part.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';'));
+            if looks_like_file_path(path_part) {
+                return Some(DetectedPath {
+                    path: path_part.to_string(),
+                    line,
+                    col: col_num,
+                });
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// Resolve a detected relative path against a pane's `OSC 7` remote working directory,
+/// collapsing `.` and `..` segments cleanly.
+pub fn resolve_remote_path(raw_path: &str, cwd: &str) -> String {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return cwd.to_string();
+    }
+    let combined = if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        // SFTP root `.` is the remote user's $HOME; return relative-to-home path if cwd isn't known
+        return rest.to_string();
+    } else if !cwd.is_empty() {
+        if cwd.ends_with('/') {
+            format!("{cwd}{trimmed}")
+        } else {
+            format!("{cwd}/{trimmed}")
+        }
+    } else {
+        trimmed.trim_start_matches("./").to_string()
+    };
+
+    let is_abs = combined.starts_with('/');
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in combined.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if !stack.is_empty() {
+                stack.pop();
+            }
+        } else {
+            stack.push(seg);
+        }
+    }
+    if is_abs {
+        format!("/{}", stack.join("/"))
+    } else {
+        stack.join("/")
+    }
 }
 
 /// Stateful stream scanner that extracts `OSC 52`, `OSC 99`, and `OSC 7770` while
@@ -132,6 +398,12 @@ impl OscExtensionParser {
         };
 
         match code {
+            "7" => {
+                if let Some((host, path)) = decode_osc7_uri(rest) {
+                    self.events.push(OscExtensionEvent::CwdChanged { host, path });
+                }
+                true
+            }
             "52" => {
                 // Format: 52 ; <selection> ; <base64>
                 if let Some((_sel, b64)) = rest.split_once(';') {
@@ -211,5 +483,48 @@ mod tests {
         let clean = p.filter_bytes(input);
         assert_eq!(clean, input);
         assert!(p.drain_events().is_empty());
+    }
+
+    #[test]
+    fn parses_osc7_cwd_with_percent_encoding_and_utf8() {
+        let mut p = OscExtensionParser::new();
+        let input = b"\x1b]7;file://ubuntu-dev/home/rugers/my%20app/%E4%B8%AD%E6%96%87\x07prompt$ ";
+        let clean = p.filter_bytes(input);
+        assert_eq!(clean, b"prompt$ ");
+        assert_eq!(
+            p.drain_events(),
+            vec![OscExtensionEvent::CwdChanged {
+                host: "ubuntu-dev".to_string(),
+                path: "/home/rugers/my app/中文".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn detects_compiler_error_paths_and_resolves_against_cwd() {
+        let rust_err = "  --> crates/ohmykitty-vt/src/lib.rs:128:14";
+        let hit = detect_path_at_col(rust_err, 12).expect("rust error path");
+        assert_eq!(hit.path, "crates/ohmykitty-vt/src/lib.rs");
+        assert_eq!(hit.line, Some(128));
+        assert_eq!(hit.col, Some(14));
+        assert_eq!(
+            resolve_remote_path(&hit.path, "/home/rugers/OhmyKitty"),
+            "/home/rugers/OhmyKitty/crates/ohmykitty-vt/src/lib.rs"
+        );
+
+        let ts_err = "Error at src/pages/Index.ets(407,22): type error";
+        let hit2 = detect_path_at_col(ts_err, 15).expect("ts error path");
+        assert_eq!(hit2.path, "src/pages/Index.ets");
+        assert_eq!(hit2.line, Some(407));
+        assert_eq!(hit2.col, Some(22));
+
+        let py_err = "  File \"/app/server.py\", line 89, in handle";
+        let hit3 = detect_path_at_col(py_err, 12).expect("python error path");
+        assert_eq!(hit3.path, "/app/server.py");
+        assert_eq!(hit3.line, Some(89));
+
+        // Must ignore URLs and numeric ratios like 12/86
+        assert!(detect_path_at_col("Visit https://example.com/a/b:80", 10).is_none());
+        assert!(detect_path_at_col("Matches 12/86 found", 9).is_none());
     }
 }

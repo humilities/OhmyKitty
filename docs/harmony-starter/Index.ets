@@ -27,6 +27,7 @@ import { ConnectionBanner } from '../components/session/ConnectionBanner';
 import { RecoverySheet } from '../components/session/RecoverySheet';
 import { OnboardingSheet } from '../components/session/OnboardingSheet';
 import { TmuxInspectResponse, TmuxPanel } from '../components/session/TmuxPanel';
+import { FileBrowser } from '../components/sftp/FileBrowser';
 import { FileEditor, SftpDocKind } from '../components/sftp/FileEditor';
 import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
 import { NewOutputBadge } from '../components/terminal/NewOutputBadge';
@@ -86,6 +87,16 @@ interface HostBridgeEvent {
   detail?: string;
   protocol?: string;
   reconnected?: boolean;
+  path?: string;
+}
+
+interface DetectedTargetResponse {
+  kind: 'url' | 'path';
+  url?: string;
+  path?: string;
+  resolvedPath?: string;
+  line?: number;
+  col?: number;
 }
 
 interface GridSizeResponse {
@@ -192,6 +203,7 @@ struct Index {
   // Local Multi-line Command & AI Prompt Editor + Encrypted Drafts (Sprint 1B)
   @State showCommandEditor: boolean = false;
   @State editorInitialText: string = '';
+  @State editorInitialMode: EditorInputMode = 'prompt';
   @State editorLockedTabId: number = 1;
   @State editorLockedPaneIdx: number = 0;
   @State editorLockedLabel: string = 'local · Pane 1';
@@ -242,6 +254,9 @@ struct Index {
   @State sftpPreviewReadOnly: boolean = false;
   @State sftpPreviewKind: SftpDocKind = 'text';
   @State sftpRecoveredDraft: string = '';
+  @State sftpJumpLine: number = 0;
+  @State activeCwd: string = '';
+  @State pendingPathTarget: DetectedTargetResponse | null = null;
   @State showOnboarding: boolean = false;
 
   // Snippet form state
@@ -824,6 +839,8 @@ struct Index {
               this.updateActiveTabSplit(mode, ratio);
             } else if (ev.type === 'unread' && typeof ev.lines === 'number') {
               this.unreadOutputLines = ev.lines;
+            } else if (ev.type === 'cwd' && typeof ev.path === 'string') {
+              this.activeCwd = ev.path;
             } else if (ev.type === 'pane' && typeof ev.index === 'number') {
               this.activePaneIdx = ev.index;
               this.syncActivePaneSearchState();
@@ -925,7 +942,10 @@ struct Index {
     return `${label} / Pane ${paneIdx + 1}`;
   }
 
-  private async openCommandEditor(): Promise<void> {
+  private async openCommandEditor(
+    appendSnippet: string = '',
+    modeOverride: EditorInputMode = 'prompt'
+  ): Promise<void> {
     const tabId = this.activeTabId;
     const paneIdx = ohmykitty.activePaneIndex();
     this.activePaneIdx = paneIdx;
@@ -934,10 +954,109 @@ struct Index {
     this.editorLockedLabel = this.formatPaneTarget(tabId, paneIdx);
     const key = DraftStore.paneKey(tabId, paneIdx);
     const saved = this.draftStore ? await this.draftStore.loadDraft(key) : '';
-    this.editorInitialText = saved;
+    if (appendSnippet.length > 0) {
+      this.editorInitialText = saved.length > 0 ? `${saved}\n${appendSnippet}` : appendSnippet;
+    } else {
+      this.editorInitialText = saved;
+    }
+    this.editorInitialMode = modeOverride;
     this.showConnectBar = false;
     this.hideKeyboard();
     this.showCommandEditor = true;
+  }
+
+  private shellQuotePath(rawPath: string): string {
+    return `'${rawPath.replace(/'/g, "'\\''")}'`;
+  }
+
+  private openTerminalAtDir(dirPath: string): void {
+    const clean = dirPath.trim();
+    if (!clean) {
+      return;
+    }
+    ohmykitty.sendInput(`cd ${this.shellQuotePath(clean)}\r`);
+    this.showConnectBar = false;
+    this.pendingPathTarget = null;
+    this.showToast(`终端已切换至 ${clean}`);
+  }
+
+  private insertPathIntoTerminal(fullPath: string): void {
+    const clean = fullPath.trim();
+    if (!clean) {
+      return;
+    }
+    const quoted = /[\s"'$`\\()&|;<>]/.test(clean) ? this.shellQuotePath(clean) : clean;
+    ohmykitty.sendInput(`${quoted} `);
+    this.showConnectBar = false;
+    this.pendingPathTarget = null;
+    this.showToast('已插入路径到终端');
+  }
+
+  private resolveTargetFullPath(target: DetectedTargetResponse): string {
+    const resolved = (target.resolvedPath ?? '').trim();
+    const raw = (target.path ?? '').trim();
+    if (resolved.startsWith('/')) {
+      return resolved;
+    }
+    if (this.activeCwd.startsWith('/')) {
+      return this.joinRemotePath(this.activeCwd, resolved || raw);
+    }
+    if (this.sftpPath.startsWith('/')) {
+      return this.joinRemotePath(this.sftpPath, resolved || raw);
+    }
+    return resolved || raw;
+  }
+
+  private async openRemotePathInSftp(fullPath: string, jumpLine: number): Promise<void> {
+    this.pendingPathTarget = null;
+    if (this.activeConnState !== 'connected') {
+      this.showToast('请先连接 SSH/Mosh 主机以预览远端文件');
+      return;
+    }
+    const baseName = fullPath.split('/').pop() ?? fullPath;
+    const ext = this.fileExtension(baseName);
+    const nativeMime = this.nativePreviewMimeType(ext);
+    if (nativeMime.length > 0) {
+      this.openNativePreview(fullPath, baseName, nativeMime);
+      return;
+    }
+    this.sftpBusy = true;
+    try {
+      const raw = ohmykitty.sftpReadFile(fullPath);
+      const res = JSON.parse(raw) as SftpReadResponse;
+      if (res.ok) {
+        const content = res.content ?? '';
+        const kind: SftpDocKind =
+          (ext === 'md' || ext === 'markdown') ? 'markdown' :
+          (ext === 'tex' || ext === 'latex') ? 'latex' : 'text';
+        const draftKey = this.sftpDraftKeyFor(fullPath);
+        const draft = this.draftStore ? await this.draftStore.loadDraft(draftKey) : '';
+        this.sftpPreviewContent = content;
+        this.sftpPreviewMtime = res.mtime ?? 0;
+        this.sftpPreviewHash = res.hash ?? '';
+        this.sftpPreviewReadOnly = res.readOnly === true;
+        this.sftpPreviewKind = kind;
+        this.sftpRecoveredDraft = draft;
+        this.sftpJumpLine = jumpLine;
+        this.sftpPreviewPath = fullPath;
+        this.sftpBusy = false;
+        return;
+      }
+      // If reading as a file failed, try opening it as a remote directory in SFTP!
+      const dirRaw = ohmykitty.sftpListDir(fullPath);
+      const dirRes = JSON.parse(dirRaw) as SftpListResponse;
+      if (dirRes.ok) {
+        this.sftpPath = dirRes.path ?? fullPath;
+        this.sftpEntries = dirRes.entries ?? [];
+        this.drawerTab = 'sftp';
+        this.showConnectBar = true;
+      } else {
+        this.showToast(`无法打开 ${fullPath}（文件不存在或无权限）`);
+      }
+    } catch (_) {
+      this.showToast('远端路径打开失败');
+    }
+    this.sftpBusy = false;
   }
 
   private setDraftPrivacy(mode: DraftStorageMode): void {
@@ -1333,6 +1452,7 @@ struct Index {
         this.sftpPreviewReadOnly = res.readOnly === true;
         this.sftpPreviewKind = kind;
         this.sftpRecoveredDraft = draft;
+        this.sftpJumpLine = 0;
         this.sftpPreviewPath = full;
       } else {
         this.statusNotice = res.error ?? 'SFTP 读取失败';
@@ -1902,17 +2022,31 @@ struct Index {
                   }
                 })
             ),
-            // Double-tap a URL (http:// or https://) to open in browser, OR send SGR double-click to Neovim!
+            // Double-tap a URL (open browser), file/error path:line (preview/jump/AI), or SGR double-click in Neovim!
             TapGesture({ count: 2 })
               .onAction((event: GestureEvent) => {
                 const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
                 if (finger) {
                   const xPx = this.getUIContext().vp2px(finger.localX);
                   const yPx = this.getUIContext().vp2px(finger.localY);
-                  const url = ohmykitty.detectUrlAt(xPx, yPx);
-                  if (url.length > 0) {
-                    this.openExternalUrl(url);
-                  } else if (ohmykitty.sendMouseTap(xPx, yPx, true)) {
+                  const rawTarget = ohmykitty.detectTargetAt(xPx, yPx);
+                  if (rawTarget.length > 0) {
+                    try {
+                      const target = JSON.parse(rawTarget) as DetectedTargetResponse;
+                      if (target.kind === 'url' && target.url) {
+                        this.openExternalUrl(target.url);
+                        return;
+                      }
+                      if (target.kind === 'path' && target.path) {
+                        this.pendingPathTarget = target;
+                        this.hideKeyboard();
+                        return;
+                      }
+                    } catch (_) {
+                      // fallback below
+                    }
+                  }
+                  if (ohmykitty.sendMouseTap(xPx, yPx, true)) {
                     // Neovim / TUI consumed the SGR double-click (opens file in Explorer, selects word, etc.)
                   } else {
                     ohmykitty.focusPaneAt(xPx, yPx);
@@ -2384,6 +2518,24 @@ struct Index {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
 
+            if (this.activeCwd.length > 0) {
+              Button(`📁 ${this.activeCwd.split('/').pop() || '/'}`, {
+                type: ButtonType.Normal,
+                stateEffect: false
+              })
+                .height(26)
+                .padding({ left: 7, right: 7 })
+                .fontSize(10)
+                .fontFamily('monospace')
+                .fontColor('#94E2D5')
+                .backgroundColor('#18292E')
+                .border({ width: 1, color: '#2F555D', radius: 7 })
+                .onClick(() => {
+                  this.drawerTab = 'sftp';
+                  this.loadSftpDir(this.activeCwd);
+                })
+            }
+
             if (this.activeTab()?.lastHost) {
               Button('Reconn', { type: ButtonType.Normal })
                 .height(26)
@@ -2614,7 +2766,13 @@ struct Index {
               .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => {
                 this.drawerTab = 'sftp';
-                if (this.sftpEntries.length === 0) {
+                const cwd = this.activeCwd || ohmykitty.getActiveCwd();
+                if (cwd.length > 0 && cwd !== this.activeCwd) {
+                  this.activeCwd = cwd;
+                }
+                if (cwd.length > 0 && (this.sftpEntries.length === 0 || this.sftpPath === '.')) {
+                  this.loadSftpDir(cwd);
+                } else if (this.sftpEntries.length === 0) {
                   this.loadSftpDir(this.sftpPath);
                 }
               })
@@ -3033,87 +3191,26 @@ struct Index {
             })
           }
 
-          // TAB 3: SFTP REMOTE FILE BROWSER
+          // TAB 3: SFTP REMOTE FILE BROWSER (Modular FileBrowser with OSC 7 & Bidirectional Actions)
           if (this.drawerTab === 'sftp') {
-            Column({ space: 8 }) {
-              Row({ space: 6 }) {
-                Button('..', { type: ButtonType.Normal })
-                  .height(28)
-                  .padding({ left: 10, right: 10 })
-                  .fontSize(11)
-                  .fontFamily('monospace')
-                  .fontColor('#CDD6F4')
-                  .backgroundColor('#161724')
-                  .border({ width: 1, color: '#2A2C3E', radius: 7 })
-                  .onClick(() => this.loadSftpDir(this.parentRemotePath(this.sftpPath)))
-
-                Text(this.sftpPath)
-                  .fontColor('#BAC2DE')
-                  .fontSize(11)
-                  .fontFamily('monospace')
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-
-                Button(this.sftpBusy ? '...' : $r('app.string.btn_reload'), { type: ButtonType.Normal })
-                  .height(28)
-                  .padding({ left: 10, right: 10 })
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#11111B')
-                  .backgroundColor('#89B4FA')
-                  .borderRadius(7)
-                  .onClick(() => this.loadSftpDir(this.sftpPath))
-              }
-              .width('100%')
-
-              if (this.sftpEntries.length === 0) {
-                Text('Connect SSH or Mosh and tap Reload to browse PDF, DOCX, MD, LaTeX & code.')
-                  .fontColor('#6C7086')
-                  .fontSize(11)
-                  .padding(12)
-              } else {
-                Scroll() {
-                  Column({ space: 4 }) {
-                    ForEach(this.sftpEntries, (entry: SftpEntryInfo) => {
-                      Row({ space: 8 }) {
-                        Text(this.sftpBadge(entry))
-                          .fontColor(this.sftpBadgeColor(entry))
-                          .fontSize(10)
-                          .fontWeight(FontWeight.Bold)
-                          .fontFamily('monospace')
-                          .width(26)
-
-                        Text(entry.name)
-                          .fontColor(entry.isDir ? '#89B4FA' : '#E2E8F8')
-                          .fontSize(12)
-                          .fontFamily('monospace')
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .layoutWeight(1)
-
-                        if (!entry.isDir) {
-                          Text(this.formatBytes(entry.size))
-                            .fontColor('#6C7086')
-                            .fontSize(10)
-                            .fontFamily('monospace')
-                        }
-                      }
-                      .width('100%')
-                      .padding({ left: 9, right: 9, top: 7, bottom: 7 })
-                      .backgroundColor('#161724')
-                      .border({ width: 1, color: '#26283A', radius: 7 })
-                      .onClick(() => this.openSftpEntry(entry))
-                    })
-                  }
-                }
-                .constraintSize({ maxHeight: 210 })
-              }
-            }
-            .width('100%')
-            .padding(10)
-            .backgroundColor('#1B1C2A')
-            .border({ width: 1, color: '#282A3D', radius: 12 })
+            FileBrowser({
+              currentPath: this.sftpPath,
+              terminalCwd: this.activeCwd,
+              entries: this.sftpEntries,
+              busy: this.sftpBusy,
+              isRemoteConnected: this.activeConnState === 'connected',
+              onNavigate: (path: string) => this.loadSftpDir(path),
+              onOpenEntry: (entry: SftpEntryInfo) => {
+                this.openSftpEntry(entry);
+              },
+              onOpenTerminalHere: (dirPath: string) => this.openTerminalAtDir(dirPath),
+              onCopyPath: (fullPath: string) => this.copyTextToClipboard(fullPath, '已复制远端完整路径'),
+              onInsertToTerminal: (fullPath: string) => this.insertPathIntoTerminal(fullPath),
+              onInsertToAiEditor: (fullPath: string) => {
+                this.openCommandEditor(`@${fullPath} `, 'prompt');
+              },
+              onDownloadFile: (fullPath: string) => this.downloadPreviewFile(fullPath),
+            })
           }
 
           // TAB 3: SNIPPETS
@@ -3612,6 +3709,7 @@ struct Index {
           readOnly: this.sftpPreviewReadOnly,
           docKind: this.sftpPreviewKind,
           recoveredDraft: this.sftpRecoveredDraft,
+          jumpToLine: this.sftpJumpLine,
           isLandscape: this.isLandscape,
           canvasHeightVp: this.canvasHeightVp,
           onDraftSave: (text: string) => {
@@ -3631,6 +3729,11 @@ struct Index {
             const name = path.split('/').pop() ?? 'file.txt';
             this.openNativePreview(path, name, 'text/plain');
           },
+          onAskAiLine: (promptText: string) => {
+            this.sftpPreviewPath = '';
+            this.sftpJumpLine = 0;
+            this.openCommandEditor(promptText, 'prompt');
+          },
           onToast: (msg: string) => {
             this.showToast(msg);
           },
@@ -3638,8 +3741,129 @@ struct Index {
             this.sftpPreviewPath = '';
             this.sftpPreviewContent = '';
             this.sftpRecoveredDraft = '';
+            this.sftpJumpLine = 0;
           }
         })
+      }
+
+      // Terminal Path / Compiler Error Line Quick Action Card (Sprint 3B)
+      if (this.pendingPathTarget !== null) {
+        Column({ space: 10 }) {
+          Row({ space: 6 }) {
+            Text(
+              (this.pendingPathTarget.line ?? 0) > 0
+                ? `🎯 检测到报错路径 · 第 ${this.pendingPathTarget.line} 行`
+                : '📄 检测到终端文件路径'
+            )
+              .fontColor((this.pendingPathTarget.line ?? 0) > 0 ? '#FAB387' : '#94E2D5')
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .layoutWeight(1)
+            Button('✕', { type: ButtonType.Normal, stateEffect: false })
+              .width(24)
+              .height(24)
+              .padding(0)
+              .fontSize(11)
+              .fontColor('#9399B2')
+              .backgroundColor('#242638')
+              .borderRadius(6)
+              .onClick(() => {
+                this.pendingPathTarget = null;
+              })
+          }
+          .width('100%')
+
+          Text(
+            `${this.resolveTargetFullPath(this.pendingPathTarget)}${(this.pendingPathTarget.line ?? 0) > 0 ? `:${this.pendingPathTarget.line}` : ''}`
+          )
+            .fontColor('#E2E8F8')
+            .fontSize(11)
+            .fontFamily('monospace')
+            .width('100%')
+            .padding(8)
+            .backgroundColor('#11121B')
+            .border({ width: 1, color: '#282A3D', radius: 8 })
+
+          Row({ space: 6 }) {
+            Button(
+              (this.pendingPathTarget.line ?? 0) > 0 ? 'SFTP 定位此行' : 'SFTP 预览/打开',
+              { type: ButtonType.Normal, stateEffect: false }
+            )
+              .layoutWeight(1)
+              .height(32)
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#11111B')
+              .backgroundColor('#89B4FA')
+              .borderRadius(8)
+              .onClick(() => {
+                if (this.pendingPathTarget) {
+                  const full = this.resolveTargetFullPath(this.pendingPathTarget);
+                  const line = this.pendingPathTarget.line ?? 0;
+                  this.openRemotePathInSftp(full, line);
+                }
+              })
+
+            Button('插入 AI 编辑框', { type: ButtonType.Normal, stateEffect: false })
+              .layoutWeight(1)
+              .height(32)
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#11111B')
+              .backgroundColor('#CBA6F7')
+              .borderRadius(8)
+              .onClick(() => {
+                if (this.pendingPathTarget) {
+                  const full = this.resolveTargetFullPath(this.pendingPathTarget);
+                  const line = this.pendingPathTarget.line ?? 0;
+                  const ref = line > 0 ? `${full}:${line}` : full;
+                  this.pendingPathTarget = null;
+                  this.openCommandEditor(`@${ref} `, 'prompt');
+                }
+              })
+          }
+          .width('100%')
+
+          Row({ space: 6 }) {
+            Button('复制完整路径', { type: ButtonType.Normal, stateEffect: false })
+              .layoutWeight(1)
+              .height(28)
+              .fontSize(10)
+              .fontColor('#CDD6F4')
+              .backgroundColor('#242638')
+              .borderRadius(7)
+              .onClick(() => {
+                if (this.pendingPathTarget) {
+                  const full = this.resolveTargetFullPath(this.pendingPathTarget);
+                  this.pendingPathTarget = null;
+                  this.copyTextToClipboard(full, '已复制路径');
+                }
+              })
+
+            Button('cd 到所在目录', { type: ButtonType.Normal, stateEffect: false })
+              .layoutWeight(1)
+              .height(28)
+              .fontSize(10)
+              .fontColor('#94E2D5')
+              .backgroundColor('#18292E')
+              .border({ width: 1, color: '#2F555D', radius: 7 })
+              .onClick(() => {
+                if (this.pendingPathTarget) {
+                  const full = this.resolveTargetFullPath(this.pendingPathTarget);
+                  const dir = full.includes('/') ? this.parentRemotePath(full) : '.';
+                  this.openTerminalAtDir(dir);
+                }
+              })
+          }
+          .width('100%')
+        }
+        .width('90%')
+        .constraintSize({ maxWidth: 460 })
+        .margin({ top: this.isLandscape ? 36 : 90 })
+        .padding(12)
+        .backgroundColor('#FA181825')
+        .border({ width: 1.5, color: '#45475A', radius: 13 })
+        .shadow({ radius: 22, color: '#AA000000', offsetX: 0, offsetY: 8 })
       }
 
       // Custom kitty.conf Theme Importer Modal
@@ -3698,6 +3922,7 @@ struct Index {
       if (this.showCommandEditor) {
         CommandEditor({
           initialText: this.editorInitialText,
+          initialMode: this.editorInitialMode,
           lockedTabId: this.editorLockedTabId,
           lockedPaneIdx: this.editorLockedPaneIdx,
           lockedTargetLabel: this.editorLockedLabel,

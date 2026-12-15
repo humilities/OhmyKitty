@@ -18,7 +18,9 @@ use alacritty_terminal::vte::ansi::{self, Color, NamedColor};
 pub use kitty_graphics::{InlineImage, KittyGraphicsParser};
 pub use kitty_keyboard::{KeyModifiers, encode_key_csi_u, encode_special_key};
 pub use omk_lang::{CompileError, OmkOp, OmkProgram, compile_omk};
-pub use osc_ext::{OscExtensionEvent, OscExtensionParser};
+pub use osc_ext::{
+    DetectedPath, OscExtensionEvent, OscExtensionParser, detect_path_at_col, resolve_remote_path,
+};
 pub use search::{SearchHighlightSpan, SearchSummary};
 
 /// Terminal dimensions in cells.

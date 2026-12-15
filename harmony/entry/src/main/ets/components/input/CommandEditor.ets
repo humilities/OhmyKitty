@@ -7,6 +7,7 @@ export type EditorInputMode = 'command' | 'prompt' | 'raw';
 @Component
 export struct CommandEditor {
   @Prop initialText: string = '';
+  @Prop initialMode: EditorInputMode = 'prompt';
   @Prop lockedTabId: number = 1;
   @Prop lockedPaneIdx: number = 0;
   @Prop lockedTargetLabel: string = 'local · Pane 1';
@@ -43,6 +44,7 @@ export struct CommandEditor {
 
   aboutToAppear(): void {
     this.text = this.initialText;
+    this.editorMode = this.initialMode;
     this.undoStack = [];
     this.redoStack = [];
     this.draftSavedHint = this.initialText.length > 0 && this.draftMode !== 'off';

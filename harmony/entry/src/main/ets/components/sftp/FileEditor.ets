@@ -27,6 +27,12 @@ interface DiffLine {
   text: string;
 }
 
+interface LineSnippetItem {
+  lineNum: number;
+  text: string;
+  isTarget: boolean;
+}
+
 @Component
 export struct FileEditor {
   @Prop remotePath: string = '';
@@ -36,6 +42,7 @@ export struct FileEditor {
   @Prop readOnly: boolean = false;
   @Prop docKind: SftpDocKind = 'text';
   @Prop recoveredDraft: string = '';
+  @Prop jumpToLine: number = 0;
   @Prop isLandscape: boolean = false;
   @Prop canvasHeightVp: number = 400;
 
@@ -68,6 +75,7 @@ export struct FileEditor {
   onDraftClear: () => void = () => {};
   onDownload: (path: string) => void = () => {};
   onOpenNative: (path: string) => void = () => {};
+  onAskAiLine: (promptText: string) => void = () => {};
   onToast: (msg: string) => void = () => {};
   onClose: () => void = () => {};
 
@@ -111,6 +119,28 @@ export struct FileEditor {
     const d = new Date(sec * 1000);
     const pad = (n: number): string => n < 10 ? `0${n}` : `${n}`;
     return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  private getJumpLineContext(): LineSnippetItem[] {
+    if (this.jumpToLine <= 0) {
+      return [];
+    }
+    const lines = this.content.replace(/\r\n/g, '\n').split('\n');
+    if (lines.length === 0) {
+      return [];
+    }
+    const targetIdx = Math.min(lines.length - 1, Math.max(0, this.jumpToLine - 1));
+    const start = Math.max(0, targetIdx - 2);
+    const end = Math.min(lines.length - 1, targetIdx + 2);
+    const items: LineSnippetItem[] = [];
+    for (let i = start; i <= end; i++) {
+      items.push({
+        lineNum: i + 1,
+        text: lines[i],
+        isTarget: i === targetIdx,
+      });
+    }
+    return items;
   }
 
   private computeSimpleDiff(remoteText: string, localText: string): DiffLine[] {
@@ -489,6 +519,59 @@ export struct FileEditor {
           .onClick(() => this.handleCloseClick())
       }
       .width('100%')
+
+      // Error / Target Line Context Banner (Sprint 3B: jumped from terminal error path:line)
+      if (this.jumpToLine > 0) {
+        Column({ space: 4 }) {
+          Row({ space: 6 }) {
+            Text(`🎯 已定位到第 ${this.jumpToLine} 行`)
+              .fontColor('#FAB387')
+              .fontSize(11)
+              .fontWeight(FontWeight.Bold)
+              .layoutWeight(1)
+            Button('问 AI 修复此行', { type: ButtonType.Normal, stateEffect: false })
+              .height(22)
+              .padding({ left: 8, right: 8 })
+              .fontSize(10)
+              .fontColor('#11111B')
+              .backgroundColor('#CBA6F7')
+              .borderRadius(6)
+              .onClick(() => {
+                const ctxLines = this.getJumpLineContext()
+                  .map((it): string => `${it.lineNum}: ${it.text}`)
+                  .join('\n');
+                this.onAskAiLine(`请帮我分析并修复 ${this.remotePath}:${this.jumpToLine} 附近的问题：\n\`\`\`\n${ctxLines}\n\`\`\`\n`);
+              })
+          }
+          .width('100%')
+
+          ForEach(this.getJumpLineContext(), (it: LineSnippetItem) => {
+            Row({ space: 6 }) {
+              Text(`${it.lineNum}`)
+                .fontColor(it.isTarget ? '#FAB387' : '#6C7086')
+                .fontSize(10)
+                .fontFamily('monospace')
+                .width(34)
+                .textAlign(TextAlign.End)
+              Text(it.text.length > 0 ? it.text : ' ')
+                .fontColor(it.isTarget ? '#FCE8D5' : '#A6ADC8')
+                .fontSize(10)
+                .fontFamily('monospace')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+            .backgroundColor(it.isTarget ? '#382520' : Color.Transparent)
+            .borderRadius(4)
+          }, (it: LineSnippetItem) => `jmp_${it.lineNum}`)
+        }
+        .width('100%')
+        .padding(8)
+        .backgroundColor('#1A1826')
+        .border({ width: 1, color: '#5A3A2E', radius: 8 })
+      }
 
       // Local Draft Recovery Banner
       if (this.showDraftOffer) {
