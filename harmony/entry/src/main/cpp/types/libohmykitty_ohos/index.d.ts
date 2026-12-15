@@ -138,6 +138,9 @@ export declare function sftpListDir(path: string): string
 
 export declare function sftpReadFile(path: string): string
 
+/** Conflict-checked, atomic-write SFTP save (checks `expectedMtime` + FNV-1a `expectedHash`). */
+export declare function sftpSaveFileSafe(remotePath: string, content: string, expectedMtime: number | undefined | null, expectedHash: string | undefined | null, forceOverwrite: boolean): string
+
 export declare function sftpUploadText(remotePath: string, content: string): string
 
 /** Split the active tab into 2 independent panes (`vertical=true` side-by-side, `false` top/bottom). */

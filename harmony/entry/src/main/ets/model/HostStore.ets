@@ -35,6 +35,7 @@ const KITTY_CONF_KEY = 'custom_kitty_conf';
 const ORIENTATION_MODE_KEY = 'orientation_mode';
 const LAST_LANDSCAPE_KEY = 'last_landscape_state';
 const DRAFT_PRIVACY_KEY = 'draft_privacy_mode';
+const ONBOARDING_SEEN_KEY = 'onboarding_seen_v1';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -231,6 +232,23 @@ export class HostStore {
   public setDraftPrivacyMode(mode: DraftPrivacyMode): void {
     try {
       this.pref.putSync(DRAFT_PRIVACY_KEY, mode);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public hasSeenOnboarding(): boolean {
+    try {
+      return this.pref.getSync(ONBOARDING_SEEN_KEY, false) as boolean;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  public markOnboardingSeen(): void {
+    try {
+      this.pref.putSync(ONBOARDING_SEEN_KEY, true);
       this.pref.flush();
     } catch (_) {
       // ignore

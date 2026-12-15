@@ -24,6 +24,8 @@ import { BroadcastBanner } from '../components/session/BroadcastBanner';
 import { EnvironmentBadge } from '../components/session/EnvironmentBadge';
 import { ConnectionBanner } from '../components/session/ConnectionBanner';
 import { RecoverySheet } from '../components/session/RecoverySheet';
+import { OnboardingSheet } from '../components/session/OnboardingSheet';
+import { FileEditor, SftpDocKind } from '../components/sftp/FileEditor';
 import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
 import { NewOutputBadge } from '../components/terminal/NewOutputBadge';
 import {
@@ -129,6 +131,10 @@ interface SftpListResponse {
 interface SftpReadResponse {
   ok: boolean;
   content?: string;
+  size?: number;
+  mtime?: number;
+  hash?: string;
+  readOnly?: boolean;
   error?: string;
 }
 
@@ -136,13 +142,6 @@ interface SftpTransferResponse {
   ok: boolean;
   bytes?: number;
   error?: string;
-}
-
-type SftpDocKind = 'text' | 'markdown' | 'latex';
-
-interface RichDocBlock {
-  kind: 'h1' | 'h2' | 'h3' | 'code' | 'math' | 'quote' | 'bullet' | 'meta' | 'para';
-  text: string;
 }
 
 type DrawerTab = 'hosts' | 'sftp' | 'snippets' | 'forward' | 'style';
@@ -226,15 +225,18 @@ struct Index {
   @State canvasHeightVp: number = 360;
   @State isLandscape: boolean = true;
 
-  // SFTP browser state
+  // SFTP browser & conflict-safe editor state (Sprint 2B)
   @State sftpPath: string = '.';
   @State sftpEntries: SftpEntryInfo[] = [];
   @State sftpBusy: boolean = false;
   @State sftpPreviewPath: string = '';
   @State sftpPreviewContent: string = '';
+  @State sftpPreviewMtime: number = 0;
+  @State sftpPreviewHash: string = '';
+  @State sftpPreviewReadOnly: boolean = false;
   @State sftpPreviewKind: SftpDocKind = 'text';
-  @State sftpPreviewEditMode: boolean = false;
-  @State sftpDocBlocks: RichDocBlock[] = [];
+  @State sftpRecoveredDraft: string = '';
+  @State showOnboarding: boolean = false;
 
   // Snippet form state
   @State newSnippetLabel: string = '';
@@ -357,6 +359,9 @@ struct Index {
             this.recoverySavedAt = savedWs.savedAt;
             this.showRecoverySheet = true;
           }
+        }
+        if (!this.showRecoverySheet && !this.hostStore.hasSeenOnboarding() && this.savedHosts.length === 0) {
+          this.showOnboarding = true;
         }
         if (this.activeTheme === 'custom' && this.customKittyConf.length > 0) {
           ohmykitty.applyKittyConf(this.customKittyConf);
@@ -1242,227 +1247,11 @@ struct Index {
     return '#6C7086';
   }
 
-  private stripLatexInline(raw: string): string {
-    return raw
-      .replace(/\\textbf\{([^}]*)\}/g, '$1')
-      .replace(/\\textit\{([^}]*)\}/g, '$1')
-      .replace(/\\emph\{([^}]*)\}/g, '$1')
-      .replace(/\\texttt\{([^}]*)\}/g, '`$1`')
-      .replace(/\\cite\{([^}]*)\}/g, '[$1]')
-      .replace(/\\ref\{([^}]*)\}/g, '[$1]')
-      .replace(/\\label\{[^}]*\}/g, '')
-      .replace(/\\\\\s*$/g, '')
-      .trim();
-  }
-
-  private parseRichDocBlocks(src: string, kind: SftpDocKind): RichDocBlock[] {
-    const blocks: RichDocBlock[] = [];
-    const lines = src.replace(/\r\n/g, '\n').split('\n');
-    if (kind === 'markdown') {
-      let inCode = false;
-      let codeBuf: string[] = [];
-      let inMath = false;
-      let mathBuf: string[] = [];
-      let paraBuf: string[] = [];
-      const flushPara = () => {
-        if (paraBuf.length > 0) {
-          blocks.push({ kind: 'para', text: paraBuf.join(' ').trim() });
-          paraBuf = [];
-        }
-      };
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const trimmed = line.trim();
-        if (inCode) {
-          if (trimmed.startsWith('```')) {
-            blocks.push({ kind: 'code', text: codeBuf.join('\n') });
-            codeBuf = [];
-            inCode = false;
-          } else {
-            codeBuf.push(line);
-          }
-          continue;
-        }
-        if (inMath) {
-          if (trimmed.startsWith('$$')) {
-            blocks.push({ kind: 'math', text: mathBuf.join('\n') });
-            mathBuf = [];
-            inMath = false;
-          } else {
-            mathBuf.push(line);
-          }
-          continue;
-        }
-        if (trimmed.startsWith('```')) {
-          flushPara();
-          inCode = true;
-          continue;
-        }
-        if (trimmed === '$$') {
-          flushPara();
-          inMath = true;
-          continue;
-        }
-        if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) {
-          flushPara();
-          blocks.push({ kind: 'math', text: trimmed.slice(2, -2).trim() });
-          continue;
-        }
-        if (trimmed.length === 0) {
-          flushPara();
-          continue;
-        }
-        if (trimmed.startsWith('# ')) {
-          flushPara();
-          blocks.push({ kind: 'h1', text: trimmed.slice(2).trim() });
-        } else if (trimmed.startsWith('## ')) {
-          flushPara();
-          blocks.push({ kind: 'h2', text: trimmed.slice(3).trim() });
-        } else if (trimmed.startsWith('### ')) {
-          flushPara();
-          blocks.push({ kind: 'h3', text: trimmed.slice(4).trim() });
-        } else if (trimmed.startsWith('> ')) {
-          flushPara();
-          blocks.push({ kind: 'quote', text: trimmed.slice(2).trim() });
-        } else if (/^[-*+]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
-          flushPara();
-          blocks.push({ kind: 'bullet', text: trimmed.replace(/^[-*+]\s+/, '• ') });
-        } else {
-          paraBuf.push(trimmed.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1'));
-        }
-      }
-      if (inCode && codeBuf.length > 0) {
-        blocks.push({ kind: 'code', text: codeBuf.join('\n') });
-      }
-      if (inMath && mathBuf.length > 0) {
-        blocks.push({ kind: 'math', text: mathBuf.join('\n') });
-      }
-      flushPara();
-      return blocks;
-    }
-
-    if (kind === 'latex') {
-      let inMath = false;
-      let mathEnd = '';
-      let mathBuf: string[] = [];
-      let inCode = false;
-      let codeBuf: string[] = [];
-      let paraBuf: string[] = [];
-      const flushPara = () => {
-        if (paraBuf.length > 0) {
-          const cleaned = this.stripLatexInline(paraBuf.join(' '));
-          if (cleaned.length > 0) {
-            blocks.push({ kind: 'para', text: cleaned });
-          }
-          paraBuf = [];
-        }
-      };
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const trimmed = line.trim();
-        if (inCode) {
-          if (trimmed.includes('\\end{verbatim}') || trimmed.includes('\\end{lstlisting}')) {
-            blocks.push({ kind: 'code', text: codeBuf.join('\n') });
-            codeBuf = [];
-            inCode = false;
-          } else {
-            codeBuf.push(line);
-          }
-          continue;
-        }
-        if (inMath) {
-          if (trimmed.includes(mathEnd)) {
-            const before = trimmed.split(mathEnd)[0].trim();
-            if (before.length > 0) {
-              mathBuf.push(before);
-            }
-            blocks.push({ kind: 'math', text: mathBuf.join('\n').trim() });
-            mathBuf = [];
-            inMath = false;
-          } else {
-            mathBuf.push(line);
-          }
-          continue;
-        }
-        if (trimmed.length === 0 || trimmed.startsWith('%')) {
-          flushPara();
-          continue;
-        }
-        if (trimmed.startsWith('\\begin{verbatim}') || trimmed.startsWith('\\begin{lstlisting}')) {
-          flushPara();
-          inCode = true;
-          continue;
-        }
-        const envMatch = trimmed.match(/^\\begin\{(equation\*?|align\*?|gather\*?|math)\}/);
-        if (envMatch) {
-          flushPara();
-          inMath = true;
-          mathEnd = `\\end{${envMatch[1]}}`;
-          continue;
-        }
-        if (trimmed.startsWith('\\[') || trimmed === '$$') {
-          flushPara();
-          const endTok = trimmed.startsWith('\\[') ? '\\]' : '$$';
-          if (trimmed.length > 4 && trimmed.endsWith(endTok)) {
-            blocks.push({ kind: 'math', text: trimmed.slice(2, -2).trim() });
-          } else {
-            inMath = true;
-            mathEnd = endTok;
-          }
-          continue;
-        }
-        const titleMatch = trimmed.match(/^\\title\{(.+)\}/);
-        if (titleMatch) {
-          flushPara();
-          blocks.push({ kind: 'h1', text: this.stripLatexInline(titleMatch[1]) });
-          continue;
-        }
-        const authorMatch = trimmed.match(/^\\author\{(.+)\}/);
-        if (authorMatch) {
-          flushPara();
-          blocks.push({ kind: 'meta', text: `Author: ${this.stripLatexInline(authorMatch[1])}` });
-          continue;
-        }
-        const secMatch = trimmed.match(/^\\section\*?\{(.+)\}/);
-        if (secMatch) {
-          flushPara();
-          blocks.push({ kind: 'h1', text: this.stripLatexInline(secMatch[1]) });
-          continue;
-        }
-        const subMatch = trimmed.match(/^\\subsection\*?\{(.+)\}/);
-        if (subMatch) {
-          flushPara();
-          blocks.push({ kind: 'h2', text: this.stripLatexInline(subMatch[1]) });
-          continue;
-        }
-        const subsubMatch = trimmed.match(/^\\subsubsection\*?\{(.+)\}/);
-        if (subsubMatch) {
-          flushPara();
-          blocks.push({ kind: 'h3', text: this.stripLatexInline(subsubMatch[1]) });
-          continue;
-        }
-        if (trimmed.startsWith('\\item')) {
-          flushPara();
-          blocks.push({ kind: 'bullet', text: `• ${this.stripLatexInline(trimmed.slice(5))}` });
-          continue;
-        }
-        if (/^\\(documentclass|usepackage|begin\{document\}|end\{document\}|maketitle|begin\{itemize\}|end\{itemize\}|begin\{enumerate\}|end\{enumerate\}|date|tableofcontents)/.test(trimmed)) {
-          flushPara();
-          continue;
-        }
-        paraBuf.push(trimmed);
-      }
-      if (inMath && mathBuf.length > 0) {
-        blocks.push({ kind: 'math', text: mathBuf.join('\n') });
-      }
-      if (inCode && codeBuf.length > 0) {
-        blocks.push({ kind: 'code', text: codeBuf.join('\n') });
-      }
-      flushPara();
-      return blocks;
-    }
-
-    return [{ kind: 'code', text: src }];
+  private sftpDraftKeyFor(remotePath: string): string {
+    const active = this.activeTab();
+    const host = active?.lastHost?.host ?? 'local';
+    const user = active?.lastHost?.username ?? 'user';
+    return DraftStore.sftpKey(host, user, remotePath);
   }
 
   private async openNativePreview(remotePath: string, fileName: string, mimeType: string): Promise<void> {
@@ -1505,7 +1294,7 @@ struct Index {
     }
   }
 
-  private openSftpEntry(entry: SftpEntryInfo): void {
+  private async openSftpEntry(entry: SftpEntryInfo): Promise<void> {
     const full = this.joinRemotePath(this.sftpPath, entry.name);
     if (entry.isDir) {
       this.loadSftpDir(full);
@@ -1526,53 +1315,41 @@ struct Index {
         const kind: SftpDocKind =
           (ext === 'md' || ext === 'markdown') ? 'markdown' :
           (ext === 'tex' || ext === 'latex') ? 'latex' : 'text';
-        this.sftpPreviewPath = full;
+        const draftKey = this.sftpDraftKeyFor(full);
+        const draft = this.draftStore ? await this.draftStore.loadDraft(draftKey) : '';
         this.sftpPreviewContent = content;
+        this.sftpPreviewMtime = res.mtime ?? 0;
+        this.sftpPreviewHash = res.hash ?? '';
+        this.sftpPreviewReadOnly = res.readOnly === true;
         this.sftpPreviewKind = kind;
-        this.sftpPreviewEditMode = kind === 'text';
-        this.sftpDocBlocks = kind === 'text' ? [] : this.parseRichDocBlocks(content, kind);
+        this.sftpRecoveredDraft = draft;
+        this.sftpPreviewPath = full;
       } else {
-        this.statusNotice = res.error ?? 'SFTP read failed';
+        this.statusNotice = res.error ?? 'SFTP 读取失败';
       }
     } catch (_) {
-      this.statusNotice = 'SFTP preview failed';
+      this.statusNotice = 'SFTP 预览失败';
     }
     this.sftpBusy = false;
   }
 
-  private downloadPreviewFile(): void {
-    if (!this.sftpPreviewPath || !this.hostContext) {
+  private downloadPreviewFile(pathOverride?: string): void {
+    const targetPath = pathOverride ?? this.sftpPreviewPath;
+    if (!targetPath || !this.hostContext) {
       return;
     }
-    const baseName = this.sftpPreviewPath.split('/').pop() ?? 'download.txt';
+    const baseName = targetPath.split('/').pop() ?? 'download.txt';
     const localDest = `${this.hostContext.filesDir}/${baseName}`;
     try {
-      const raw = ohmykitty.sftpDownloadFile(this.sftpPreviewPath, localDest);
+      const raw = ohmykitty.sftpDownloadFile(targetPath, localDest);
       const res = JSON.parse(raw) as SftpTransferResponse;
       if (res.ok) {
-        this.statusNotice = `Saved ${baseName} (${res.bytes ?? 0}B) to sandbox`;
+        this.showToast(`已下载 ${baseName} (${res.bytes ?? 0}B)`);
       } else {
-        this.statusNotice = res.error ?? 'Download failed';
+        this.statusNotice = res.error ?? '下载失败';
       }
     } catch (_) {
-      this.statusNotice = 'Download failed';
-    }
-  }
-
-  private savePreviewFileToServer(): void {
-    if (!this.sftpPreviewPath) {
-      return;
-    }
-    try {
-      const raw = ohmykitty.sftpUploadText(this.sftpPreviewPath, this.sftpPreviewContent);
-      const res = JSON.parse(raw) as SftpTransferResponse;
-      if (res.ok) {
-        this.statusNotice = `Uploaded ${res.bytes ?? 0}B to ${this.sftpPreviewPath}`;
-      } else {
-        this.statusNotice = res.error ?? 'Upload failed';
-      }
-    } catch (_) {
-      this.statusNotice = 'Upload failed';
+      this.statusNotice = '下载失败';
     }
   }
 
@@ -2573,7 +2350,7 @@ struct Index {
                 this.toggleOrientation();
               })
 
-            Button('Copy', { type: ButtonType.Normal, stateEffect: false })
+            Button($r('app.string.btn_copy'), { type: ButtonType.Normal, stateEffect: false })
               .height(26)
               .padding({ left: 8, right: 8 })
               .fontSize(10)
@@ -2585,7 +2362,7 @@ struct Index {
               })
 
             if (this.activeTabLabel() !== 'local' && !this.activeTabLabel().startsWith('tab#')) {
-              Button('Disc', { type: ButtonType.Normal, stateEffect: false })
+              Button($r('app.string.btn_disc'), { type: ButtonType.Normal, stateEffect: false })
                 .height(26)
                 .padding({ left: 8, right: 8 })
                 .fontSize(10)
@@ -2735,9 +2512,9 @@ struct Index {
           .backgroundColor('#1B1C2A')
           .border({ width: 1, color: '#282A3D', radius: 12 })
 
-          // ZONE 3: Unified Segmented Control (5 crisp tabs, zero white press flash)
+          // ZONE 3: Unified Segmented Control (5 localized tabs, zero white press flash)
           Row({ space: 2 }) {
-            Button('Hosts', { type: ButtonType.Normal, stateEffect: false })
+            Button($r('app.string.tab_hosts'), { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -2749,7 +2526,7 @@ struct Index {
               .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => { this.drawerTab = 'hosts'; })
 
-            Button('SFTP', { type: ButtonType.Normal, stateEffect: false })
+            Button($r('app.string.tab_sftp'), { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -2766,7 +2543,7 @@ struct Index {
                 }
               })
 
-            Button('Snip', { type: ButtonType.Normal, stateEffect: false })
+            Button($r('app.string.tab_snippets'), { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -2778,7 +2555,7 @@ struct Index {
               .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => { this.drawerTab = 'snippets'; })
 
-            Button('Fwd', { type: ButtonType.Normal, stateEffect: false })
+            Button($r('app.string.tab_forward'), { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -2790,7 +2567,7 @@ struct Index {
               .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => { this.drawerTab = 'forward'; })
 
-            Button('Style', { type: ButtonType.Normal, stateEffect: false })
+            Button($r('app.string.tab_style'), { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -2827,7 +2604,7 @@ struct Index {
                     .fontFamily('monospace')
                     .letterSpacing(0.8)
                     .layoutWeight(1)
-                  Button(this.showAddForm ? 'Saved List' : '+ New Host', { type: ButtonType.Normal })
+                  Button(this.showAddForm ? $r('app.string.btn_saved_list') : $r('app.string.btn_new_host'), { type: ButtonType.Normal })
                     .height(24)
                     .padding({ left: 9, right: 9 })
                     .fontSize(10)
@@ -2884,7 +2661,7 @@ struct Index {
                         .alignItems(HorizontalAlign.Start)
                         .layoutWeight(1)
 
-                        Button('Connect', { type: ButtonType.Normal })
+                        Button($r('app.string.btn_connect'), { type: ButtonType.Normal })
                           .height(28)
                           .padding({ left: 11, right: 11 })
                           .fontSize(11)
@@ -3129,7 +2906,7 @@ struct Index {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .layoutWeight(1)
 
-                Button(this.sftpBusy ? '...' : 'Reload', { type: ButtonType.Normal })
+                Button(this.sftpBusy ? '...' : $r('app.string.btn_reload'), { type: ButtonType.Normal })
                   .height(28)
                   .padding({ left: 10, right: 10 })
                   .fontSize(11)
@@ -3597,6 +3374,18 @@ struct Index {
                     .fontColor('#CDD6F4')
                     .fontSize(12)
                     .layoutWeight(1)
+                  Button($r('app.string.btn_open_guide'), { type: ButtonType.Normal, stateEffect: false })
+                    .height(24)
+                    .padding({ left: 8, right: 8 })
+                    .margin({ right: 6 })
+                    .fontSize(10)
+                    .fontColor('#CBA6F7')
+                    .backgroundColor('#242038')
+                    .border({ width: 1, color: '#453C5C', radius: 6 })
+                    .onClick(() => {
+                      this.showConnectBar = false;
+                      this.showOnboarding = true;
+                    })
                   Button('Img Demo', { type: ButtonType.Normal })
                     .height(24)
                     .padding({ left: 10, right: 10 })
@@ -3635,176 +3424,73 @@ struct Index {
         .shadow({ radius: 28, color: '#99000000', offsetX: 0, offsetY: 10 })
       }
 
-      // SFTP Remote File Preview & Quick-Edit Modal (with Markdown & LaTeX Rich Reader)
+      // First-Launch Onboarding & Beginner FAQ Guide (Sprint 2B)
+      if (this.showOnboarding && !this.showConnectBar) {
+        OnboardingSheet({
+          isLandscape: this.isLandscape,
+          onAddFirstHost: () => {
+            this.showOnboarding = false;
+            if (this.hostStore) {
+              this.hostStore.markOnboardingSeen();
+            }
+            this.drawerTab = 'hosts';
+            this.showAddForm = true;
+            this.showConnectBar = true;
+          },
+          onRunDemo: () => {
+            this.showOnboarding = false;
+            if (this.hostStore) {
+              this.hostStore.markOnboardingSeen();
+            }
+            ohmykitty.sendInput('fastfetch\r');
+          },
+          onDismiss: () => {
+            this.showOnboarding = false;
+            if (this.hostStore) {
+              this.hostStore.markOnboardingSeen();
+            }
+          }
+        })
+      }
+
+      // Conflict-Safe SFTP File Editor & Markdown/LaTeX Reader (Sprint 2B)
       if (this.sftpPreviewPath.length > 0) {
-        Column({ space: 8 }) {
-          Row({ space: 5 }) {
-            Text(this.sftpPreviewPath)
-              .fontColor('#F9E2AF')
-              .fontSize(11)
-              .fontFamily('monospace')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-
-            if (this.sftpPreviewKind !== 'text') {
-              Button(this.sftpPreviewEditMode ? 'Read' : 'Edit', { type: ButtonType.Normal, stateEffect: false })
-                .height(26)
-                .padding({ left: 8, right: 8 })
-                .fontSize(10)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#11111B')
-                .backgroundColor(this.sftpPreviewKind === 'latex' ? '#CBA6F7' : '#94E2D5')
-                .borderRadius(6)
-                .onClick(() => {
-                  if (this.sftpPreviewEditMode) {
-                    this.sftpDocBlocks = this.parseRichDocBlocks(this.sftpPreviewContent, this.sftpPreviewKind);
-                  }
-                  this.sftpPreviewEditMode = !this.sftpPreviewEditMode;
-                })
+        FileEditor({
+          remotePath: this.sftpPreviewPath,
+          initialContent: this.sftpPreviewContent,
+          initialMtime: this.sftpPreviewMtime,
+          initialHash: this.sftpPreviewHash,
+          readOnly: this.sftpPreviewReadOnly,
+          docKind: this.sftpPreviewKind,
+          recoveredDraft: this.sftpRecoveredDraft,
+          isLandscape: this.isLandscape,
+          canvasHeightVp: this.canvasHeightVp,
+          onDraftSave: (text: string) => {
+            if (this.draftStore) {
+              this.draftStore.saveDraft(this.sftpDraftKeyFor(this.sftpPreviewPath), text);
             }
-
-            Button('Native', { type: ButtonType.Normal, stateEffect: false })
-              .height(26)
-              .padding({ left: 7, right: 7 })
-              .fontSize(10)
-              .fontColor('#E2E8F8')
-              .backgroundColor('#242638')
-              .border({ width: 1, color: '#34374E', radius: 6 })
-              .onClick(() => {
-                const name = this.sftpPreviewPath.split('/').pop() ?? 'file.txt';
-                this.openNativePreview(this.sftpPreviewPath, name, 'text/plain');
-              })
-
-            Button('Save', { type: ButtonType.Normal, stateEffect: false })
-              .height(26)
-              .padding({ left: 8, right: 8 })
-              .fontSize(10)
-              .fontColor('#11111B')
-              .backgroundColor('#A6E3A1')
-              .borderRadius(6)
-              .onClick(() => this.savePreviewFileToServer())
-
-            Button('Down', { type: ButtonType.Normal, stateEffect: false })
-              .height(26)
-              .padding({ left: 8, right: 8 })
-              .fontSize(10)
-              .fontColor('#11111B')
-              .backgroundColor('#89B4FA')
-              .borderRadius(6)
-              .onClick(() => this.downloadPreviewFile())
-
-            Button('✕', { type: ButtonType.Normal, stateEffect: false })
-              .height(26)
-              .width(26)
-              .fontSize(11)
-              .fontColor('#CDD6F4')
-              .backgroundColor('#313244')
-              .borderRadius(6)
-              .onClick(() => {
-                this.sftpPreviewPath = '';
-                this.sftpPreviewContent = '';
-                this.sftpDocBlocks = [];
-              })
-          }
-
-          if (!this.sftpPreviewEditMode && this.sftpPreviewKind !== 'text') {
-            Scroll() {
-              Column({ space: 7 }) {
-                ForEach(this.sftpDocBlocks, (blk: RichDocBlock) => {
-                  if (blk.kind === 'h1') {
-                    Text(blk.text)
-                      .fontColor('#CBA6F7')
-                      .fontSize(16)
-                      .fontWeight(FontWeight.Bold)
-                      .width('100%')
-                      .padding({ top: 4 })
-                  } else if (blk.kind === 'h2') {
-                    Text(blk.text)
-                      .fontColor('#89B4FA')
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Bold)
-                      .width('100%')
-                      .padding({ top: 3 })
-                  } else if (blk.kind === 'h3') {
-                    Text(blk.text)
-                      .fontColor('#94E2D5')
-                      .fontSize(13)
-                      .fontWeight(FontWeight.Medium)
-                      .width('100%')
-                  } else if (blk.kind === 'meta') {
-                    Text(blk.text)
-                      .fontColor('#A6ADC8')
-                      .fontSize(11)
-                      .fontStyle(FontStyle.Italic)
-                      .width('100%')
-                  } else if (blk.kind === 'math') {
-                    Text(blk.text)
-                      .fontColor('#F9E2AF')
-                      .fontSize(12)
-                      .fontFamily('monospace')
-                      .width('100%')
-                      .padding(9)
-                      .backgroundColor('#161626')
-                      .border({ width: 1, color: '#453C5C', radius: 7 })
-                  } else if (blk.kind === 'code') {
-                    Text(blk.text)
-                      .fontColor('#A6E3A1')
-                      .fontSize(11)
-                      .fontFamily('monospace')
-                      .width('100%')
-                      .padding(9)
-                      .backgroundColor('#11111B')
-                      .border({ width: 1, color: '#2A2C3E', radius: 7 })
-                  } else if (blk.kind === 'quote') {
-                    Text(blk.text)
-                      .fontColor('#BAC2DE')
-                      .fontSize(12)
-                      .fontStyle(FontStyle.Italic)
-                      .width('100%')
-                      .padding({ left: 10, top: 4, bottom: 4 })
-                      .border({ width: { left: 3 }, color: '#89B4FA' })
-                  } else if (blk.kind === 'bullet') {
-                    Text(blk.text)
-                      .fontColor('#CDD6F4')
-                      .fontSize(12)
-                      .width('100%')
-                      .padding({ left: 8 })
-                  } else {
-                    Text(blk.text)
-                      .fontColor('#CDD6F4')
-                      .fontSize(12)
-                      .lineHeight(18)
-                      .width('100%')
-                  }
-                })
-              }
-              .width('100%')
-              .padding(8)
+          },
+          onDraftClear: () => {
+            if (this.draftStore) {
+              this.draftStore.clearDraft(this.sftpDraftKeyFor(this.sftpPreviewPath));
             }
-            .width('100%')
-            .height(this.isLandscape ? Math.max(180, this.canvasHeightVp - 120) : 320)
-            .backgroundColor('#131420')
-            .border({ width: 1, color: '#2A2C3E', radius: 8 })
-          } else {
-            TextArea({ text: this.sftpPreviewContent })
-              .width('100%')
-              .height(this.isLandscape ? Math.max(180, this.canvasHeightVp - 120) : 320)
-              .fontSize(11)
-              .fontFamily('monospace')
-              .fontColor('#CDD6F4')
-              .backgroundColor('#11111B')
-              .border({ width: 1, color: '#313244', radius: 6 })
-              .onChange((v) => { this.sftpPreviewContent = v; })
+          },
+          onDownload: (path: string) => {
+            this.downloadPreviewFile(path);
+          },
+          onOpenNative: (path: string) => {
+            const name = path.split('/').pop() ?? 'file.txt';
+            this.openNativePreview(path, name, 'text/plain');
+          },
+          onToast: (msg: string) => {
+            this.showToast(msg);
+          },
+          onClose: () => {
+            this.sftpPreviewPath = '';
+            this.sftpPreviewContent = '';
+            this.sftpRecoveredDraft = '';
           }
-        }
-        .width(this.isLandscape ? '84%' : '94%')
-        .constraintSize({ maxWidth: 620 })
-        .margin({ top: this.isLandscape ? 14 : 44 })
-        .padding(12)
-        .backgroundColor('#FA181825')
-        .border({ width: 1.5, color: '#F9E2AF', radius: 12 })
-        .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
+        })
       }
 
       // Custom kitty.conf Theme Importer Modal

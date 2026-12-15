@@ -858,7 +858,14 @@ async fn run_mosh_session(
                             let _ = reply.send(res);
                         });
                     }
-                    Some(TransportCommand::SftpUploadText { remote_path, content, reply }) => {
+                    Some(TransportCommand::SftpUploadText {
+                        remote_path,
+                        content,
+                        expected_mtime,
+                        expected_hash,
+                        force_overwrite,
+                        reply,
+                    }) => {
                         let slot = sftp_side_slot.clone();
                         let cfg_c = sftp_cfg.clone();
                         tokio::spawn(async move {
@@ -873,7 +880,15 @@ async fn run_mosh_session(
                                         sftp
                                     }
                                 };
-                                sftp_upload_text_with(&sftp, remote_path, content).await
+                                sftp_upload_text_with(
+                                    &sftp,
+                                    remote_path,
+                                    content,
+                                    expected_mtime,
+                                    expected_hash,
+                                    force_overwrite,
+                                )
+                                .await
                             }
                             .await;
                             let _ = reply.send(res);

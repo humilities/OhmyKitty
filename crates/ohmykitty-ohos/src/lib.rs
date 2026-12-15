@@ -24,9 +24,9 @@ use napi_ohos::bindgen_prelude::Object;
 use napi_ohos::Env;
 use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, HostKeyChallenge, OmkOp,
-    OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing, SshConfig, SshSessionHandle,
-    TransportEvent, classify_disconnect_reason, compile_omk, encode_paste_bytes,
-    spawn_mosh_session, spawn_ssh_session,
+    OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing, SftpFileRead,
+    SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent, classify_disconnect_reason,
+    compile_omk, encode_paste_bytes, spawn_mosh_session, spawn_ssh_session,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -166,7 +166,7 @@ enum EngineMsg {
     },
     SftpReadText {
         path: String,
-        reply: Sender<Result<String, String>>,
+        reply: Sender<Result<SftpFileRead, String>>,
     },
     SftpDownload {
         remote_path: String,
@@ -176,7 +176,10 @@ enum EngineMsg {
     SftpUploadText {
         remote_path: String,
         content: String,
-        reply: Sender<Result<u64, String>>,
+        expected_mtime: Option<u64>,
+        expected_hash: Option<String>,
+        force_overwrite: bool,
+        reply: Sender<Result<SftpSaveOutcome, String>>,
     },
 }
 
@@ -2768,7 +2771,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 EngineMsg::SftpReadText { path, reply } => {
                     if let Some(tab) = tabs.get(active_idx) {
                         if let Some(h) = &tab.active_pane_ref().ssh_handle {
-                            if h.sftp_read_text(path, 128 * 1024, reply.clone()).is_err() {
+                            if h.sftp_read_text(path, 256 * 1024, reply.clone()).is_err() {
                                 let _ = reply.send(Err("SSH session closed".to_string()));
                             }
                         } else {
@@ -2796,12 +2799,22 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 EngineMsg::SftpUploadText {
                     remote_path,
                     content,
+                    expected_mtime,
+                    expected_hash,
+                    force_overwrite,
                     reply,
                 } => {
                     if let Some(tab) = tabs.get(active_idx) {
                         if let Some(h) = &tab.active_pane_ref().ssh_handle {
-                            if h.sftp_upload_text(remote_path, content, reply.clone())
-                                .is_err()
+                            if h.sftp_save_text_safe(
+                                remote_path,
+                                content,
+                                expected_mtime,
+                                expected_hash,
+                                force_overwrite,
+                                reply.clone(),
+                            )
+                            .is_err()
                             {
                                 let _ = reply.send(Err("SSH session closed".to_string()));
                             }
@@ -3816,7 +3829,14 @@ pub fn sftp_read_file(path: String) -> String {
     let (tx, rx) = unbounded();
     let _ = engine_tx().send(EngineMsg::SftpReadText { path, reply: tx });
     match rx.recv_timeout(Duration::from_secs(15)) {
-        Ok(Ok(content)) => format!("{{\"ok\":true,\"content\":\"{}\"}}", json_escape(&content)),
+        Ok(Ok(file)) => format!(
+            "{{\"ok\":true,\"content\":\"{}\",\"size\":{},\"mtime\":{},\"hash\":\"{}\",\"readOnly\":{}}}",
+            json_escape(&file.content),
+            file.size,
+            file.mtime,
+            json_escape(&file.content_hash),
+            file.read_only
+        ),
         Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
         Err(_) => "{\"ok\":false,\"error\":\"SFTP read timed out\"}".to_string(),
     }
@@ -3837,17 +3857,43 @@ pub fn sftp_download_file(remote_path: String, local_path: String) -> String {
     }
 }
 
+/// Conflict-checked, atomic-write SFTP save (checks `expectedMtime` + FNV-1a `expectedHash`).
 #[napi]
-pub fn sftp_upload_text(remote_path: String, content: String) -> String {
+pub fn sftp_save_file_safe(
+    remote_path: String,
+    content: String,
+    expected_mtime: Option<f64>,
+    expected_hash: Option<String>,
+    force_overwrite: bool,
+) -> String {
     let (tx, rx) = unbounded();
     let _ = engine_tx().send(EngineMsg::SftpUploadText {
         remote_path,
         content,
+        expected_mtime: expected_mtime.filter(|&v| v > 0.0).map(|v| v as u64),
+        expected_hash: expected_hash.filter(|s| !s.is_empty()),
+        force_overwrite,
         reply: tx,
     });
     match rx.recv_timeout(Duration::from_secs(20)) {
-        Ok(Ok(bytes)) => format!("{{\"ok\":true,\"bytes\":{bytes}}}"),
+        Ok(Ok(out)) => format!(
+            "{{\"ok\":true,\"saved\":{},\"conflict\":{},\"atomic\":{},\"bytes\":{},\"newMtime\":{},\"newHash\":\"{}\",\"remoteMtime\":{},\"remoteContent\":\"{}\",\"warning\":\"{}\"}}",
+            out.saved,
+            out.conflict,
+            out.atomic,
+            out.bytes,
+            out.new_mtime,
+            json_escape(&out.new_hash),
+            out.remote_mtime,
+            json_escape(&out.remote_content),
+            json_escape(&out.warning)
+        ),
         Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
-        Err(_) => "{\"ok\":false,\"error\":\"SFTP upload timed out\"}".to_string(),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP save timed out\"}".to_string(),
     }
+}
+
+#[napi]
+pub fn sftp_upload_text(remote_path: String, content: String) -> String {
+    sftp_save_file_safe(remote_path, content, None, None, true)
 }

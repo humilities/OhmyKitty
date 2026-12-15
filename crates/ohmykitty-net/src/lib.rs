@@ -112,6 +112,55 @@ pub struct SftpDirListing {
     pub entries: Vec<SftpEntry>,
 }
 
+/// Remote text file payload + integrity metadata for conflict-safe editing.
+#[derive(Debug, Clone)]
+pub struct SftpFileRead {
+    pub content: String,
+    pub size: u64,
+    pub mtime: u64,
+    pub content_hash: String,
+    pub read_only: bool,
+}
+
+/// Result of a conflict-checked, atomic SFTP save operation.
+#[derive(Debug, Clone)]
+pub struct SftpSaveOutcome {
+    pub saved: bool,
+    pub conflict: bool,
+    pub atomic: bool,
+    pub bytes: u64,
+    pub new_mtime: u64,
+    pub new_hash: String,
+    pub remote_mtime: u64,
+    pub remote_content: String,
+    pub warning: String,
+}
+
+/// Fast deterministic 64-bit FNV-1a hex fingerprint for content-change verification
+/// (detects remote edits even when `mtime` and file size remain identical).
+pub fn fnv1a64_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+pub(crate) fn atomic_temp_path(remote_path: &str) -> String {
+    if let Some(idx) = remote_path.rfind('/') {
+        let dir = &remote_path[..idx];
+        let base = &remote_path[idx + 1..];
+        if dir.is_empty() {
+            format!("/.{base}.ohmykitty.tmp")
+        } else {
+            format!("{dir}/.{base}.ohmykitty.tmp")
+        }
+    } else {
+        format!(".{remote_path}.ohmykitty.tmp")
+    }
+}
+
 /// Events emitted by the remote transport back to the terminal engine/UI.
 #[derive(Debug)]
 pub enum TransportEvent {
@@ -141,7 +190,7 @@ pub enum TransportCommand {
     SftpReadText {
         path: String,
         max_bytes: usize,
-        reply: crossbeam_channel::Sender<Result<String, String>>,
+        reply: crossbeam_channel::Sender<Result<SftpFileRead, String>>,
     },
     SftpDownload {
         remote_path: String,
@@ -151,7 +200,10 @@ pub enum TransportCommand {
     SftpUploadText {
         remote_path: String,
         content: String,
-        reply: crossbeam_channel::Sender<Result<u64, String>>,
+        expected_mtime: Option<u64>,
+        expected_hash: Option<String>,
+        force_overwrite: bool,
+        reply: crossbeam_channel::Sender<Result<SftpSaveOutcome, String>>,
     },
     ResumeForeground,
     Disconnect,
@@ -206,7 +258,7 @@ impl SshSessionHandle {
         &self,
         path: String,
         max_bytes: usize,
-        reply: crossbeam_channel::Sender<Result<String, String>>,
+        reply: crossbeam_channel::Sender<Result<SftpFileRead, String>>,
     ) -> Result<(), NetError> {
         self.cmd_tx
             .send(TransportCommand::SftpReadText {
@@ -232,16 +284,22 @@ impl SshSessionHandle {
             .map_err(|_| NetError::Closed)
     }
 
-    pub fn sftp_upload_text(
+    pub fn sftp_save_text_safe(
         &self,
         remote_path: String,
         content: String,
-        reply: crossbeam_channel::Sender<Result<u64, String>>,
+        expected_mtime: Option<u64>,
+        expected_hash: Option<String>,
+        force_overwrite: bool,
+        reply: crossbeam_channel::Sender<Result<SftpSaveOutcome, String>>,
     ) -> Result<(), NetError> {
         self.cmd_tx
             .send(TransportCommand::SftpUploadText {
                 remote_path,
                 content,
+                expected_mtime,
+                expected_hash,
+                force_overwrite,
                 reply,
             })
             .map_err(|_| NetError::Closed)
@@ -382,21 +440,32 @@ pub(crate) async fn sftp_read_text_with(
     sftp: &SftpSession,
     path: String,
     max_bytes: usize,
-) -> Result<String, String> {
+) -> Result<SftpFileRead, String> {
+    let meta = sftp.metadata(path.as_str()).await.ok();
+    let mtime = meta.as_ref().and_then(|m| m.mtime).unwrap_or(0) as u64;
     let data = sftp
         .read(path.as_str())
         .await
         .map_err(|e| format!("read failed: {e}"))?;
-    let slice = if data.len() > max_bytes {
+    let total_size = data.len() as u64;
+    let content_hash = fnv1a64_hex(&data);
+    let read_only = data.len() > max_bytes;
+    let slice = if read_only {
         &data[..max_bytes]
     } else {
         &data[..]
     };
     let mut text = String::from_utf8_lossy(slice).to_string();
-    if data.len() > max_bytes {
-        text.push_str(&format!("\n\n... [truncated, total {} bytes]", data.len()));
+    if read_only {
+        text.push_str(&format!("\n\n... [大文件只读预览，共 {} 字节]", total_size));
     }
-    Ok(text)
+    Ok(SftpFileRead {
+        content: text,
+        size: total_size,
+        mtime,
+        content_hash,
+        read_only,
+    })
 }
 
 pub(crate) async fn sftp_download_with(
@@ -416,12 +485,91 @@ pub(crate) async fn sftp_upload_text_with(
     sftp: &SftpSession,
     remote_path: String,
     content: String,
-) -> Result<u64, String> {
+    expected_mtime: Option<u64>,
+    expected_hash: Option<String>,
+    force_overwrite: bool,
+) -> Result<SftpSaveOutcome, String> {
+    let orig_meta = sftp.metadata(remote_path.as_str()).await.ok();
+
+    // Conflict guard: verify both content hash and mtime before overwriting an existing file
+    if !force_overwrite && (expected_hash.is_some() || expected_mtime.is_some()) {
+        if let Ok(cur_bytes) = sftp.read(remote_path.as_str()).await {
+            let cur_mtime = orig_meta.as_ref().and_then(|m| m.mtime).unwrap_or(0) as u64;
+            let cur_hash = fnv1a64_hex(&cur_bytes);
+            let hash_mismatch = expected_hash
+                .as_deref()
+                .map(|eh| !eh.is_empty() && eh != cur_hash)
+                .unwrap_or(false);
+            let mtime_mismatch = expected_mtime
+                .map(|em| em > 0 && cur_mtime > 0 && em != cur_mtime)
+                .unwrap_or(false);
+            if hash_mismatch || mtime_mismatch {
+                let preview = if cur_bytes.len() > 256 * 1024 {
+                    String::from_utf8_lossy(&cur_bytes[..256 * 1024]).to_string()
+                } else {
+                    String::from_utf8_lossy(&cur_bytes).to_string()
+                };
+                return Ok(SftpSaveOutcome {
+                    saved: false,
+                    conflict: true,
+                    atomic: false,
+                    bytes: 0,
+                    new_mtime: cur_mtime,
+                    new_hash: cur_hash,
+                    remote_mtime: cur_mtime,
+                    remote_content: preview,
+                    warning: String::new(),
+                });
+            }
+        }
+    }
+
     let bytes = content.as_bytes();
-    sftp.write(remote_path.as_str(), bytes)
+    let new_hash = fnv1a64_hex(bytes);
+    let tmp_path = atomic_temp_path(&remote_path);
+
+    // Try atomic write-to-temp + preserve permissions + rename first
+    let mut atomic = false;
+    let mut warning = String::new();
+    if sftp.write(tmp_path.as_str(), bytes).await.is_ok() {
+        if let Some(mut m) = orig_meta.clone() {
+            m.size = None;
+            let _ = sftp.set_metadata(tmp_path.as_str(), m).await;
+        }
+        if sftp.rename(tmp_path.as_str(), remote_path.as_str()).await.is_ok() {
+            atomic = true;
+        } else {
+            let _ = sftp.remove_file(tmp_path.as_str()).await;
+            sftp.write(remote_path.as_str(), bytes)
+                .await
+                .map_err(|e| format!("upload failed: {e}"))?;
+            warning = "服务器不支持原子替换，已直接写入目标文件".to_string();
+        }
+    } else {
+        sftp.write(remote_path.as_str(), bytes)
+            .await
+            .map_err(|e| format!("upload failed: {e}"))?;
+        warning = "临时文件不可写，已直接写入目标文件".to_string();
+    }
+
+    let new_mtime = sftp
+        .metadata(remote_path.as_str())
         .await
-        .map_err(|e| format!("upload failed: {e}"))?;
-    Ok(bytes.len() as u64)
+        .ok()
+        .and_then(|m| m.mtime)
+        .unwrap_or(0) as u64;
+
+    Ok(SftpSaveOutcome {
+        saved: true,
+        conflict: false,
+        atomic,
+        bytes: bytes.len() as u64,
+        new_mtime,
+        new_hash,
+        remote_mtime: new_mtime,
+        remote_content: String::new(),
+        warning,
+    })
 }
 
 /// Trust-known-host handler for background SFTP side-channel (used when active terminal is Mosh).
@@ -753,13 +901,28 @@ async fn run_ssh_loop(
                             let _ = reply.send(res);
                         });
                     }
-                    Some(TransportCommand::SftpUploadText { remote_path, content, reply }) => {
+                    Some(TransportCommand::SftpUploadText {
+                        remote_path,
+                        content,
+                        expected_mtime,
+                        expected_hash,
+                        force_overwrite,
+                        reply,
+                    }) => {
                         let sess = session.clone();
                         let slot = sftp_slot.clone();
                         tokio::spawn(async move {
                             let res = async {
                                 let sftp = ensure_sftp(&sess, &slot).await?;
-                                sftp_upload_text_with(&sftp, remote_path, content).await
+                                sftp_upload_text_with(
+                                    &sftp,
+                                    remote_path,
+                                    content,
+                                    expected_mtime,
+                                    expected_hash,
+                                    force_overwrite,
+                                )
+                                .await
                             }
                             .await;
                             let _ = reply.send(res);
@@ -805,7 +968,20 @@ async fn run_ssh_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::classify_disconnect_reason;
+    use super::{atomic_temp_path, classify_disconnect_reason, fnv1a64_hex};
+
+    #[test]
+    fn fnv1a_detects_same_size_mutation_and_atomic_tmp_path_stays_in_same_dir() {
+        let a = fnv1a64_hex(b"port = 8080\n");
+        let b = fnv1a64_hex(b"port = 8081\n");
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 16);
+        assert_eq!(
+            atomic_temp_path("/etc/nginx/nginx.conf"),
+            "/etc/nginx/.nginx.conf.ohmykitty.tmp"
+        );
+        assert_eq!(atomic_temp_path("/root.env"), "/.root.env.ohmykitty.tmp");
+    }
 
     #[test]
     fn classifies_all_seven_disconnect_reasons() {

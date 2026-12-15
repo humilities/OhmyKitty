@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-16 · Sprint 2B 落地（SFTP 数据可靠性 + 全面中文化 + 首次新手引导）
+
+### Sprint 2B — SFTP 防丢稿、保存冲突与差异对比、原子写入、全面中文化与新手引导
+- **使用技术**：
+  - **SFTP 元数据校验与原子写入引擎**（`crates/ohmykitty-net/src/lib.rs`、`mosh.rs`、`crates/ohmykitty-ohos/src/lib.rs`）：`sftp_read_text_with` 同步返回 `mtime`、64 位 FNV-1a 内容指纹（`fnv1a64_hex`，即便 `mtime` 和文件大小未变也能揪出单字节修改）与 `read_only`（>256KB 大文件自动只读预览）；新增 `sftp_save_file_safe` 先校验远端哈希/时间戳，无冲突时走同目录临时文件写入 → 保留原权限 → 原子 `rename` 替换，若服务端不支持原子替换则安全回退并明确提示；
+  - **模块化冲突安全编辑器**（`components/sftp/FileEditor.ets`，同步为 `Index.ets` 瘦身 319 行）：建立完整 6 态编辑状态机（`已加载 / ● 未保存 / 保存中 / ✓ 已保存 / ⚠ 保存失败 / ⚠ 远端冲突`），复用 HUKS 加密 `DraftStore`（按主机+账号+远端路径隔离自动保存草稿，重开自动提示恢复），离开未保存文件两步确认；远端冲突时展示本地/远端修改时间并提供 **`[查看差异]`（行级红绿 Diff + 可选强行覆盖）/ `[另存为]` / `[重新加载]` / `[保留草稿]`**；
+  - **全面本地化与新手引导页**（`components/session/OnboardingSheet.ets` + `resources/{base,zh_CN,en_US}/element/string.json`）：将主面板标签（主机/文件/片段/转发/设置）及核心按钮全面接入鸿蒙 `$r('app.string.*')` 资源；首次启动弹出引导页（一键添加首台服务器 / 体验 `fastfetch` 演示 / 新手问答涵盖 SSH vs Mosh、TOFU、tmux 与移动端 Neovim），并可在设置页随时重新打开。
+- **问题与改进**：
+  1. 彻底消除手机编辑远端配置文件 10 分钟断网丢稿、或覆盖他人修改的高代价风险；
+  2. 超过 256KB 的大文件自动切只读预览避免卡顿和误截断写回；
+  3. 消除核心导航残留英文，新用户打开应用即可快速上手。
+
 ## 2026-12-15 · 战略路线升级 v2.0 & Sprint 0–1C / Sprint 2A 落地
 
 ### Sprint 2A — 5 态连接生命周期、7 类精准断因归类、断线保画自动重连 & 工作区恢复中心
