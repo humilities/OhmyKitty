@@ -11,9 +11,9 @@
 | **VT 状态机与扩展协议** | **抽象 `TerminalBackend` Trait**<br>`alacritty_terminal` + 自研扩展解析层 | 纯 Rust 实现，零阻力交叉编译至 `aarch64-unknown-linux-ohos`；前置流式过滤器已落地 **Kitty Graphics (`APC`)**、**Kitty Keyboard (`CSI u`)**、**OSC 52（远程剪贴板）**、**OSC 99（桌面通知）**、**OSC 7770（远程控制）**、**Xterm SGR Mouse** 与 **GPU Markers**。 |
 | **字体排版与光栅化** | **纯 Rust 排版栈**<br>`rustybuzz` + `swash` + 内嵌 `JetBrainsMonoNerdFont-Regular.ttf` | 彻底规避 FreeType/HarfBuzz C 交叉编译；支持编程连字（带缓存）、Powerline 圆角胶囊（`U+E0B0..E0B7`）齐高贴合渲染、ASCII `O(1)` 零排版快路径，以及鸿蒙系统 CJK 字体自动回退。 |
 | **GPU 渲染引擎** | **`glow` + OpenGL ES 3.0 / GL 3.3**<br>三 Pass Instanced Rendering | 极小体积、冷启动快；Pass 1 绘制背景/选区/GPU Marker/焦点顶条，Pass 2 绘制单次 Instanced 字形图集（LRU Glyph Atlas），Pass 3 绘制 Kitty 内联 RGBA/PNG 纹理；支持 `gl.scissor` + `gl.viewport` 多窗格零重排 120 FPS 分屏裁剪。 |
-| **网络与远程协议** | **纯 Rust 异步传输栈**<br>`russh`（`ring`）+ `russh-sftp` + 自研纯 Rust **Mosh** | 零 OpenSSL / `libssh2` / `protoc` 外部依赖；支持 SSHv2 PTY、TOFU `known_hosts` SHA-256 校验、本地端口转发（`-L`）、SFTP 浏览/预览/编辑/下载/上传，以及纯 Rust Mosh（SSH 引导 + RFC 7253 `AES-128-OCB3` + 累积 SSP Protobuf + UDP 漫游重绑）。 |
+| **网络与远程协议** | **纯 Rust 异步传输栈**<br>`russh`（`ring`、`TCP_NODELAY`）+ `russh-sftp` + 自研纯 Rust **Mosh** | 零 OpenSSL / `libssh2` / `protoc` 外部依赖；支持 SSHv2 PTY、TOFU `known_hosts` SHA-256 校验、本地端口转发（`-L`）、SFTP 浏览/预览（原生 `PreviewKit` 支持 PDF/DOCX/Office/图片 + 内置 Markdown/LaTeX 结构化阅读器）/编辑/下载/上传，以及纯 Rust Mosh（SSH 引导 + RFC 7253 `AES-128-OCB3` + 累积 SSP Protobuf + UDP 漫游重绑 + 按需 SSH SFTP 旁路）。 |
 | **自研编译型编排语言** | **OMK-IR（`.omk`）** 两阶段编译器与无栈 VM | `源码 → 词法/语法分析 → 编译期常量折叠（let）+ 宏内联（macro/run/repeat）+ 静态校验 → 扁平 Vec<OmkOp> 字节码`，微秒级编译、零分配执行，支持 `@` 快捷语句与远端 `OSC 7770` 触发。 |
-| **鸿蒙原生桥接与安全** | **`napi-ohos` (`ohrs`)** + `OH_NativeXComponent` + EGL 1.4<br>**HUKS** + `UserAuthenticationKit` + `PasteButton` | Release Thin LTO 编译为 `arm64-v8a` `.so`；敏感密码/私钥经鸿蒙 HUKS 硬件级 AES-256-GCM 加密，可选人脸/指纹生物识别解锁；粘贴使用鸿蒙官方安全控件 `PasteButton`；输入采用 API 12+ 同步 `onWillInsert`/`onWillDelete` + `keepEditableState()` 零竞态 IME 代理。 |
+| **鸿蒙原生桥接与安全** | **`napi-ohos` (`ohrs`)** + `OH_NativeXComponent` + EGL 1.4<br>**HUKS** + `UserAuthenticationKit` + `PreviewKit` + `BackgroundTasksKit` | Release Thin LTO 编译为 `arm64-v8a` `.so`；敏感密码/私钥经鸿蒙 HUKS 硬件级 AES-256-GCM 加密，可选人脸/指纹生物识别解锁；支持 `DATA_TRANSFER` 长时后台任务保活与前台唤醒自愈、`USER_ROTATION_LANDSCAPE` 横屏优先+陀螺仪自动旋转、`PreviewKit` 原生文档预览，以及 API 12+ 同步零竞态 IME 代理。 |
 
 ---
 
@@ -83,3 +83,5 @@ Ohmyterminal/
 2. **120 FPS 分屏拖动与惯性滚屏**：拖动分屏手柄时仅更新标量 `splitRatio` 与 GPU `gl.scissor` 裁剪边界，不做 `Term::resize()`；松手瞬间一次性重排网格并重放本地提示符或向远端发 `SIGWINCH`。
 3. **Neovim / TUI 原生触控体验**：检测 `TermMode::MOUSE_MODE` 后，单击/双击自动转为 Xterm SGR 鼠标点击（不误弹键盘），单指滑动（含惯性甩滑）自动转为 SGR 滚轮事件，并按手指落点精准命中目标分屏。
 4. **键盘避让零闪烁**：监听 `keyboardHeightChange` 后通过 `setBottomInset` 收缩可用渲染高度至悬浮栏正上方，无需重建 EGL Surface，确保输入行永远可见且历史区随时可滑动。
+5. **零轮询网络唤醒与突发合并**：渲染主循环使用 `crossbeam_channel::Select` 同时监听 UI 输入通道与全部窗格的 SSH/Mosh 网络通道，网络包到达瞬间零延迟唤醒，且同帧突发输出合并送入 VT，兼顾极速交互回显与大吞吐 120Hz 流畅度。
+6. **长时后台保活与唤醒自愈**：远程会话激活时注册 `DATA_TRANSFER` 长时后台任务防止息屏断网；亮屏回前台时经 `onAppForeground()` 触发 Mosh UDP 重绑探测与 SSH 探活，若远端连接失效则自动重连。

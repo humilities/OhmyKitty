@@ -30,7 +30,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::{
     AuthMethod, ClientHandler, NetError, SshConfig, SshSessionHandle, TransportCommand,
-    TransportEvent,
+    TransportEvent, open_sftp_side_channel, sftp_download_with, sftp_list_dir_with,
+    sftp_read_text_with, sftp_upload_text_with,
 };
 
 const MOSH_PROTOCOL_VERSION: u64 = 2;
@@ -604,9 +605,15 @@ async fn run_mosh_session(
     // Reassembly buffer for multi-fragment server SSP instructions
     let mut reasm_id: u64 = 0;
     let mut reasm_chunks: Vec<(u16, Vec<u8>)> = Vec::new();
+    // Lazy on-demand SSH SFTP side-channel so SFTP works seamlessly even in Mosh UDP mode!
+    let sftp_side_slot: Arc<
+        Mutex<Option<(Arc<client::Handle<crate::SftpSideChannelHandler>>, Arc<russh_sftp::client::SftpSession>)>>,
+    > = Arc::new(Mutex::new(None));
+    let sftp_cfg = Arc::new(cfg.clone());
 
     // Helper: build cumulative UserMessage diff from `acked_client_num` -> `client_state_num`
     // and transmit an authenticated OCB3 UDP packet (rebinding socket automatically on roam).
+    #[allow(clippy::too_many_arguments)]
     async fn send_ssp_state(
         socket: &mut UdpSocket,
         server_addr: SocketAddr,
@@ -640,7 +647,9 @@ async fn run_mosh_session(
             throwaway_num: acked_client_num,
             diff: cumulative_diff,
         };
-        let now_ms = (start_time.elapsed().as_millis() & 0xFFFF) as u16;
+        // 0xFFFF is reserved in Mosh protocol for "no timestamp"
+        let raw_ms = (start_time.elapsed().as_millis() & 0xFFFF) as u16;
+        let now_ms = if raw_ms == 0xFFFF { 0xFFFE } else { raw_ms };
         if let Ok(frag) = wrap_single_fragment(*frag_id, &inst.encode()) {
             *frag_id += 1;
             if let Ok(pkt) =
@@ -680,14 +689,17 @@ async fn run_mosh_session(
     .await;
 
     let mut recv_buf = vec![0u8; 65536];
-    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    // Fast 80ms check for snappy unacked retransmission, while idle heartbeats stay at 3s
+    let mut tick = tokio::time::interval(Duration::from_millis(80));
+    let mut last_tx = Instant::now();
 
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                let idle_secs = last_recv.elapsed().as_secs();
-                let need_heartbeat = !unacked.is_empty() || idle_secs >= 3;
-                if need_heartbeat {
+                let need_retransmit = !unacked.is_empty() && last_tx.elapsed() >= Duration::from_millis(80);
+                let need_keepalive = last_recv.elapsed() >= Duration::from_secs(3) && last_tx.elapsed() >= Duration::from_secs(2);
+                if need_retransmit || need_keepalive {
+                    last_tx = Instant::now();
                     send_ssp_state(
                         &mut socket,
                         server_addr,
@@ -707,7 +719,11 @@ async fn run_mosh_session(
             }
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
-                    Some(TransportCommand::Write(bytes)) => {
+                    Some(TransportCommand::Write(mut bytes)) => {
+                        // Batch rapid queued keystrokes/scroll events into a single UDP datagram
+                        while let Ok(TransportCommand::Write(more)) = cmd_rx.try_recv() {
+                            bytes.extend_from_slice(&more);
+                        }
                         if bytes.is_empty() {
                             continue;
                         }
@@ -719,6 +735,7 @@ async fn run_mosh_session(
                                 acked_client_num = acked_client_num.max(dropped);
                             }
                         }
+                        last_tx = Instant::now();
                         send_ssp_state(
                             &mut socket,
                             server_addr,
@@ -739,6 +756,7 @@ async fn run_mosh_session(
                         client_state_num += 1;
                         let diff = encode_user_resize(cols, rows);
                         unacked.push_back((client_state_num, diff));
+                        last_tx = Instant::now();
                         send_ssp_state(
                             &mut socket,
                             server_addr,
@@ -754,6 +772,112 @@ async fn run_mosh_session(
                             &event_tx,
                         )
                         .await;
+                    }
+                    Some(TransportCommand::ResumeForeground) => {
+                        // Rebind fresh UDP socket on screen wake so OS-reclaimed sockets recover in <50ms
+                        if let Ok(new_sock) = UdpSocket::bind("0.0.0.0:0").await {
+                            socket = new_sock;
+                        }
+                        last_tx = Instant::now();
+                        send_ssp_state(
+                            &mut socket,
+                            server_addr,
+                            &crypto,
+                            start_time,
+                            &mut send_seq,
+                            &mut frag_id,
+                            acked_client_num,
+                            client_state_num,
+                            server_ack_num,
+                            last_server_ts,
+                            &unacked,
+                            &event_tx,
+                        )
+                        .await;
+                    }
+                    Some(TransportCommand::SftpListDir { path, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_list_dir_with(&sftp, path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpReadText { path, max_bytes, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_read_text_with(&sftp, path, max_bytes).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpDownload { remote_path, local_path, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_download_with(&sftp, remote_path, local_path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpUploadText { remote_path, content, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_upload_text_with(&sftp, remote_path, content).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
                     }
                     Some(TransportCommand::Disconnect) | None => {
                         break;
@@ -784,7 +908,6 @@ async fn run_mosh_session(
                                 }
                                 if let Ok(raw_proto) = zlib_decompress(&combined) {
                                     if let Some(inst) = TransportInstruction::decode(&raw_proto) {
-                                        // Advance acked_client_num and prune acknowledged client diffs
                                         if inst.ack_num > acked_client_num {
                                             acked_client_num = inst.ack_num;
                                         }
@@ -803,7 +926,10 @@ async fn run_mosh_session(
                                                     let _ = event_tx.send(TransportEvent::Output(host_bytes));
                                                 }
                                             }
-                                            // Immediately ACK the new server state so mosh-server stays snappy
+                                        }
+                                        // Always ACK server frames promptly so mosh-server stays at minimum latency
+                                        if inst.new_num > 0 {
+                                            last_tx = Instant::now();
                                             send_ssp_state(
                                                 &mut socket,
                                                 server_addr,

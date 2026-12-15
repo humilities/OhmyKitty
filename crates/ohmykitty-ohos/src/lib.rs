@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, Select, Sender, unbounded};
 use glow::HasContext;
 use napi_derive_ohos::{module_exports, napi};
 use napi_ohos::bindgen_prelude::Object;
@@ -75,6 +75,7 @@ enum EngineMsg {
         remote_port: u16,
     },
     DisconnectSsh,
+    ResumeForeground,
     SetFontSize(f32),
     SetBottomInset(u32),
     KittyShortcut(key_handler::KittyShortcut),
@@ -1644,18 +1645,23 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
     let started_at = std::time::Instant::now();
 
     loop {
-        let first_msg = if needs_redraw {
-            rx.try_recv().ok()
-        } else {
-            rx.recv_timeout(Duration::from_millis(4)).ok()
-        };
+        if !needs_redraw {
+            // Wait with zero polling delay on BOTH UI/input events and every active SSH/Mosh socket.
+            let mut sel = Select::new();
+            sel.recv(&rx);
+            for tab in &tabs {
+                for pane in &tab.panes {
+                    if let Some(nrx) = &pane.net_rx {
+                        sel.recv(nrx);
+                    }
+                }
+            }
+            let _ = sel.ready_timeout(Duration::from_millis(16));
+        }
 
         let mut msgs = Vec::new();
-        if let Some(m) = first_msg {
+        while let Ok(m) = rx.try_recv() {
             msgs.push(m);
-            while let Ok(more) = rx.try_recv() {
-                msgs.push(more);
-            }
         }
 
         for msg in msgs {
@@ -1956,6 +1962,16 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         pane.engine.feed_output(out.as_bytes());
                         needs_redraw = true;
                     }
+                }
+                EngineMsg::ResumeForeground => {
+                    for tab in &mut tabs {
+                        for pane in &mut tab.panes {
+                            if let Some(h) = &pane.ssh_handle {
+                                let _ = h.resume_foreground();
+                            }
+                        }
+                    }
+                    needs_redraw = true;
                 }
                 EngineMsg::SetFontSize(px) => {
                     if let Some(fc) = fonts.as_mut() {
@@ -2471,50 +2487,69 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
             }
         }
 
-        // Drain async SSH/Mosh output across ALL tabs & panes
+        // Drain async SSH/Mosh output across ALL tabs & panes with burst coalescing
         for (t_idx, tab) in tabs.iter_mut().enumerate() {
             for pane in &mut tab.panes {
                 let mut session_closed = false;
+                let mut coalesced: Vec<u8> = Vec::new();
                 if let Some(nrx) = &pane.net_rx {
                     while let Ok(ev) = nrx.try_recv() {
                         if t_idx == active_idx {
                             needs_redraw = true;
                         }
                         match ev {
-                            TransportEvent::HostKeyChallenge(ch) => {
-                                let msg = format!(
-                                    "\x1b[38;2;249;226;175m[TOFU] Verify host key ({}) {}\x1b[0m\r\n",
-                                    ch.key_type, ch.fingerprint
-                                );
-                                pane.engine.feed_output(msg.as_bytes());
-                                if let Ok(mut guard) = pending_challenge().lock() {
-                                    *guard = Some(ch);
+                            TransportEvent::Output(data) => {
+                                coalesced.extend_from_slice(&data);
+                                if coalesced.len() >= 256 * 1024 {
+                                    break;
                                 }
                             }
-                            TransportEvent::Connected => {
-                                pane.engine.feed_output(b"\x1b[2J\x1b[H");
-                            }
-                            TransportEvent::Output(data) => {
-                                pane.engine.feed_output(&data);
-                            }
-                            TransportEvent::Notice(note) => {
-                                let msg = format!("\r\n\x1b[38;2;148;226;213m{note}\x1b[0m\r\n");
-                                pane.engine.feed_output(msg.as_bytes());
-                            }
-                            TransportEvent::Closed(reason) => {
-                                let msg = match reason {
-                                    Some(e) => format!(
-                                        "\r\n\x1b[38;2;243;139;168m[Session Closed: {e}]\x1b[0m\r\n"
-                                    ),
-                                    None => "\r\n\x1b[38;2;166;173;200m[Session Closed]\x1b[0m\r\n"
-                                        .to_string(),
-                                };
-                                pane.engine.feed_output(msg.as_bytes());
-                                session_closed = true;
-                                break;
+                            other => {
+                                if !coalesced.is_empty() {
+                                    pane.engine.feed_output(&coalesced);
+                                    coalesced.clear();
+                                }
+                                match other {
+                                    TransportEvent::HostKeyChallenge(ch) => {
+                                        let msg = format!(
+                                            "\x1b[38;2;249;226;175m[TOFU] Verify host key ({}) {}\x1b[0m\r\n",
+                                            ch.key_type, ch.fingerprint
+                                        );
+                                        pane.engine.feed_output(msg.as_bytes());
+                                        if let Ok(mut guard) = pending_challenge().lock() {
+                                            *guard = Some(ch);
+                                        }
+                                    }
+                                    TransportEvent::Connected => {
+                                        pane.engine.feed_output(b"\x1b[2J\x1b[H");
+                                        if t_idx == active_idx {
+                                            push_host_event("{\"type\":\"connected\"}".to_string());
+                                        }
+                                    }
+                                    TransportEvent::Notice(note) => {
+                                        let msg = format!("\r\n\x1b[38;2;148;226;213m{note}\x1b[0m\r\n");
+                                        pane.engine.feed_output(msg.as_bytes());
+                                    }
+                                    TransportEvent::Closed(reason) => {
+                                        let msg = match reason {
+                                            Some(e) => format!(
+                                                "\r\n\x1b[38;2;243;139;168m[Session Closed: {e}]\x1b[0m\r\n"
+                                            ),
+                                            None => "\r\n\x1b[38;2;166;173;200m[Session Closed]\x1b[0m\r\n"
+                                                .to_string(),
+                                        };
+                                        pane.engine.feed_output(msg.as_bytes());
+                                        session_closed = true;
+                                        break;
+                                    }
+                                    TransportEvent::Output(_) => {}
+                                }
                             }
                         }
                     }
+                }
+                if !coalesced.is_empty() {
+                    pane.engine.feed_output(&coalesced);
                 }
                 if session_closed {
                     // Cleanly detach dead SSH/Mosh handle and drop right back into local shell!
@@ -3069,6 +3104,12 @@ pub fn start_local_forward(local_port: u32, remote_host: String, remote_port: u3
 #[napi]
 pub fn disconnect_ssh() {
     let _ = engine_tx().send(EngineMsg::DisconnectSsh);
+}
+
+/// Notify active SSH/Mosh transports when returning to foreground after screen-off/background.
+#[napi]
+pub fn on_app_foreground() {
+    let _ = engine_tx().send(EngineMsg::ResumeForeground);
 }
 
 #[napi]

@@ -43,6 +43,9 @@ export declare function finishSelection(): string
   */
 export declare function focusPaneAt(xPx: number, yPx: number): boolean
 
+/** Notify active SSH/Mosh transports when returning to foreground after screen-off/background. */
+export declare function onAppForeground(): void
+
 /** Drain pending Kitty OSC 52 clipboard / OSC 99 notification / split-sync host events as JSON array. */
 export declare function pollHostEvents(): string
 

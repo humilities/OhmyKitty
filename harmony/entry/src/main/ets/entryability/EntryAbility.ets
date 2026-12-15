@@ -1,4 +1,4 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, ConfigurationConstant, UIAbility, Want, wantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
@@ -7,15 +7,61 @@ const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
   private keyboardListenerAttached: boolean = false;
+  private orientationInitialized: boolean = false;
   private suspendDelayId: number = -1;
+  private continuousRunning: boolean = false;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    AppStorage.setOrCreate('foregroundSeq', 0);
+    AppStorage.setOrCreate('remoteSessionActive', false);
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onCreate');
   }
 
   onDestroy(): void {
+    this.stopContinuousKeepAlive();
     this.releaseBackgroundKeepAlive();
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onDestroy');
+  }
+
+  private async startContinuousKeepAlive(): Promise<void> {
+    if (this.continuousRunning) {
+      return;
+    }
+    try {
+      const wantAgentInfo: wantAgent.WantAgentInfo = {
+        wants: [
+          {
+            bundleName: this.context.abilityInfo.bundleName,
+            abilityName: this.context.abilityInfo.name
+          }
+        ],
+        actionType: wantAgent.OperationType.START_ABILITY,
+        requestCode: 0,
+        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      };
+      const agent = await wantAgent.getWantAgent(wantAgentInfo);
+      await backgroundTaskManager.startBackgroundRunning(
+        this.context,
+        backgroundTaskManager.BackgroundMode.DATA_TRANSFER,
+        agent
+      );
+      this.continuousRunning = true;
+      hilog.info(DOMAIN, 'OhmyKitty', 'Started DATA_TRANSFER continuous background task');
+    } catch (err) {
+      hilog.warn(DOMAIN, 'OhmyKitty', 'startBackgroundRunning unavailable: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  private stopContinuousKeepAlive(): void {
+    if (!this.continuousRunning) {
+      return;
+    }
+    this.continuousRunning = false;
+    try {
+      backgroundTaskManager.stopBackgroundRunning(this.context).catch(() => {});
+    } catch (_) {
+      // ignore
+    }
   }
 
   private requestBackgroundKeepAlive(): void {
@@ -49,8 +95,11 @@ export default class EntryAbility extends UIAbility {
     try {
       mainWindow.setWindowBackgroundColor('#1E1E2E');
       mainWindow.setWindowLayoutFullScreen(true);
-      // Prefer Landscape on startup for full-width terminal & Neovim experience
-      mainWindow.setPreferredOrientation(window.Orientation.LANDSCAPE);
+      if (!this.orientationInitialized) {
+        this.orientationInitialized = true;
+        // Open preferentially in Landscape while still obeying physical phone rotation sensor!
+        mainWindow.setPreferredOrientation(window.Orientation.USER_ROTATION_LANDSCAPE);
+      }
       // Hide both top status bar (clock/battery/signal) and bottom nav bar like Termux
       mainWindow.setWindowSystemBarEnable([]);
       mainWindow.setSpecificSystemBarEnabled('navigationIndicator', false);
@@ -97,10 +146,16 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     this.releaseBackgroundKeepAlive();
+    const prev = AppStorage.get<number>('foregroundSeq') ?? 0;
+    AppStorage.setOrCreate('foregroundSeq', prev + 1);
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onForeground');
   }
 
   onBackground(): void {
+    const hasRemote = AppStorage.get<boolean>('remoteSessionActive') ?? false;
+    if (hasRemote) {
+      this.startContinuousKeepAlive();
+    }
     this.requestBackgroundKeepAlive();
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onBackground');
   }

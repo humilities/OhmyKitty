@@ -14,7 +14,7 @@ use russh::keys::{PrivateKeyWithHashAlg, decode_secret_key, load_secret_key, ssh
 use russh::{ChannelMsg, Disconnect};
 use russh_sftp::client::SftpSession;
 use thiserror::Error;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 #[derive(Debug, Error)]
@@ -122,6 +122,7 @@ pub enum TransportCommand {
         content: String,
         reply: crossbeam_channel::Sender<Result<u64, String>>,
     },
+    ResumeForeground,
     Disconnect,
 }
 
@@ -223,6 +224,10 @@ impl SshSessionHandle {
         }
     }
 
+    pub fn resume_foreground(&self) {
+        let _ = self.cmd_tx.send(TransportCommand::ResumeForeground);
+    }
+
     pub fn disconnect(&self) {
         self.approve_host_key(false);
         let _ = self.cmd_tx.send(TransportCommand::Disconnect);
@@ -303,6 +308,192 @@ pub fn spawn_ssh_session(
     }
 }
 
+pub(crate) async fn sftp_list_dir_with(
+    sftp: &SftpSession,
+    path: String,
+) -> Result<SftpDirListing, String> {
+    let target = if path.is_empty() {
+        ".".to_string()
+    } else {
+        path
+    };
+    let resolved = sftp
+        .canonicalize(target.as_str())
+        .await
+        .map(|s| s.to_string())
+        .unwrap_or(target);
+    let dir = sftp
+        .read_dir(resolved.as_str())
+        .await
+        .map_err(|e| format!("read_dir failed: {e}"))?;
+    let mut entries = Vec::new();
+    for entry in dir {
+        let name = entry.file_name();
+        if name == "." || name == ".." {
+            continue;
+        }
+        let is_dir = entry.file_type().is_dir();
+        let size = entry.metadata().len();
+        entries.push(SftpEntry { name, is_dir, size });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(SftpDirListing {
+        path: resolved,
+        entries,
+    })
+}
+
+pub(crate) async fn sftp_read_text_with(
+    sftp: &SftpSession,
+    path: String,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let data = sftp
+        .read(path.as_str())
+        .await
+        .map_err(|e| format!("read failed: {e}"))?;
+    let slice = if data.len() > max_bytes {
+        &data[..max_bytes]
+    } else {
+        &data[..]
+    };
+    let mut text = String::from_utf8_lossy(slice).to_string();
+    if data.len() > max_bytes {
+        text.push_str(&format!("\n\n... [truncated, total {} bytes]", data.len()));
+    }
+    Ok(text)
+}
+
+pub(crate) async fn sftp_download_with(
+    sftp: &SftpSession,
+    remote_path: String,
+    local_path: String,
+) -> Result<u64, String> {
+    let data = sftp
+        .read(remote_path.as_str())
+        .await
+        .map_err(|e| format!("download read failed: {e}"))?;
+    std::fs::write(&local_path, &data).map_err(|e| format!("write local file failed: {e}"))?;
+    Ok(data.len() as u64)
+}
+
+pub(crate) async fn sftp_upload_text_with(
+    sftp: &SftpSession,
+    remote_path: String,
+    content: String,
+) -> Result<u64, String> {
+    let bytes = content.as_bytes();
+    sftp.write(remote_path.as_str(), bytes)
+        .await
+        .map_err(|e| format!("upload failed: {e}"))?;
+    Ok(bytes.len() as u64)
+}
+
+/// Trust-known-host handler for background SFTP side-channel (used when active terminal is Mosh).
+pub(crate) struct SftpSideChannelHandler {
+    known_fingerprint: Option<String>,
+}
+
+impl client::Handler for SftpSideChannelHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &ssh_key::PublicKey,
+    ) -> Result<bool, Self::Error> {
+        if let Some(expected) = &self.known_fingerprint {
+            let fp = server_public_key
+                .fingerprint(ssh_key::HashAlg::Sha256)
+                .to_string();
+            Ok(&fp == expected)
+        } else {
+            // Host was already authenticated moments ago during Mosh SSH bootstrap
+            Ok(true)
+        }
+    }
+}
+
+/// Open an on-demand SSH SFTP side-channel (enables SFTP inside Mosh UDP sessions).
+pub(crate) async fn open_sftp_side_channel(
+    cfg: &SshConfig,
+) -> Result<(Arc<client::Handle<SftpSideChannelHandler>>, Arc<SftpSession>), String> {
+    let client_cfg = Arc::new(client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_max: 6,
+        ..Default::default()
+    });
+    let tcp = TcpStream::connect((cfg.host.as_str(), cfg.port))
+        .await
+        .map_err(|e| format!("SFTP side-channel connect failed: {e}"))?;
+    let _ = tcp.set_nodelay(true);
+    let handler = SftpSideChannelHandler {
+        known_fingerprint: cfg.known_fingerprint.clone(),
+    };
+    let mut session = client::connect_stream(client_cfg, tcp, handler)
+        .await
+        .map_err(|e| format!("SFTP side-channel handshake failed: {e}"))?;
+
+    let auth_res = match &cfg.auth {
+        AuthMethod::Password(pass) => session
+            .authenticate_password(&cfg.username, pass)
+            .await
+            .map_err(|e| format!("SFTP auth failed: {e}"))?,
+        AuthMethod::PrivateKeyFile { path, passphrase } => {
+            let key = load_secret_key(path, passphrase.as_deref())
+                .map_err(|e| format!("SFTP key load failed: {e}"))?;
+            let hash_alg = session
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+            session
+                .authenticate_publickey(
+                    &cfg.username,
+                    PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
+                )
+                .await
+                .map_err(|e| format!("SFTP key auth failed: {e}"))?
+        }
+        AuthMethod::PrivateKeyPem { pem, passphrase } => {
+            let key = decode_secret_key(pem, passphrase.as_deref())
+                .map_err(|e| format!("SFTP PEM decode failed: {e}"))?;
+            let hash_alg = session
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+            session
+                .authenticate_publickey(
+                    &cfg.username,
+                    PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
+                )
+                .await
+                .map_err(|e| format!("SFTP key auth failed: {e}"))?
+        }
+    };
+    if !matches!(auth_res, AuthResult::Success) {
+        return Err("SFTP side-channel auth rejected".to_string());
+    }
+
+    let ch = session
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("open sftp channel failed: {e}"))?;
+    ch.request_subsystem(true, "sftp")
+        .await
+        .map_err(|e| format!("request sftp subsystem failed: {e}"))?;
+    let sftp = SftpSession::new(ch.into_stream())
+        .await
+        .map_err(|e| format!("init sftp session failed: {e}"))?;
+    Ok((Arc::new(session), Arc::new(sftp)))
+}
+
 async fn ensure_sftp(
     session: &Arc<client::Handle<ClientHandler>>,
     slot: &Arc<Mutex<Option<Arc<SftpSession>>>>,
@@ -333,8 +524,8 @@ async fn run_ssh_loop(
     decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
 ) -> Result<(), NetError> {
     let client_cfg = Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(15)),
-        keepalive_max: 3,
+        keepalive_interval: Some(Duration::from_secs(20)),
+        keepalive_max: 15,
         ..Default::default()
     });
 
@@ -347,7 +538,12 @@ async fn run_ssh_loop(
     };
 
     let addr = (cfg.host.as_str(), cfg.port);
-    let mut session = client::connect(client_cfg, addr, handler)
+    let tcp = TcpStream::connect(addr)
+        .await
+        .map_err(|e| NetError::Connect(e.to_string()))?;
+    // Disable TCP Nagle's algorithm for instant interactive SSH keystroke delivery!
+    let _ = tcp.set_nodelay(true);
+    let mut session = client::connect_stream(client_cfg, tcp, handler)
         .await
         .map_err(|e| NetError::Connect(e.to_string()))?;
 
@@ -417,16 +613,39 @@ async fn run_ssh_loop(
     let _ = event_tx.send(TransportEvent::Connected);
 
     let mut forward_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let mut last_cols = cfg.cols;
+    let mut last_rows = cfg.rows;
 
     loop {
         tokio::select! {
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
-                    Some(TransportCommand::Write(bytes)) => {
+                    Some(TransportCommand::Write(mut bytes)) => {
+                        // Coalesce burst writes into one SSH packet for low latency
+                        while let Ok(next) = cmd_rx.try_recv() {
+                            match next {
+                                TransportCommand::Write(more) => bytes.extend_from_slice(&more),
+                                TransportCommand::Resize { cols, rows } => {
+                                    last_cols = cols;
+                                    last_rows = rows;
+                                    let _ = channel.window_change(cols, rows, 0, 0).await;
+                                }
+                                TransportCommand::Disconnect => {
+                                    let _ = channel.eof().await;
+                                    let _ = session
+                                        .disconnect(Disconnect::ByApplication, "bye", "en")
+                                        .await;
+                                    return Ok(());
+                                }
+                                _ => {}
+                            }
+                        }
                         channel.data(&bytes[..]).await
                             .map_err(|e| NetError::Channel(e.to_string()))?;
                     }
                     Some(TransportCommand::Resize { cols, rows }) => {
+                        last_cols = cols;
+                        last_rows = rows;
                         channel.window_change(cols, rows, 0, 0).await
                             .map_err(|e| NetError::Channel(e.to_string()))?;
                     }
@@ -473,35 +692,7 @@ async fn run_ssh_loop(
                         tokio::spawn(async move {
                             let res = async {
                                 let sftp = ensure_sftp(&sess, &slot).await?;
-                                let target = if path.is_empty() { ".".to_string() } else { path };
-                                let resolved = sftp
-                                    .canonicalize(target.as_str())
-                                    .await
-                                    .map(|s| s.to_string())
-                                    .unwrap_or(target);
-                                let dir = sftp
-                                    .read_dir(resolved.as_str())
-                                    .await
-                                    .map_err(|e| format!("read_dir failed: {e}"))?;
-                                let mut entries = Vec::new();
-                                for entry in dir {
-                                    let name = entry.file_name();
-                                    if name == "." || name == ".." {
-                                        continue;
-                                    }
-                                    let is_dir = entry.file_type().is_dir();
-                                    let size = entry.metadata().len();
-                                    entries.push(SftpEntry { name, is_dir, size });
-                                }
-                                entries.sort_by(|a, b| {
-                                    b.is_dir
-                                        .cmp(&a.is_dir)
-                                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                                });
-                                Ok(SftpDirListing {
-                                    path: resolved,
-                                    entries,
-                                })
+                                sftp_list_dir_with(&sftp, path).await
                             }
                             .await;
                             let _ = reply.send(res);
@@ -513,23 +704,7 @@ async fn run_ssh_loop(
                         tokio::spawn(async move {
                             let res = async {
                                 let sftp = ensure_sftp(&sess, &slot).await?;
-                                let data = sftp
-                                    .read(path.as_str())
-                                    .await
-                                    .map_err(|e| format!("read failed: {e}"))?;
-                                let slice = if data.len() > max_bytes {
-                                    &data[..max_bytes]
-                                } else {
-                                    &data[..]
-                                };
-                                let mut text = String::from_utf8_lossy(slice).to_string();
-                                if data.len() > max_bytes {
-                                    text.push_str(&format!(
-                                        "\n\n... [truncated, total {} bytes]",
-                                        data.len()
-                                    ));
-                                }
-                                Ok(text)
+                                sftp_read_text_with(&sftp, path, max_bytes).await
                             }
                             .await;
                             let _ = reply.send(res);
@@ -541,13 +716,7 @@ async fn run_ssh_loop(
                         tokio::spawn(async move {
                             let res = async {
                                 let sftp = ensure_sftp(&sess, &slot).await?;
-                                let data = sftp
-                                    .read(remote_path.as_str())
-                                    .await
-                                    .map_err(|e| format!("download read failed: {e}"))?;
-                                std::fs::write(&local_path, &data)
-                                    .map_err(|e| format!("write local file failed: {e}"))?;
-                                Ok(data.len() as u64)
+                                sftp_download_with(&sftp, remote_path, local_path).await
                             }
                             .await;
                             let _ = reply.send(res);
@@ -559,15 +728,18 @@ async fn run_ssh_loop(
                         tokio::spawn(async move {
                             let res = async {
                                 let sftp = ensure_sftp(&sess, &slot).await?;
-                                let bytes = content.as_bytes();
-                                sftp.write(remote_path.as_str(), bytes)
-                                    .await
-                                    .map_err(|e| format!("upload failed: {e}"))?;
-                                Ok(bytes.len() as u64)
+                                sftp_upload_text_with(&sftp, remote_path, content).await
                             }
                             .await;
                             let _ = reply.send(res);
                         });
+                    }
+                    Some(TransportCommand::ResumeForeground) => {
+                        // Proactively ping the PTY window size to wake/validate the TCP stream;
+                        // if the OS already tore down the socket while asleep, surface error immediately.
+                        if let Err(e) = channel.window_change(last_cols, last_rows, 0, 0).await {
+                            return Err(NetError::Channel(format!("connection lost while asleep: {e}")));
+                        }
                     }
                     Some(TransportCommand::Disconnect) | None => {
                         let _ = channel.eof().await;

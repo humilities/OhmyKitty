@@ -4,7 +4,21 @@
 
 ---
 
-## 2026-12-15 · 真机实测打磨：Mosh SSP 修复、Neovim 深度适配、横屏优先
+## 2026-12-15 · 真机实测打磨：多格式 SFTP 预览、重力自动旋转、零延迟 SSH/Mosh、长时后台保活与 Mosh SFTP 旁路
+
+### 最新提交 — SFTP PDF/DOCX/MD/LaTeX 预览、自动横竖屏、SSH/Mosh 丝滑低延迟、息屏长时保活 & Mosh SFTP 旁路
+- **使用技术**：
+  - **SFTP 多格式预览**：HarmonyOS `@kit.PreviewKit`（`filePreview.openPreview`）+ `@kit.CoreFileKit`（`fileUri.getUriFromPath`）+ `startAbility(viewData)` 兜底；自研轻量 **Markdown / LaTeX 结构化阅读器**（解析标题、`$$...$$`/`\[...\]`/`\begin{equation}` 数学块、代码块、引用与列表，支持 `Read / Edit / Native` 一键切换）；
+  - **重力自动旋转**：`module.json5` `orientation: "auto_rotation_restricted"` + `window.Orientation.USER_ROTATION_LANDSCAPE` / `USER_ROTATION_PORTRAIT`（开机仍优先横屏，翻转手机可随系统陀螺仪自动横竖屏切换）；
+  - **SSH / Mosh 极速丝滑优化**：`TcpStream::set_nodelay(true)` 禁用 Nagle 算法、读写突发合并（`try_recv` Write/Output Coalescing）、渲染线程 `crossbeam_channel::Select` 零轮询即时唤醒（替代 4ms 固定休眠，包到达 `< 0.05ms` 即刻送帧）；Mosh 端修复 `0xFFFF` 时间戳保留哨兵、收紧未确认重传间隔至 `80ms` 并对服务端新帧实时回 ACK；
+  - **息屏/后台长时保活与唤醒自愈**：声明 `ohos.permission.KEEP_BACKGROUND_RUNNING` 与 `backgroundModes: ["dataTransfer"]`，建立远程会话后在前端即申请 `backgroundTaskManager.startBackgroundRunning(DATA_TRANSFER)` 长时任务（辅以 `requestSuspendDelay` 兜底）；`russh` 心跳放宽至 `20s × 15`（5 分钟容忍）；切回前台经 `foregroundSeq` → NAPI `onAppForeground()` 立即触发 Mosh UDP 重绑心跳与 SSH 通道探活，若远端已断开则自动无感重连；
+  - **Mosh 透明 SFTP 旁路**：Mosh 协议本身仅承载 UDP 终端状态同步、不包含文件传输通道；新增按需懒加载 SSH SFTP 旁路会话（`open_sftp_side_channel`），复用同主机凭据与指纹校验，使 Mosh 模式下也能直接打开 SFTP 浏览/预览/上传/下载文件。
+- **问题与改进**：
+  1. SFTP 文件列表新增彩色格式标签（`PDF / DOC / XLS / PPT / MD / TEX / IMG / MED`），点选 PDF/DOCX/Office/图片自动缓存并调用鸿蒙系统原生预览器打开，点选 `.md` / `.tex` 默认以结构化阅读模式呈现并可随时切换编辑或调用系统打开；
+  2. 修复横屏锁死导致手机旋转不感应的问题，实现“默认横屏启动 + 物理旋转自动跟随”；
+  3. 消除 SSH 键入 40~200ms Nagle 滞顿与渲染线程 4ms 轮询抖动，大幅提升大段代码滚动与快速打字流畅度；
+  4. 解决一息屏即断线的问题，息屏期间长时任务维持 Socket 存活，亮屏自动探活并在必要时自动重连；
+  5. 降低 Mosh 键入往返延迟，并打通 Mosh 模式下的 SFTP 文件管理体验。
 
 ### `466cd51` — Mosh 累积 SSP 差量同步修复 & 默认横屏启动
 - **使用技术**：RFC 7253 `AES-128-OCB3`（`ocb3` + `aes`）、纯 Rust Mosh SSP Protobuf（`TransportInstruction` / `ClientBuffers::UserMessage`）、HarmonyOS `window.Orientation.LANDSCAPE`

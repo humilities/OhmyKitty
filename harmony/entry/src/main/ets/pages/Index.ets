@@ -1,6 +1,9 @@
-import { common, Want } from '@kit.AbilityKit';
+import { common, Want, wantAgent } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { fileUri } from '@kit.CoreFileKit';
+import { filePreview } from '@kit.PreviewKit';
 import ohmykitty from 'libohmykitty_ohos.so';
 import { BiometricAuth } from '../model/BiometricAuth';
 import { AuthType, CommandSnippet, HostProfile, HostStore, ProtocolType } from '../model/HostStore';
@@ -70,6 +73,13 @@ interface SftpTransferResponse {
   error?: string;
 }
 
+type SftpDocKind = 'text' | 'markdown' | 'latex';
+
+interface RichDocBlock {
+  kind: 'h1' | 'h2' | 'h3' | 'code' | 'math' | 'quote' | 'bullet' | 'meta' | 'para';
+  text: string;
+}
+
 type DrawerTab = 'hosts' | 'sftp' | 'snippets' | 'forward' | 'style';
 
 const IME_ANCHOR: string = 'ohmykittyanchor';
@@ -81,6 +91,7 @@ struct Index {
   @State altActive: boolean = false;
   @State keyboardVisible: boolean = false;
   @StorageProp('keyboardHeightPx') @Watch('onKeyboardHeightChange') keyboardHeightPx: number = 0;
+  @StorageProp('foregroundSeq') @Watch('onAppForeground') foregroundSeq: number = 0;
 
   @State showConnectBar: boolean = false;
   @State drawerTab: DrawerTab = 'hosts';
@@ -114,6 +125,9 @@ struct Index {
   @State sftpBusy: boolean = false;
   @State sftpPreviewPath: string = '';
   @State sftpPreviewContent: string = '';
+  @State sftpPreviewKind: SftpDocKind = 'text';
+  @State sftpPreviewEditMode: boolean = false;
+  @State sftpDocBlocks: RichDocBlock[] = [];
 
   // Snippet form state
   @State newSnippetLabel: string = '';
@@ -161,6 +175,10 @@ struct Index {
   private hostStore?: HostStore;
   private hostContext?: common.UIAbilityContext;
   private tofuPollTimer: number = -1;
+  private continuousKeepAliveActive: boolean = false;
+  private establishedRemoteTabs: Set<number> = new Set();
+  private pendingWakeReconnect: boolean = false;
+  private wakeReconnectTimer: number = -1;
 
   private readonly keys: VirtualKey[] = [
     { label: 'ESC', bytes: [0x1b] },
@@ -232,7 +250,87 @@ struct Index {
       clearTimeout(this.toastTimer);
       this.toastTimer = -1;
     }
+    if (this.wakeReconnectTimer >= 0) {
+      clearTimeout(this.wakeReconnectTimer);
+      this.wakeReconnectTimer = -1;
+    }
+    this.stopContinuousKeepAlive();
     this.stopScrollFling();
+  }
+
+  private async startContinuousKeepAlive(): Promise<void> {
+    if (this.continuousKeepAliveActive || !this.hostContext) {
+      return;
+    }
+    try {
+      const info: wantAgent.WantAgentInfo = {
+        wants: [
+          {
+            bundleName: this.hostContext.abilityInfo.bundleName,
+            abilityName: this.hostContext.abilityInfo.name
+          }
+        ],
+        actionType: wantAgent.OperationType.START_ABILITY,
+        requestCode: 0,
+        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      };
+      const agent = await wantAgent.getWantAgent(info);
+      await backgroundTaskManager.startBackgroundRunning(
+        this.hostContext,
+        backgroundTaskManager.BackgroundMode.DATA_TRANSFER,
+        agent
+      );
+      this.continuousKeepAliveActive = true;
+    } catch (_) {
+      // Device policy may restrict background task; graceful fallback to suspendDelay
+    }
+  }
+
+  private stopContinuousKeepAlive(): void {
+    if (!this.continuousKeepAliveActive || !this.hostContext) {
+      return;
+    }
+    this.continuousKeepAliveActive = false;
+    try {
+      backgroundTaskManager.stopBackgroundRunning(this.hostContext).catch(() => {});
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  private syncRemoteKeepAlive(): void {
+    const hasRemote = this.tabs.some((t) => t.label !== 'local' && !t.label.startsWith('tab#'));
+    AppStorage.setOrCreate('remoteSessionActive', hasRemote);
+    if (hasRemote) {
+      this.startContinuousKeepAlive();
+    } else {
+      this.stopContinuousKeepAlive();
+    }
+  }
+
+  private onAppForeground(): void {
+    if (this.foregroundSeq <= 0) {
+      return;
+    }
+    // Wake active Mosh UDP sockets & probe SSH TCP channels immediately
+    ohmykitty.onAppForeground();
+    this.pendingWakeReconnect = true;
+    if (this.wakeReconnectTimer >= 0) {
+      clearTimeout(this.wakeReconnectTimer);
+    }
+    this.wakeReconnectTimer = setTimeout(() => {
+      this.pendingWakeReconnect = false;
+      this.wakeReconnectTimer = -1;
+    }, 4500);
+
+    // If the active remote session already dropped while sleeping, reconnect cleanly
+    const active = this.activeTab();
+    if (active && active.label === 'local' && active.lastHost && this.establishedRemoteTabs.has(active.id)) {
+      this.establishedRemoteTabs.delete(active.id);
+      this.pendingWakeReconnect = false;
+      this.showToast(`Reconnecting ${active.lastHost.name}...`);
+      this.connectSavedHost(active.lastHost);
+    }
   }
 
   private scrollStepVp(): number {
@@ -332,8 +430,25 @@ struct Index {
                 ev.mode === 'h' ? 'h' : (ev.mode === 'v' ? 'v' : 'none');
               const ratio = typeof ev.ratio === 'number' ? ev.ratio : 0.5;
               this.updateActiveTabSplit(mode, ratio);
+            } else if (ev.type === 'connected') {
+              this.establishedRemoteTabs.add(this.activeTabId);
+              this.syncRemoteKeepAlive();
             } else if (ev.type === 'disconnected') {
+              const active = this.activeTab();
+              const shouldAutoReconn = this.pendingWakeReconnect &&
+                active !== undefined &&
+                active.lastHost !== undefined &&
+                this.establishedRemoteTabs.has(active.id);
               this.updateActiveTab('local');
+              if (shouldAutoReconn && active && active.lastHost) {
+                this.pendingWakeReconnect = false;
+                this.establishedRemoteTabs.delete(active.id);
+                this.showToast(`Reconnecting ${active.lastHost.name}...`);
+                this.connectSavedHost(active.lastHost);
+              } else {
+                this.establishedRemoteTabs.delete(this.activeTabId);
+                this.syncRemoteKeepAlive();
+              }
             }
           }
         } catch (_) {
@@ -508,10 +623,346 @@ struct Index {
     this.sftpBusy = false;
   }
 
+  private fileExtension(name: string): string {
+    const idx = name.lastIndexOf('.');
+    if (idx < 0 || idx === name.length - 1) {
+      return '';
+    }
+    return name.slice(idx + 1).toLowerCase();
+  }
+
+  private nativePreviewMimeType(ext: string): string {
+    switch (ext) {
+      case 'pdf': return 'application/pdf';
+      case 'docx': return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      case 'doc': return 'application/msword';
+      case 'xlsx': return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      case 'xls': return 'application/vnd.ms-excel';
+      case 'pptx': return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+      case 'ppt': return 'application/vnd.ms-powerpoint';
+      case 'csv': return 'text/csv';
+      case 'ofd': return 'application/ofd';
+      case 'png': return 'image/png';
+      case 'jpg':
+      case 'jpeg': return 'image/jpeg';
+      case 'gif': return 'image/gif';
+      case 'webp': return 'image/webp';
+      case 'bmp': return 'image/bmp';
+      case 'svg': return 'image/svg+xml';
+      case 'mp4': return 'video/mp4';
+      case 'mkv': return 'video/x-matroska';
+      case 'mp3': return 'audio/mpeg';
+      case 'wav': return 'audio/wav';
+      case 'html':
+      case 'htm': return 'text/html';
+      default: return '';
+    }
+  }
+
+  private sftpBadge(entry: SftpEntryInfo): string {
+    if (entry.isDir) {
+      return '[D]';
+    }
+    const ext = this.fileExtension(entry.name);
+    if (ext === 'pdf') return 'PDF';
+    if (ext === 'doc' || ext === 'docx') return 'DOC';
+    if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') return 'XLS';
+    if (ext === 'ppt' || ext === 'pptx') return 'PPT';
+    if (ext === 'md' || ext === 'markdown') return 'MD ';
+    if (ext === 'tex' || ext === 'latex' || ext === 'bib') return 'TEX';
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'gif' || ext === 'webp' || ext === 'svg') return 'IMG';
+    if (ext === 'mp4' || ext === 'mkv' || ext === 'mp3' || ext === 'wav') return 'MED';
+    return ' · ';
+  }
+
+  private sftpBadgeColor(entry: SftpEntryInfo): string {
+    if (entry.isDir) {
+      return '#89B4FA';
+    }
+    const ext = this.fileExtension(entry.name);
+    if (ext === 'pdf') return '#F38BA8';
+    if (ext === 'doc' || ext === 'docx') return '#89B4FA';
+    if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') return '#A6E3A1';
+    if (ext === 'ppt' || ext === 'pptx') return '#F9E2AF';
+    if (ext === 'md' || ext === 'markdown') return '#94E2D5';
+    if (ext === 'tex' || ext === 'latex' || ext === 'bib') return '#CBA6F7';
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'gif' || ext === 'webp' || ext === 'svg') return '#FAB387';
+    return '#6C7086';
+  }
+
+  private stripLatexInline(raw: string): string {
+    return raw
+      .replace(/\\textbf\{([^}]*)\}/g, '$1')
+      .replace(/\\textit\{([^}]*)\}/g, '$1')
+      .replace(/\\emph\{([^}]*)\}/g, '$1')
+      .replace(/\\texttt\{([^}]*)\}/g, '`$1`')
+      .replace(/\\cite\{([^}]*)\}/g, '[$1]')
+      .replace(/\\ref\{([^}]*)\}/g, '[$1]')
+      .replace(/\\label\{[^}]*\}/g, '')
+      .replace(/\\\\\s*$/g, '')
+      .trim();
+  }
+
+  private parseRichDocBlocks(src: string, kind: SftpDocKind): RichDocBlock[] {
+    const blocks: RichDocBlock[] = [];
+    const lines = src.replace(/\r\n/g, '\n').split('\n');
+    if (kind === 'markdown') {
+      let inCode = false;
+      let codeBuf: string[] = [];
+      let inMath = false;
+      let mathBuf: string[] = [];
+      let paraBuf: string[] = [];
+      const flushPara = () => {
+        if (paraBuf.length > 0) {
+          blocks.push({ kind: 'para', text: paraBuf.join(' ').trim() });
+          paraBuf = [];
+        }
+      };
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (inCode) {
+          if (trimmed.startsWith('```')) {
+            blocks.push({ kind: 'code', text: codeBuf.join('\n') });
+            codeBuf = [];
+            inCode = false;
+          } else {
+            codeBuf.push(line);
+          }
+          continue;
+        }
+        if (inMath) {
+          if (trimmed.startsWith('$$')) {
+            blocks.push({ kind: 'math', text: mathBuf.join('\n') });
+            mathBuf = [];
+            inMath = false;
+          } else {
+            mathBuf.push(line);
+          }
+          continue;
+        }
+        if (trimmed.startsWith('```')) {
+          flushPara();
+          inCode = true;
+          continue;
+        }
+        if (trimmed === '$$') {
+          flushPara();
+          inMath = true;
+          continue;
+        }
+        if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) {
+          flushPara();
+          blocks.push({ kind: 'math', text: trimmed.slice(2, -2).trim() });
+          continue;
+        }
+        if (trimmed.length === 0) {
+          flushPara();
+          continue;
+        }
+        if (trimmed.startsWith('# ')) {
+          flushPara();
+          blocks.push({ kind: 'h1', text: trimmed.slice(2).trim() });
+        } else if (trimmed.startsWith('## ')) {
+          flushPara();
+          blocks.push({ kind: 'h2', text: trimmed.slice(3).trim() });
+        } else if (trimmed.startsWith('### ')) {
+          flushPara();
+          blocks.push({ kind: 'h3', text: trimmed.slice(4).trim() });
+        } else if (trimmed.startsWith('> ')) {
+          flushPara();
+          blocks.push({ kind: 'quote', text: trimmed.slice(2).trim() });
+        } else if (/^[-*+]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
+          flushPara();
+          blocks.push({ kind: 'bullet', text: trimmed.replace(/^[-*+]\s+/, '• ') });
+        } else {
+          paraBuf.push(trimmed.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1'));
+        }
+      }
+      if (inCode && codeBuf.length > 0) {
+        blocks.push({ kind: 'code', text: codeBuf.join('\n') });
+      }
+      if (inMath && mathBuf.length > 0) {
+        blocks.push({ kind: 'math', text: mathBuf.join('\n') });
+      }
+      flushPara();
+      return blocks;
+    }
+
+    if (kind === 'latex') {
+      let inMath = false;
+      let mathEnd = '';
+      let mathBuf: string[] = [];
+      let inCode = false;
+      let codeBuf: string[] = [];
+      let paraBuf: string[] = [];
+      const flushPara = () => {
+        if (paraBuf.length > 0) {
+          const cleaned = this.stripLatexInline(paraBuf.join(' '));
+          if (cleaned.length > 0) {
+            blocks.push({ kind: 'para', text: cleaned });
+          }
+          paraBuf = [];
+        }
+      };
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (inCode) {
+          if (trimmed.includes('\\end{verbatim}') || trimmed.includes('\\end{lstlisting}')) {
+            blocks.push({ kind: 'code', text: codeBuf.join('\n') });
+            codeBuf = [];
+            inCode = false;
+          } else {
+            codeBuf.push(line);
+          }
+          continue;
+        }
+        if (inMath) {
+          if (trimmed.includes(mathEnd)) {
+            const before = trimmed.split(mathEnd)[0].trim();
+            if (before.length > 0) {
+              mathBuf.push(before);
+            }
+            blocks.push({ kind: 'math', text: mathBuf.join('\n').trim() });
+            mathBuf = [];
+            inMath = false;
+          } else {
+            mathBuf.push(line);
+          }
+          continue;
+        }
+        if (trimmed.length === 0 || trimmed.startsWith('%')) {
+          flushPara();
+          continue;
+        }
+        if (trimmed.startsWith('\\begin{verbatim}') || trimmed.startsWith('\\begin{lstlisting}')) {
+          flushPara();
+          inCode = true;
+          continue;
+        }
+        const envMatch = trimmed.match(/^\\begin\{(equation\*?|align\*?|gather\*?|math)\}/);
+        if (envMatch) {
+          flushPara();
+          inMath = true;
+          mathEnd = `\\end{${envMatch[1]}}`;
+          continue;
+        }
+        if (trimmed.startsWith('\\[') || trimmed === '$$') {
+          flushPara();
+          const endTok = trimmed.startsWith('\\[') ? '\\]' : '$$';
+          if (trimmed.length > 4 && trimmed.endsWith(endTok)) {
+            blocks.push({ kind: 'math', text: trimmed.slice(2, -2).trim() });
+          } else {
+            inMath = true;
+            mathEnd = endTok;
+          }
+          continue;
+        }
+        const titleMatch = trimmed.match(/^\\title\{(.+)\}/);
+        if (titleMatch) {
+          flushPara();
+          blocks.push({ kind: 'h1', text: this.stripLatexInline(titleMatch[1]) });
+          continue;
+        }
+        const authorMatch = trimmed.match(/^\\author\{(.+)\}/);
+        if (authorMatch) {
+          flushPara();
+          blocks.push({ kind: 'meta', text: `Author: ${this.stripLatexInline(authorMatch[1])}` });
+          continue;
+        }
+        const secMatch = trimmed.match(/^\\section\*?\{(.+)\}/);
+        if (secMatch) {
+          flushPara();
+          blocks.push({ kind: 'h1', text: this.stripLatexInline(secMatch[1]) });
+          continue;
+        }
+        const subMatch = trimmed.match(/^\\subsection\*?\{(.+)\}/);
+        if (subMatch) {
+          flushPara();
+          blocks.push({ kind: 'h2', text: this.stripLatexInline(subMatch[1]) });
+          continue;
+        }
+        const subsubMatch = trimmed.match(/^\\subsubsection\*?\{(.+)\}/);
+        if (subsubMatch) {
+          flushPara();
+          blocks.push({ kind: 'h3', text: this.stripLatexInline(subsubMatch[1]) });
+          continue;
+        }
+        if (trimmed.startsWith('\\item')) {
+          flushPara();
+          blocks.push({ kind: 'bullet', text: `• ${this.stripLatexInline(trimmed.slice(5))}` });
+          continue;
+        }
+        if (/^\\(documentclass|usepackage|begin\{document\}|end\{document\}|maketitle|begin\{itemize\}|end\{itemize\}|begin\{enumerate\}|end\{enumerate\}|date|tableofcontents)/.test(trimmed)) {
+          flushPara();
+          continue;
+        }
+        paraBuf.push(trimmed);
+      }
+      if (inMath && mathBuf.length > 0) {
+        blocks.push({ kind: 'math', text: mathBuf.join('\n') });
+      }
+      if (inCode && codeBuf.length > 0) {
+        blocks.push({ kind: 'code', text: codeBuf.join('\n') });
+      }
+      flushPara();
+      return blocks;
+    }
+
+    return [{ kind: 'code', text: src }];
+  }
+
+  private async openNativePreview(remotePath: string, fileName: string, mimeType: string): Promise<void> {
+    if (!this.hostContext) {
+      return;
+    }
+    this.sftpBusy = true;
+    this.statusNotice = `Downloading ${fileName} for preview...`;
+    const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const localDest = `${this.hostContext.cacheDir}/sftp_${safeName}`;
+    try {
+      const raw = ohmykitty.sftpDownloadFile(remotePath, localDest);
+      const res = JSON.parse(raw) as SftpTransferResponse;
+      if (!res.ok) {
+        this.statusNotice = res.error ?? 'Download for preview failed';
+        this.sftpBusy = false;
+        return;
+      }
+      const uri = fileUri.getUriFromPath(localDest);
+      this.statusNotice = '';
+      this.sftpBusy = false;
+      try {
+        await filePreview.openPreview(this.hostContext, {
+          title: fileName,
+          uri: uri,
+          mimeType: mimeType
+        });
+      } catch (_) {
+        // Fallback to system document/app opener if PreviewKit rejects a specific MIME
+        const want: Want = {
+          action: 'ohos.want.action.viewData',
+          uri: uri,
+          type: mimeType
+        };
+        await this.hostContext.startAbility(want);
+      }
+    } catch (err) {
+      this.statusNotice = `Preview failed: ${JSON.stringify(err)}`;
+      this.sftpBusy = false;
+    }
+  }
+
   private openSftpEntry(entry: SftpEntryInfo): void {
     const full = this.joinRemotePath(this.sftpPath, entry.name);
     if (entry.isDir) {
       this.loadSftpDir(full);
+      return;
+    }
+    const ext = this.fileExtension(entry.name);
+    const nativeMime = this.nativePreviewMimeType(ext);
+    if (nativeMime.length > 0) {
+      this.openNativePreview(full, entry.name, nativeMime);
       return;
     }
     this.sftpBusy = true;
@@ -519,8 +970,15 @@ struct Index {
       const raw = ohmykitty.sftpReadFile(full);
       const res = JSON.parse(raw) as SftpReadResponse;
       if (res.ok) {
+        const content = res.content ?? '';
+        const kind: SftpDocKind =
+          (ext === 'md' || ext === 'markdown') ? 'markdown' :
+          (ext === 'tex' || ext === 'latex') ? 'latex' : 'text';
         this.sftpPreviewPath = full;
-        this.sftpPreviewContent = res.content ?? '';
+        this.sftpPreviewContent = content;
+        this.sftpPreviewKind = kind;
+        this.sftpPreviewEditMode = kind === 'text';
+        this.sftpDocBlocks = kind === 'text' ? [] : this.parseRichDocBlocks(content, kind);
       } else {
         this.statusNotice = res.error ?? 'SFTP read failed';
       }
@@ -741,12 +1199,13 @@ struct Index {
     }
     const nextLand = !this.isLandscape;
     window.getLastWindow(this.hostContext).then((win: window.Window) => {
+      // Use USER_ROTATION_* so manual flip takes effect immediately while preserving gyroscope auto-rotation!
       win.setPreferredOrientation(
-        nextLand ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT
+        nextLand ? window.Orientation.USER_ROTATION_LANDSCAPE : window.Orientation.USER_ROTATION_PORTRAIT
       );
       this.isLandscape = nextLand;
       this.showConnectBar = false;
-      this.showToast(nextLand ? 'Landscape mode' : 'Portrait mode');
+      this.showToast(nextLand ? 'Landscape (Auto-Rotate ON)' : 'Portrait (Auto-Rotate ON)');
     }).catch(() => {
       this.showToast('Rotate unavailable');
     });
@@ -781,6 +1240,7 @@ struct Index {
         }
       }
       this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${profile.username}@${profile.host}`, profile);
+      this.syncRemoteKeepAlive();
       this.statusNotice = '';
       this.showConnectBar = false;
       this.hideKeyboard();
@@ -841,6 +1301,7 @@ struct Index {
     }
 
     this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${u}@${h}`, profile);
+    this.syncRemoteKeepAlive();
     this.aliasName = '';
     this.password = '';
     this.privateKeyPem = '';
@@ -1369,8 +1830,11 @@ struct Index {
                 .backgroundColor('#1E2030')
                 .border({ width: 1, color: '#2F3248', radius: 7 })
                 .onClick(() => {
+                  this.pendingWakeReconnect = false;
+                  this.establishedRemoteTabs.delete(this.activeTabId);
                   ohmykitty.disconnectSsh();
                   this.updateActiveTab('local');
+                  this.syncRemoteKeepAlive();
                 })
             }
 
@@ -1853,7 +2317,7 @@ struct Index {
               .width('100%')
 
               if (this.sftpEntries.length === 0) {
-                Text('Connect SSH and tap Reload to browse remote files.')
+                Text('Connect SSH or Mosh and tap Reload to browse PDF, DOCX, MD, LaTeX & code.')
                   .fontColor('#6C7086')
                   .fontSize(11)
                   .padding(12)
@@ -1862,10 +2326,12 @@ struct Index {
                   Column({ space: 4 }) {
                     ForEach(this.sftpEntries, (entry: SftpEntryInfo) => {
                       Row({ space: 8 }) {
-                        Text(entry.isDir ? '[D]' : ' · ')
-                          .fontColor(entry.isDir ? '#89B4FA' : '#6C7086')
-                          .fontSize(11)
+                        Text(this.sftpBadge(entry))
+                          .fontColor(this.sftpBadgeColor(entry))
+                          .fontSize(10)
+                          .fontWeight(FontWeight.Bold)
                           .fontFamily('monospace')
+                          .width(26)
 
                         Text(entry.name)
                           .fontColor(entry.isDir ? '#89B4FA' : '#E2E8F8')
@@ -2254,10 +2720,10 @@ struct Index {
         .shadow({ radius: 28, color: '#99000000', offsetX: 0, offsetY: 10 })
       }
 
-      // SFTP Remote File Preview & Quick-Edit Modal
+      // SFTP Remote File Preview & Quick-Edit Modal (with Markdown & LaTeX Rich Reader)
       if (this.sftpPreviewPath.length > 0) {
         Column({ space: 8 }) {
-          Row({ space: 6 }) {
+          Row({ space: 5 }) {
             Text(this.sftpPreviewPath)
               .fontColor('#F9E2AF')
               .fontSize(11)
@@ -2266,50 +2732,160 @@ struct Index {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
 
-            Button('Save', { type: ButtonType.Normal })
+            if (this.sftpPreviewKind !== 'text') {
+              Button(this.sftpPreviewEditMode ? 'Read' : 'Edit', { type: ButtonType.Normal, stateEffect: false })
+                .height(26)
+                .padding({ left: 8, right: 8 })
+                .fontSize(10)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#11111B')
+                .backgroundColor(this.sftpPreviewKind === 'latex' ? '#CBA6F7' : '#94E2D5')
+                .borderRadius(6)
+                .onClick(() => {
+                  if (this.sftpPreviewEditMode) {
+                    this.sftpDocBlocks = this.parseRichDocBlocks(this.sftpPreviewContent, this.sftpPreviewKind);
+                  }
+                  this.sftpPreviewEditMode = !this.sftpPreviewEditMode;
+                })
+            }
+
+            Button('Native', { type: ButtonType.Normal, stateEffect: false })
+              .height(26)
+              .padding({ left: 7, right: 7 })
+              .fontSize(10)
+              .fontColor('#E2E8F8')
+              .backgroundColor('#242638')
+              .border({ width: 1, color: '#34374E', radius: 6 })
+              .onClick(() => {
+                const name = this.sftpPreviewPath.split('/').pop() ?? 'file.txt';
+                this.openNativePreview(this.sftpPreviewPath, name, 'text/plain');
+              })
+
+            Button('Save', { type: ButtonType.Normal, stateEffect: false })
               .height(26)
               .padding({ left: 8, right: 8 })
-              .fontSize(11)
+              .fontSize(10)
               .fontColor('#11111B')
               .backgroundColor('#A6E3A1')
-              .borderRadius(5)
+              .borderRadius(6)
               .onClick(() => this.savePreviewFileToServer())
 
-            Button('Down', { type: ButtonType.Normal })
+            Button('Down', { type: ButtonType.Normal, stateEffect: false })
               .height(26)
               .padding({ left: 8, right: 8 })
-              .fontSize(11)
+              .fontSize(10)
               .fontColor('#11111B')
               .backgroundColor('#89B4FA')
-              .borderRadius(5)
+              .borderRadius(6)
               .onClick(() => this.downloadPreviewFile())
 
-            Button('✕', { type: ButtonType.Normal })
+            Button('✕', { type: ButtonType.Normal, stateEffect: false })
               .height(26)
               .width(26)
               .fontSize(11)
               .fontColor('#CDD6F4')
               .backgroundColor('#313244')
-              .borderRadius(5)
+              .borderRadius(6)
               .onClick(() => {
                 this.sftpPreviewPath = '';
                 this.sftpPreviewContent = '';
+                this.sftpDocBlocks = [];
               })
           }
 
-          TextArea({ text: this.sftpPreviewContent })
+          if (!this.sftpPreviewEditMode && this.sftpPreviewKind !== 'text') {
+            Scroll() {
+              Column({ space: 7 }) {
+                ForEach(this.sftpDocBlocks, (blk: RichDocBlock) => {
+                  if (blk.kind === 'h1') {
+                    Text(blk.text)
+                      .fontColor('#CBA6F7')
+                      .fontSize(16)
+                      .fontWeight(FontWeight.Bold)
+                      .width('100%')
+                      .padding({ top: 4 })
+                  } else if (blk.kind === 'h2') {
+                    Text(blk.text)
+                      .fontColor('#89B4FA')
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Bold)
+                      .width('100%')
+                      .padding({ top: 3 })
+                  } else if (blk.kind === 'h3') {
+                    Text(blk.text)
+                      .fontColor('#94E2D5')
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .width('100%')
+                  } else if (blk.kind === 'meta') {
+                    Text(blk.text)
+                      .fontColor('#A6ADC8')
+                      .fontSize(11)
+                      .fontStyle(FontStyle.Italic)
+                      .width('100%')
+                  } else if (blk.kind === 'math') {
+                    Text(blk.text)
+                      .fontColor('#F9E2AF')
+                      .fontSize(12)
+                      .fontFamily('monospace')
+                      .width('100%')
+                      .padding(9)
+                      .backgroundColor('#161626')
+                      .border({ width: 1, color: '#453C5C', radius: 7 })
+                  } else if (blk.kind === 'code') {
+                    Text(blk.text)
+                      .fontColor('#A6E3A1')
+                      .fontSize(11)
+                      .fontFamily('monospace')
+                      .width('100%')
+                      .padding(9)
+                      .backgroundColor('#11111B')
+                      .border({ width: 1, color: '#2A2C3E', radius: 7 })
+                  } else if (blk.kind === 'quote') {
+                    Text(blk.text)
+                      .fontColor('#BAC2DE')
+                      .fontSize(12)
+                      .fontStyle(FontStyle.Italic)
+                      .width('100%')
+                      .padding({ left: 10, top: 4, bottom: 4 })
+                      .border({ width: { left: 3 }, color: '#89B4FA' })
+                  } else if (blk.kind === 'bullet') {
+                    Text(blk.text)
+                      .fontColor('#CDD6F4')
+                      .fontSize(12)
+                      .width('100%')
+                      .padding({ left: 8 })
+                  } else {
+                    Text(blk.text)
+                      .fontColor('#CDD6F4')
+                      .fontSize(12)
+                      .lineHeight(18)
+                      .width('100%')
+                  }
+                })
+              }
+              .width('100%')
+              .padding(8)
+            }
             .width('100%')
-            .height(260)
-            .fontSize(11)
-            .fontFamily('monospace')
-            .fontColor('#CDD6F4')
-            .backgroundColor('#11111B')
-            .border({ width: 1, color: '#313244', radius: 6 })
-            .onChange((v) => { this.sftpPreviewContent = v; })
+            .height(this.isLandscape ? Math.max(180, this.canvasHeightVp - 120) : 320)
+            .backgroundColor('#131420')
+            .border({ width: 1, color: '#2A2C3E', radius: 8 })
+          } else {
+            TextArea({ text: this.sftpPreviewContent })
+              .width('100%')
+              .height(this.isLandscape ? Math.max(180, this.canvasHeightVp - 120) : 320)
+              .fontSize(11)
+              .fontFamily('monospace')
+              .fontColor('#CDD6F4')
+              .backgroundColor('#11111B')
+              .border({ width: 1, color: '#313244', radius: 6 })
+              .onChange((v) => { this.sftpPreviewContent = v; })
+          }
         }
-        .width('92%')
-        .constraintSize({ maxWidth: 520 })
-        .margin({ top: 44 })
+        .width(this.isLandscape ? '84%' : '94%')
+        .constraintSize({ maxWidth: 620 })
+        .margin({ top: this.isLandscape ? 14 : 44 })
         .padding(12)
         .backgroundColor('#FA181825')
         .border({ width: 1.5, color: '#F9E2AF', radius: 12 })
