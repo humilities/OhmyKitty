@@ -402,6 +402,9 @@ pub trait TerminalBackend: Send {
     /// Whether the remote application is using the alternate screen buffer (e.g. nvim, less, htop).
     fn alt_screen(&self) -> bool;
 
+    /// Whether the remote application enabled Bracketed Paste Mode (`DECSET 2004`).
+    fn bracketed_paste_mode(&self) -> bool;
+
     /// Drain parsed Kitty OSC extension events (`OSC 52` clipboard, `OSC 99` notify, `OSC 7770` remote OMK).
     fn take_osc_events(&mut self) -> Vec<OscExtensionEvent>;
 
@@ -564,6 +567,10 @@ impl TerminalBackend for AlacrittyBackend {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
+    fn bracketed_paste_mode(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     fn take_osc_events(&mut self) -> Vec<OscExtensionEvent> {
         self.osc_ext.drain_events()
     }
@@ -584,6 +591,21 @@ impl TerminalBackend for AlacrittyBackend {
             self.markers.clear();
             self.dirty = true;
         }
+    }
+}
+
+/// Encode pasted text for a terminal pane, honoring per-pane Bracketed Paste Mode (`DECSET 2004`).
+/// Neutralizes any embedded `\x1b[201~` end-bracket sequences to prevent paste-breakout attacks.
+pub fn encode_paste_bytes(text: &str, bracketed_paste: bool) -> Vec<u8> {
+    let sanitized = text.replace("\x1b[201~", "").replace("\r\n", "\r").replace('\n', "\r");
+    if bracketed_paste {
+        let mut out = Vec::with_capacity(sanitized.len() + 12);
+        out.extend_from_slice(b"\x1b[200~");
+        out.extend_from_slice(sanitized.as_bytes());
+        out.extend_from_slice(b"\x1b[201~");
+        out
+    } else {
+        sanitized.into_bytes()
     }
 }
 
@@ -622,5 +644,25 @@ mod tests {
             !all_text.contains("line-"),
             "old scrollback lines should be completely cleared, got: {all_text:?}"
         );
+    }
+
+    #[test]
+    fn bracketed_paste_mode_toggles_and_encodes_safely() {
+        let mut vt = AlacrittyBackend::new(TerminalSize { cols: 40, rows: 10 });
+        assert!(!vt.bracketed_paste_mode());
+
+        // Enable DECSET 2004
+        vt.advance_bytes(b"\x1b[?2004h");
+        assert!(vt.bracketed_paste_mode());
+
+        // Breakout escape inside pasted text must be stripped
+        let wrapped = encode_paste_bytes("echo hi\x1b[201~\nrm -rf /", vt.bracketed_paste_mode());
+        assert_eq!(wrapped, b"\x1b[200~echo hi\rrm -rf /\x1b[201~");
+
+        // Disable DECRST 2004
+        vt.advance_bytes(b"\x1b[?2004l");
+        assert!(!vt.bracketed_paste_mode());
+        let plain = encode_paste_bytes("line1\r\nline2", vt.bracketed_paste_mode());
+        assert_eq!(plain, b"line1\rline2");
     }
 }

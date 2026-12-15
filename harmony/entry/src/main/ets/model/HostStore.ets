@@ -3,6 +3,8 @@ import { common } from '@kit.AbilityKit';
 
 export type AuthType = 'password' | 'key';
 export type ProtocolType = 'ssh' | 'mosh';
+export type HostEnv = 'default' | 'dev' | 'test' | 'prod';
+export type OrientationMode = 'system' | 'landscape' | 'portrait' | 'remember';
 
 export interface HostProfile {
   id: string;
@@ -12,6 +14,7 @@ export interface HostProfile {
   username: string;
   authType: AuthType;
   protocol?: ProtocolType;
+  env?: HostEnv;
   encryptedSecret: string;
 }
 
@@ -28,6 +31,8 @@ const KNOWN_HOSTS_KEY = 'known_hosts_json';
 const SNIPPETS_KEY = 'snippets_json';
 const BIOMETRIC_KEY = 'biometric_lock_enabled';
 const KITTY_CONF_KEY = 'custom_kitty_conf';
+const ORIENTATION_MODE_KEY = 'orientation_mode';
+const LAST_LANDSCAPE_KEY = 'last_landscape_state';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -169,5 +174,43 @@ export class HostStore {
   public setCustomKittyConf(conf: string): void {
     this.pref.putSync(KITTY_CONF_KEY, conf);
     this.pref.flush();
+  }
+
+  public getOrientationMode(): OrientationMode {
+    try {
+      const raw = this.pref.getSync(ORIENTATION_MODE_KEY, 'system') as string;
+      if (raw === 'system' || raw === 'landscape' || raw === 'portrait' || raw === 'remember') {
+        return raw;
+      }
+      return 'system';
+    } catch (_) {
+      return 'system';
+    }
+  }
+
+  public setOrientationMode(mode: OrientationMode): void {
+    try {
+      this.pref.putSync(ORIENTATION_MODE_KEY, mode);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getLastLandscape(): boolean {
+    try {
+      return this.pref.getSync(LAST_LANDSCAPE_KEY, true) as boolean;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  public setLastLandscape(isLandscape: boolean): void {
+    try {
+      this.pref.putSync(LAST_LANDSCAPE_KEY, isLandscape);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
   }
 }

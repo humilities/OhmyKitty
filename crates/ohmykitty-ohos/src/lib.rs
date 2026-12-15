@@ -25,7 +25,7 @@ use napi_ohos::Env;
 use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, HostKeyChallenge, OmkOp,
     OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing, SshConfig, SshSessionHandle,
-    TransportEvent, compile_omk, spawn_mosh_session, spawn_ssh_session,
+    TransportEvent, compile_omk, encode_paste_bytes, spawn_mosh_session, spawn_ssh_session,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -60,6 +60,13 @@ enum EngineMsg {
     },
     SurfaceDestroyed,
     SendInput(Vec<u8>),
+    SendPaste {
+        text: String,
+        broadcast_all: bool,
+    },
+    SetPaneProd(bool),
+    SetBroadcast(bool),
+    AppBackground,
     ConnectRemote {
         host: String,
         port: u16,
@@ -178,6 +185,12 @@ fn emit_split_sync(mode: SplitMode, ratio: f32) {
     ));
 }
 
+fn emit_broadcast_sync(active: bool, count: usize, skipped_prod: usize) {
+    push_host_event(format!(
+        "{{\"type\":\"broadcast\",\"active\":{active},\"count\":{count},\"skippedProd\":{skipped_prod}}}"
+    ));
+}
+
 fn engine_tx() -> &'static Sender<EngineMsg> {
     ENGINE_TX.get_or_init(|| {
         let (tx, rx) = unbounded();
@@ -219,6 +232,7 @@ struct PaneState {
     engine: SessionEngine,
     ssh_handle: Option<SshSessionHandle>,
     net_rx: Option<Receiver<TransportEvent>>,
+    is_prod: bool,
     last_cols: usize,
     last_rows: usize,
     banner_seeded: bool,
@@ -249,6 +263,7 @@ impl PaneState {
             engine,
             ssh_handle: None,
             net_rx: None,
+            is_prod: false,
             last_cols: cols,
             last_rows: rows,
             banner_seeded: false,
@@ -1728,6 +1743,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         if tab.broadcast && tab.panes.len() > 1 {
                             let active_p = tab.active_pane;
                             for (p_idx, pane) in tab.panes.iter_mut().enumerate() {
+                                // Production safety rule (T16): Prod panes are excluded from Broadcast!
+                                if pane.is_prod {
+                                    continue;
+                                }
                                 pane.selection = None;
                                 pane.engine.scroll_to_bottom();
                                 if let Some(h) = &pane.ssh_handle {
@@ -1829,11 +1848,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             LocalAction::SetBroadcast(on) => {
                                 if let Some(t) = tabs.get_mut(active_idx) {
                                     t.broadcast = on;
+                                    let eligible = t.panes.iter().filter(|p| !p.is_prod).count();
+                                    let skipped = t.panes.iter().filter(|p| p.is_prod).count();
+                                    emit_broadcast_sync(on, eligible, skipped);
                                 }
-                                push_host_event(format!(
-                                    "{{\"type\":\"notify\",\"msg\":\"Broadcast {}\"}}",
-                                    if on { "ON" } else { "OFF" }
-                                ));
                             }
                             LocalAction::RunOmkOps(ops) => {
                                 execute_omk_ops(
@@ -1948,6 +1966,79 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
+                EngineMsg::SendPaste { text, broadcast_all } => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let do_broadcast = (broadcast_all || tab.broadcast) && tab.panes.len() > 1;
+                        if do_broadcast {
+                            for pane in &mut tab.panes {
+                                if pane.is_prod {
+                                    continue;
+                                }
+                                pane.selection = None;
+                                pane.engine.scroll_to_bottom();
+                                // Check Bracketed Paste per pane independently!
+                                let payload = encode_paste_bytes(&text, pane.engine.bracketed_paste_mode());
+                                if let Some(h) = &pane.ssh_handle {
+                                    let _ = h.write(payload);
+                                } else {
+                                    let clean = text.replace('\r', "").replace('\n', " ");
+                                    for ch in clean.chars() {
+                                        pane.local_chars.insert(pane.local_cursor, ch);
+                                        pane.local_cursor += 1;
+                                    }
+                                    pane.redraw_local_line();
+                                }
+                            }
+                            needs_redraw = true;
+                        } else {
+                            let pane = tab.active_pane_mut();
+                            pane.selection = None;
+                            pane.engine.scroll_to_bottom();
+                            let payload = encode_paste_bytes(&text, pane.engine.bracketed_paste_mode());
+                            if let Some(h) = &pane.ssh_handle {
+                                let _ = h.write(payload);
+                            } else {
+                                let clean = text.replace('\r', "").replace('\n', " ");
+                                for ch in clean.chars() {
+                                    pane.local_chars.insert(pane.local_cursor, ch);
+                                    pane.local_cursor += 1;
+                                }
+                                pane.redraw_local_line();
+                                needs_redraw = true;
+                            }
+                        }
+                    }
+                }
+                EngineMsg::SetPaneProd(is_prod) => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        tab.active_pane_mut().is_prod = is_prod;
+                        if tab.broadcast {
+                            let eligible = tab.panes.iter().filter(|p| !p.is_prod).count();
+                            let skipped = tab.panes.iter().filter(|p| p.is_prod).count();
+                            emit_broadcast_sync(true, eligible, skipped);
+                        }
+                    }
+                }
+                EngineMsg::SetBroadcast(on) => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        tab.broadcast = on;
+                        let eligible = tab.panes.iter().filter(|p| !p.is_prod).count();
+                        let skipped = tab.panes.iter().filter(|p| p.is_prod).count();
+                        emit_broadcast_sync(on, eligible, skipped);
+                    }
+                }
+                EngineMsg::AppBackground => {
+                    let mut had_broadcast = false;
+                    for tab in &mut tabs {
+                        if tab.broadcast {
+                            tab.broadcast = false;
+                            had_broadcast = true;
+                        }
+                    }
+                    if had_broadcast {
+                        emit_broadcast_sync(false, 0, 0);
+                    }
+                }
                 EngineMsg::DisconnectSsh => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         let pane = tab.active_pane_mut();
@@ -1955,6 +2046,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             old.disconnect();
                         }
                         pane.net_rx = None;
+                        pane.is_prod = false;
                         let out = format!(
                             "\r\n\x1b[38;2;166;173;200m[Disconnected]\x1b[0m\r\n{}",
                             format_starship_prompt(pane.last_cols, pane.label_id)
@@ -2219,6 +2311,13 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::SwitchTab(tab_id) => {
                     if let Some(pos) = tabs.iter().position(|t| t.id == tab_id) {
+                        // Safety: turn off broadcast when switching workspaces/tabs
+                        if let Some(prev) = tabs.get_mut(active_idx) {
+                            if prev.broadcast {
+                                prev.broadcast = false;
+                                emit_broadcast_sync(false, 0, 0);
+                            }
+                        }
                         active_idx = pos;
                         needs_redraw = true;
                     }
@@ -2555,6 +2654,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     // Cleanly detach dead SSH/Mosh handle and drop right back into local shell!
                     pane.ssh_handle = None;
                     pane.net_rx = None;
+                    pane.is_prod = false;
                     pane.local_chars.clear();
                     pane.local_cursor = 0;
                     let prompt = format!(
@@ -3110,6 +3210,33 @@ pub fn disconnect_ssh() {
 #[napi]
 pub fn on_app_foreground() {
     let _ = engine_tx().send(EngineMsg::ResumeForeground);
+}
+
+/// Notify native session layer when entering background (auto-disables Broadcast safety lock).
+#[napi]
+pub fn on_app_background() {
+    let _ = engine_tx().send(EngineMsg::AppBackground);
+}
+
+/// Paste text into the active pane (or non-prod broadcast panes), checking per-pane Bracketed Paste Mode.
+#[napi]
+pub fn send_paste(text: String, broadcast_all: bool) {
+    let _ = engine_tx().send(EngineMsg::SendPaste {
+        text,
+        broadcast_all,
+    });
+}
+
+/// Mark whether the active pane is connected to a Production (`prod`) host (auto-excluded from Broadcast).
+#[napi]
+pub fn set_pane_prod(is_prod: bool) {
+    let _ = engine_tx().send(EngineMsg::SetPaneProd(is_prod));
+}
+
+/// Enable or disable Broadcast mode on the active tab (Prod panes are excluded by default).
+#[napi]
+pub fn set_broadcast(enabled: bool) {
+    let _ = engine_tx().send(EngineMsg::SetBroadcast(enabled));
 }
 
 #[napi]

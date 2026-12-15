@@ -8,7 +8,7 @@ pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, 
 pub use ohmykitty_vt::{
     AlacrittyBackend, ColorPalette, CompileError, GridSnapshot, InlineImage, KeyModifiers, OmkOp,
     OmkProgram, OscExtensionEvent, Rgb, SelectionRange, TerminalBackend, TerminalSize, compile_omk,
-    encode_key_csi_u, encode_special_key,
+    encode_key_csi_u, encode_paste_bytes, encode_special_key,
 };
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -61,6 +61,10 @@ impl SessionEngine {
 
     pub fn alt_screen(&self) -> bool {
         self.vt.alt_screen()
+    }
+
+    pub fn bracketed_paste_mode(&self) -> bool {
+        self.vt.bracketed_paste_mode()
     }
 
     pub fn take_osc_events(&mut self) -> Vec<OscExtensionEvent> {

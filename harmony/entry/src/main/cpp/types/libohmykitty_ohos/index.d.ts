@@ -43,6 +43,9 @@ export declare function finishSelection(): string
   */
 export declare function focusPaneAt(xPx: number, yPx: number): boolean
 
+/** Notify native session layer when entering background (auto-disables Broadcast safety lock). */
+export declare function onAppBackground(): void
+
 /** Notify active SSH/Mosh transports when returning to foreground after screen-off/background. */
 export declare function onAppForeground(): void
 
@@ -75,6 +78,9 @@ export declare function sendInput(text: string): void
   */
 export declare function sendMouseTap(xPx: number, yPx: number, doubleClick: boolean): boolean
 
+/** Paste text into the active pane (or non-prod broadcast panes), checking per-pane Bracketed Paste Mode. */
+export declare function sendPaste(text: string, broadcastAll: boolean): void
+
 export declare function sendRawBytes(bytes: Array<number>): void
 
 /**
@@ -83,7 +89,13 @@ export declare function sendRawBytes(bytes: Array<number>): void
   */
 export declare function setBottomInset(insetPx: number): void
 
+/** Enable or disable Broadcast mode on the active tab (Prod panes are excluded by default). */
+export declare function setBroadcast(enabled: boolean): void
+
 export declare function setFontSize(sizePx: number): void
+
+/** Mark whether the active pane is connected to a Production (`prod`) host (auto-excluded from Broadcast). */
+export declare function setPaneProd(isProd: boolean): void
 
 /** Adjust active split pane ratio (`0.2`..=`0.8`, default `0.5`). */
 export declare function setSplitRatio(ratio: number): void

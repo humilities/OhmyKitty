@@ -4,7 +4,20 @@
 
 ---
 
-## 2026-12-15 · 战略路线升级 v2.0 & 真机实测打磨
+## 2026-12-15 · 战略路线升级 v2.0 & Sprint 0 + Sprint 1A 落地
+
+### Sprint 0 + Sprint 1A — 输入安全、按窗格 Bracketed Paste、生产红线保护、Ctrl 三态、长按连发与四模式方向策略
+- **使用技术**：
+  - **模块化与多语言底座**：拆分出 `services/InputRouter.ets` 统一输入路由、`components/input/PastePreview.ets`、`components/session/BroadcastBanner.ets`、`components/session/EnvironmentBadge.ets`，并建立鸿蒙原生三套字符串资源 `resources/{base,zh_CN,en_US}/element/string.json`；
+  - **按窗格独立 Bracketed Paste（DECSET 2004）**：在 `ohmykitty-vt` 暴露 `TermMode::BRACKETED_PASTE` 与安全编码器 `encode_paste_bytes()`（自动中和粘贴文本内嵌的 `\x1b[201~` 逃逸注入，广播粘贴时按每个窗格各自的 VT 状态独立封包）；
+  - **安全广播与 4 级环境标签**：`HostStore` 扩展向后兼容的 `HostEnv = 'default' | 'dev' | 'test' | 'prod'`（旧主机默认 `default`）；Rust 侧 `PaneState.is_prod` 自动拦截生产窗格接收广播，切标签或进后台通过 `onAppBackground()` 自动关闭广播；
+  - **三态 Ctrl 与安全长按连发**：`InputRouter` 管理 `off → oneshot (CTRL ●) → locked (CTRL 🔒)` 状态机（320ms 双击判定 + 长按提示 + 切标签/退后台自动归零）；`↑ ↓ ← → BS` 支持 380ms 起步 / 55ms 间隔连发，并在松手、取消、手指移出按钮边界、切窗格或进后台时立即终止；
+  - **四模式屏幕方向策略**：`HostStore` 持久化 `OrientationMode`（`system` 跟随系统 / `landscape` 默认横屏 / `portrait` 默认竖屏 / `remember` 记住上次方向），`EntryAbility` 启动即应用并实时记录最近方向。
+- **问题与改进**：
+  1. 彻底堵住网页复制带换行直接执行、长文本误贴和广播误贴的安全隐患（T01/T02）；
+  2. 生产服务器在全屏沉浸模式下也保留顶部红色细线 + `PROD` 徽章，且默认被广播模式排除并由顶部红条清晰提示（T15/T16）；
+  3. 解决手机敲组合键繁琐和长按方向/退格误卡死的问题（T06/T07）；
+  4. 屏幕方向由用户自主选择 4 种策略并跨重启持久生效（T17）。
 
 ### 文档与路线图升级 — 引入《OhmyKitty 产品演进蓝图 v2.0》（`docs/ROADMAP_V2.md`）
 - **定位升级**：从“高性能 Kitty 风格终端”正式拓展为 **「OhmyKitty —— 鸿蒙原生的移动远程开发工作台」**（保留 Kitty 专业终端内核，叠加不断线工作流、远程开发联动与移动端 AI 编程接管）。

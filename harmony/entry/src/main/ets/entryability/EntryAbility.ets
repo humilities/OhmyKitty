@@ -2,6 +2,7 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want, wantAgent } fr
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { HostStore, OrientationMode } from '../model/HostStore';
 
 const DOMAIN = 0x0000;
 
@@ -13,6 +14,7 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate('foregroundSeq', 0);
+    AppStorage.setOrCreate('backgroundSeq', 0);
     AppStorage.setOrCreate('remoteSessionActive', false);
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onCreate');
   }
@@ -97,8 +99,19 @@ export default class EntryAbility extends UIAbility {
       mainWindow.setWindowLayoutFullScreen(true);
       if (!this.orientationInitialized) {
         this.orientationInitialized = true;
-        // Open preferentially in Landscape while still obeying physical phone rotation sensor!
-        mainWindow.setPreferredOrientation(window.Orientation.USER_ROTATION_LANDSCAPE);
+        const store = new HostStore(this.context);
+        const mode: OrientationMode = store.getOrientationMode();
+        let target: window.Orientation = window.Orientation.AUTO_ROTATION_RESTRICTED;
+        if (mode === 'landscape') {
+          target = window.Orientation.USER_ROTATION_LANDSCAPE;
+        } else if (mode === 'portrait') {
+          target = window.Orientation.USER_ROTATION_PORTRAIT;
+        } else if (mode === 'remember') {
+          target = store.getLastLandscape()
+            ? window.Orientation.USER_ROTATION_LANDSCAPE
+            : window.Orientation.USER_ROTATION_PORTRAIT;
+        }
+        mainWindow.setPreferredOrientation(target);
       }
       // Hide both top status bar (clock/battery/signal) and bottom nav bar like Termux
       mainWindow.setWindowSystemBarEnable([]);
@@ -152,6 +165,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    const bgPrev = AppStorage.get<number>('backgroundSeq') ?? 0;
+    AppStorage.setOrCreate('backgroundSeq', bgPrev + 1);
     const hasRemote = AppStorage.get<boolean>('remoteSessionActive') ?? false;
     if (hasRemote) {
       this.startContinuousKeepAlive();

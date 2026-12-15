@@ -6,14 +6,27 @@ import { fileUri } from '@kit.CoreFileKit';
 import { filePreview } from '@kit.PreviewKit';
 import ohmykitty from 'libohmykitty_ohos.so';
 import { BiometricAuth } from '../model/BiometricAuth';
-import { AuthType, CommandSnippet, HostProfile, HostStore, ProtocolType } from '../model/HostStore';
+import {
+  AuthType,
+  CommandSnippet,
+  HostEnv,
+  HostProfile,
+  HostStore,
+  OrientationMode,
+  ProtocolType
+} from '../model/HostStore';
 import { KeyVault } from '../model/KeyVault';
+import { CtrlMode, InputRouter } from '../services/InputRouter';
+import { PastePreview } from '../components/input/PastePreview';
+import { BroadcastBanner } from '../components/session/BroadcastBanner';
+import { EnvironmentBadge } from '../components/session/EnvironmentBadge';
 
 interface VirtualKey {
   label: string;
   bytes?: number[];
   text?: string;
   modifier?: 'ctrl' | 'alt';
+  repeatable?: boolean;
 }
 
 interface ThemePreset {
@@ -28,6 +41,7 @@ interface TabItem {
   id: number;
   label: string;
   lastHost?: HostProfile;
+  env?: HostEnv;
   splitMode?: SplitDirection;
   splitRatio?: number;
 }
@@ -38,6 +52,9 @@ interface HostBridgeEvent {
   msg?: string;
   mode?: string;
   ratio?: number;
+  active?: boolean;
+  count?: number;
+  skippedProd?: number;
 }
 
 interface HostKeyChallengeInfo {
@@ -87,11 +104,12 @@ const IME_ANCHOR: string = 'ohmykittyanchor';
 @Entry
 @Component
 struct Index {
-  @State ctrlActive: boolean = false;
+  @State ctrlMode: CtrlMode = 'off';
   @State altActive: boolean = false;
   @State keyboardVisible: boolean = false;
   @StorageProp('keyboardHeightPx') @Watch('onKeyboardHeightChange') keyboardHeightPx: number = 0;
   @StorageProp('foregroundSeq') @Watch('onAppForeground') foregroundSeq: number = 0;
+  @StorageProp('backgroundSeq') @Watch('onAppBackground') backgroundSeq: number = 0;
 
   @State showConnectBar: boolean = false;
   @State drawerTab: DrawerTab = 'hosts';
@@ -107,8 +125,16 @@ struct Index {
   @State username: string = 'root';
   @State authType: AuthType = 'password';
   @State protocolType: ProtocolType = 'ssh';
+  @State hostEnv: HostEnv = 'default';
   @State password: string = '';
   @State privateKeyPem: string = '';
+
+  // Input Safety (Paste Preview), Broadcast & Orientation Preferences (Sprint 1A)
+  @State pendingPasteText: string = '';
+  @State broadcastActive: boolean = false;
+  @State broadcastCount: number = 0;
+  @State broadcastSkippedProd: number = 0;
+  @State orientationMode: OrientationMode = 'system';
 
   // Selection, Split Pane & Toast feedback state
   @State toastText: string = '';
@@ -179,6 +205,10 @@ struct Index {
   private establishedRemoteTabs: Set<number> = new Set();
   private pendingWakeReconnect: boolean = false;
   private wakeReconnectTimer: number = -1;
+  private lastCtrlTapMs: number = 0;
+  private repeatDelayTimer: number = -1;
+  private repeatIntervalTimer: number = -1;
+  private didRepeatKey: boolean = false;
 
   private readonly keys: VirtualKey[] = [
     { label: 'ESC', bytes: [0x1b] },
@@ -188,15 +218,15 @@ struct Index {
     { label: '^C', bytes: [0x03] },
     { label: '^D', bytes: [0x04] },
     { label: '^L', bytes: [0x0c] },
-    { label: '↑', bytes: [0x1b, 0x5b, 0x41] },
-    { label: '↓', bytes: [0x1b, 0x5b, 0x42] },
-    { label: '←', bytes: [0x1b, 0x5b, 0x44] },
-    { label: '→', bytes: [0x1b, 0x5b, 0x43] },
+    { label: '↑', bytes: [0x1b, 0x5b, 0x41], repeatable: true },
+    { label: '↓', bytes: [0x1b, 0x5b, 0x42], repeatable: true },
+    { label: '←', bytes: [0x1b, 0x5b, 0x44], repeatable: true },
+    { label: '→', bytes: [0x1b, 0x5b, 0x43], repeatable: true },
     { label: '|', bytes: [0x7c] },
     { label: '/', bytes: [0x2f] },
     { label: '-', bytes: [0x2d] },
     { label: '~', bytes: [0x7e] },
-    { label: 'BS', bytes: [0x7f] },
+    { label: 'BS', bytes: [0x7f], repeatable: true },
     { label: 'RET', bytes: [0x0d] },
   ];
 
@@ -229,6 +259,7 @@ struct Index {
         this.activeTheme = this.hostStore.getTheme();
         this.biometricLock = this.hostStore.getBiometricLock();
         this.customKittyConf = this.hostStore.getCustomKittyConf();
+        this.orientationMode = this.hostStore.getOrientationMode();
         if (this.activeTheme === 'custom' && this.customKittyConf.length > 0) {
           ohmykitty.applyKittyConf(this.customKittyConf);
         } else {
@@ -254,8 +285,51 @@ struct Index {
       clearTimeout(this.wakeReconnectTimer);
       this.wakeReconnectTimer = -1;
     }
+    this.stopKeyRepeat();
     this.stopContinuousKeepAlive();
     this.stopScrollFling();
+  }
+
+  private stopKeyRepeat(): void {
+    if (this.repeatDelayTimer >= 0) {
+      clearTimeout(this.repeatDelayTimer);
+      this.repeatDelayTimer = -1;
+    }
+    if (this.repeatIntervalTimer >= 0) {
+      clearInterval(this.repeatIntervalTimer);
+      this.repeatIntervalTimer = -1;
+    }
+  }
+
+  private startKeyRepeat(bytes: number[]): void {
+    this.stopKeyRepeat();
+    this.didRepeatKey = false;
+    this.repeatDelayTimer = setTimeout(() => {
+      this.didRepeatKey = true;
+      InputRouter.sendRawBytes(bytes, this.ctrlMode, this.altActive);
+      this.repeatIntervalTimer = setInterval(() => {
+        InputRouter.sendRawBytes(bytes, this.ctrlMode, this.altActive);
+      }, 55);
+    }, 380);
+  }
+
+  private clearTempModifiers(): void {
+    this.ctrlMode = 'off';
+    this.altActive = false;
+    this.lastCtrlTapMs = 0;
+  }
+
+  private onAppBackground(): void {
+    if (this.backgroundSeq <= 0) {
+      return;
+    }
+    // Safety rules: immediately stop key auto-repeat, clear modifier locks, disable Broadcast
+    this.stopKeyRepeat();
+    this.clearTempModifiers();
+    this.broadcastActive = false;
+    this.broadcastCount = 0;
+    this.broadcastSkippedProd = 0;
+    ohmykitty.onAppBackground();
   }
 
   private async startContinuousKeepAlive(): Promise<void> {
@@ -430,6 +504,13 @@ struct Index {
                 ev.mode === 'h' ? 'h' : (ev.mode === 'v' ? 'v' : 'none');
               const ratio = typeof ev.ratio === 'number' ? ev.ratio : 0.5;
               this.updateActiveTabSplit(mode, ratio);
+            } else if (ev.type === 'broadcast') {
+              this.broadcastActive = ev.active === true;
+              this.broadcastCount = typeof ev.count === 'number' ? ev.count : 0;
+              this.broadcastSkippedProd = typeof ev.skippedProd === 'number' ? ev.skippedProd : 0;
+              if (this.broadcastActive && this.broadcastSkippedProd > 0) {
+                this.showToast(`已自动排除 ${this.broadcastSkippedProd} 个生产环境窗格`);
+              }
             } else if (ev.type === 'connected') {
               this.establishedRemoteTabs.add(this.activeTabId);
               this.syncRemoteKeepAlive();
@@ -490,13 +571,34 @@ struct Index {
     return found ? found.label : 'local';
   }
 
-  private updateActiveTab(label: string, lastHost?: HostProfile): void {
+  private activeTabEnv(): HostEnv {
+    const found = this.activeTab();
+    return found?.env ?? 'default';
+  }
+
+  private envColor(env?: HostEnv): string {
+    if (env === 'prod') return '#F38BA8';
+    if (env === 'dev') return '#A6E3A1';
+    if (env === 'test') return '#89B4FA';
+    return '#7F849C';
+  }
+
+  private envTagText(env?: HostEnv): string {
+    if (env === 'prod') return 'PROD';
+    if (env === 'dev') return 'DEV';
+    if (env === 'test') return 'TEST';
+    return '';
+  }
+
+  private updateActiveTab(label: string, lastHost?: HostProfile, envOverride?: HostEnv): void {
+    const nextEnv: HostEnv = envOverride ?? (label === 'local' ? 'default' : (lastHost?.env ?? this.activeTabEnv()));
     this.tabs = this.tabs.map((t) => {
       if (t.id === this.activeTabId) {
         return {
           id: t.id,
           label: label,
           lastHost: lastHost ?? t.lastHost,
+          env: nextEnv,
           splitMode: t.splitMode,
           splitRatio: t.splitRatio,
         };
@@ -551,13 +653,17 @@ struct Index {
   }
 
   private onCreateTab(): void {
+    this.stopKeyRepeat();
+    this.clearTempModifiers();
     const newId = ohmykitty.createTab();
-    this.tabs = [...this.tabs, { id: newId, label: `tab#${newId}`, splitMode: 'none', splitRatio: 0.5 }];
+    this.tabs = [...this.tabs, { id: newId, label: `tab#${newId}`, env: 'default', splitMode: 'none', splitRatio: 0.5 }];
     this.activeTabId = newId;
     this.syncActiveTabSplit();
   }
 
   private onSwitchTab(id: number): void {
+    this.stopKeyRepeat();
+    this.clearTempModifiers();
     this.activeTabId = id;
     ohmykitty.switchTab(id);
     this.syncActiveTabSplit();
@@ -1029,8 +1135,15 @@ struct Index {
       const pb = pasteboard.getSystemPasteboard();
       const data = await pb.getData();
       const text = data.getPrimaryText();
-      if (text && text.length > 0) {
-        ohmykitty.sendInput(text);
+      if (!text || text.length === 0) {
+        this.showToast('剪贴板为空');
+        return;
+      }
+      if (InputRouter.shouldPreviewPaste(text, this.broadcastActive)) {
+        this.pendingPasteText = text;
+        this.hideKeyboard();
+      } else {
+        InputRouter.sendPaste(text, true, false);
       }
     } catch (_) {
       this.statusNotice = 'Clipboard empty or unavailable';
@@ -1124,36 +1237,47 @@ struct Index {
   }
 
   private dispatchCommittedText(text: string): void {
-    if (!text) {
-      return;
-    }
-    if (this.ctrlActive && text.length === 1) {
-      const code = text.toLowerCase().charCodeAt(0);
-      if (code >= 97 && code <= 122) {
-        if (this.kittyKeyboard) {
-          ohmykitty.sendInput(`\x1b[${code};5u`);
-        } else {
-          ohmykitty.sendRawBytes([code - 96]);
-        }
-        this.ctrlActive = false;
-        return;
+    const res = InputRouter.sendText(text, this.ctrlMode, this.altActive, this.kittyKeyboard);
+    this.ctrlMode = res.nextCtrlMode;
+    this.altActive = res.nextAltActive;
+  }
+
+  private handleCtrlTap(): void {
+    const now = Date.now();
+    if (this.ctrlMode === 'off') {
+      this.ctrlMode = 'oneshot';
+      this.lastCtrlTapMs = now;
+    } else if (this.ctrlMode === 'oneshot') {
+      if (now - this.lastCtrlTapMs <= InputRouter.CTRL_DOUBLE_TAP_MS) {
+        this.ctrlMode = 'locked';
+        this.showToast('CTRL 已锁定（再次点击取消）');
+      } else {
+        this.ctrlMode = 'off';
       }
+      this.lastCtrlTapMs = 0;
+    } else {
+      this.ctrlMode = 'off';
+      this.lastCtrlTapMs = 0;
     }
-    if (this.altActive) {
-      if (this.kittyKeyboard && text.length === 1) {
-        ohmykitty.sendInput(`\x1b[${text.charCodeAt(0)};3u`);
-        this.altActive = false;
-        return;
-      }
-      ohmykitty.sendRawBytes([0x1b]);
-      this.altActive = false;
+  }
+
+  private ctrlButtonLabel(): string {
+    if (this.ctrlMode === 'locked') {
+      return 'CTRL 🔒';
     }
-    ohmykitty.sendInput(text);
+    if (this.ctrlMode === 'oneshot') {
+      return 'CTRL ●';
+    }
+    return 'CTRL';
   }
 
   private onVirtualKeyClick(key: VirtualKey): void {
+    if (key.repeatable && this.didRepeatKey) {
+      this.didRepeatKey = false;
+      return;
+    }
     if (key.modifier === 'ctrl') {
-      this.ctrlActive = !this.ctrlActive;
+      this.handleCtrlTap();
       return;
     }
     if (key.modifier === 'alt') {
@@ -1161,21 +1285,17 @@ struct Index {
       return;
     }
     if (key.text) {
-      ohmykitty.sendInput(key.text);
-      this.ctrlActive = false;
+      InputRouter.sendShortcut(key.text);
+      if (this.ctrlMode === 'oneshot') {
+        this.ctrlMode = 'off';
+      }
       this.altActive = false;
       return;
     }
     if (key.bytes) {
-      if (this.altActive && key.bytes[0] !== 0x1b) {
-        ohmykitty.sendRawBytes([0x1b, ...key.bytes]);
-        this.altActive = false;
-      } else {
-        ohmykitty.sendRawBytes(key.bytes);
-      }
-      if (this.ctrlActive) {
-        this.ctrlActive = false;
-      }
+      const res = InputRouter.sendRawBytes(key.bytes, this.ctrlMode, this.altActive);
+      this.ctrlMode = res.nextCtrlMode;
+      this.altActive = res.nextAltActive;
     }
   }
 
@@ -1191,6 +1311,38 @@ struct Index {
     this.fontSizePx = fitted;
     ohmykitty.setFontSize(this.fontSizePx);
     this.showToast(`80-col fit (${fitted}px)`);
+  }
+
+  private applyOrientationMode(mode: OrientationMode): void {
+    this.orientationMode = mode;
+    if (this.hostStore) {
+      this.hostStore.setOrientationMode(mode);
+    }
+    if (!this.hostContext) {
+      return;
+    }
+    let target: window.Orientation = window.Orientation.AUTO_ROTATION_RESTRICTED;
+    if (mode === 'landscape') {
+      target = window.Orientation.USER_ROTATION_LANDSCAPE;
+    } else if (mode === 'portrait') {
+      target = window.Orientation.USER_ROTATION_PORTRAIT;
+    } else if (mode === 'remember') {
+      target = this.isLandscape
+        ? window.Orientation.USER_ROTATION_LANDSCAPE
+        : window.Orientation.USER_ROTATION_PORTRAIT;
+    }
+    window.getLastWindow(this.hostContext).then((win: window.Window) => {
+      win.setPreferredOrientation(target);
+      const labels: Record<OrientationMode, string> = {
+        'system': '方向：跟随系统',
+        'landscape': '方向：默认横屏',
+        'portrait': '方向：默认竖屏',
+        'remember': '方向：记住上次'
+      };
+      this.showToast(labels[mode]);
+    }).catch(() => {
+      this.showToast('Rotate unavailable');
+    });
   }
 
   private toggleOrientation(): void {
@@ -1239,7 +1391,9 @@ struct Index {
           ohmykitty.connectSsh(profile.host, profile.port, profile.username, secret, knownFp || undefined);
         }
       }
-      this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${profile.username}@${profile.host}`, profile);
+      const env: HostEnv = profile.env ?? 'default';
+      ohmykitty.setPaneProd(env === 'prod');
+      this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${profile.username}@${profile.host}`, profile, env);
       this.syncRemoteKeepAlive();
       this.statusNotice = '';
       this.showConnectBar = false;
@@ -1277,6 +1431,7 @@ struct Index {
       username: u,
       authType: this.authType,
       protocol: this.protocolType,
+      env: this.hostEnv,
       encryptedSecret: encrypted,
     };
 
@@ -1300,9 +1455,11 @@ struct Index {
       }
     }
 
-    this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${u}@${h}`, profile);
+    ohmykitty.setPaneProd(this.hostEnv === 'prod');
+    this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${u}@${h}`, profile, this.hostEnv);
     this.syncRemoteKeepAlive();
     this.aliasName = '';
+    this.hostEnv = 'default';
     this.password = '';
     this.privateKeyPem = '';
     this.statusNotice = '';
@@ -1494,6 +1651,7 @@ struct Index {
                   switchedPane = ohmykitty.focusPaneAt(xPx, yPx);
                 }
                 if (switchedPane) {
+                  this.stopKeyRepeat();
                   // Tapping another split pane switches focus WITHOUT dismissing keyboard!
                   if (!this.keyboardVisible) {
                     this.showKeyboard();
@@ -1624,6 +1782,20 @@ struct Index {
         )
       }
 
+      // Top environment indicator hairline + PROD badge (visible even in immersive fullscreen)
+      EnvironmentBadge({ env: this.activeTabEnv() })
+
+      // Prominent top red safety banner while Broadcast mode is active
+      if (this.broadcastActive) {
+        BroadcastBanner({
+          targetCount: this.broadcastCount,
+          skippedProdCount: this.broadcastSkippedProd,
+          onExit: () => {
+            ohmykitty.setBroadcast(false);
+          }
+        })
+      }
+
       // Subtle floating toast pill (selection copy / URL opened feedback)
       if (this.toastText.length > 0) {
         Text(this.toastText)
@@ -1632,7 +1804,7 @@ struct Index {
           .fontFamily('monospace')
           .fontWeight(FontWeight.Medium)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .margin({ top: 14 })
+          .margin({ top: this.broadcastActive ? 54 : 14 })
           .backgroundColor('#E6A6E3A1')
           .borderRadius(12)
       }
@@ -1697,25 +1869,50 @@ struct Index {
           Scroll() {
             Row({ space: 5 }) {
               ForEach(this.vimBarActive ? this.vimKeys : this.keys, (k: VirtualKey) => {
-                Button(k.label, { type: ButtonType.Normal, stateEffect: false })
+                Button(k.modifier === 'ctrl' ? this.ctrlButtonLabel() : k.label, { type: ButtonType.Normal, stateEffect: false })
                   .height(30)
                   .padding({ left: 9, right: 9 })
                   .fontSize(11)
                   .fontFamily('monospace')
                   .fontWeight(FontWeight.Medium)
                   .backgroundColor(
-                    (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
-                      ? '#89B4FA'
-                      : (this.vimBarActive ? '#26223A' : '#242536')
+                    k.modifier === 'ctrl' && this.ctrlMode === 'locked'
+                      ? '#FAB387'
+                      : ((k.modifier === 'ctrl' && this.ctrlMode === 'oneshot') || (k.modifier === 'alt' && this.altActive)
+                          ? '#89B4FA'
+                          : (this.vimBarActive ? '#26223A' : '#242536'))
                   )
                   .fontColor(
-                    (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
+                    (k.modifier === 'ctrl' && this.ctrlMode !== 'off') || (k.modifier === 'alt' && this.altActive)
                       ? '#11111B'
                       : (this.vimBarActive ? '#E2D4FA' : '#CDD6F4')
                   )
                   .borderRadius(9)
+                  .onTouch((ev: TouchEvent) => {
+                    if (!k.repeatable || !k.bytes) {
+                      return;
+                    }
+                    if (ev.type === TouchType.Down) {
+                      this.startKeyRepeat(k.bytes);
+                    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                      this.stopKeyRepeat();
+                    } else if (ev.type === TouchType.Move) {
+                      const t = ev.touches && ev.touches.length > 0 ? ev.touches[0] : undefined;
+                      if (t && (t.x < -8 || t.y < -8 || t.x > 58 || t.y > 46)) {
+                        this.stopKeyRepeat();
+                      }
+                    }
+                  })
+                  .gesture(
+                    LongPressGesture({ repeat: false, duration: 500 })
+                      .onAction(() => {
+                        if (k.modifier === 'ctrl') {
+                          this.showToast('单击 Ctrl：单次生效 · 双击：持续锁定');
+                        }
+                      })
+                  )
                   .onClick(() => this.onVirtualKeyClick(k))
-              }, (k: VirtualKey) => `${this.vimBarActive ? 'v' : 's'}_${k.label}`)
+              }, (k: VirtualKey) => `${this.vimBarActive ? 'v' : 's'}_${k.label}_${k.modifier === 'ctrl' ? this.ctrlMode : ''}`)
             }
             .padding({ left: 2, right: 4 })
           }
@@ -1894,6 +2091,17 @@ struct Index {
                 })
 
               if (this.splitMode !== 'none') {
+                Button(this.broadcastActive ? '广播 ON' : '广播', { type: ButtonType.Normal, stateEffect: false })
+                  .height(22)
+                  .padding({ left: 7, right: 7 })
+                  .fontSize(10)
+                  .fontColor(this.broadcastActive ? '#11111B' : '#F9E2AF')
+                  .backgroundColor(this.broadcastActive ? '#F38BA8' : '#242638')
+                  .border({ width: 1, color: this.broadcastActive ? '#F38BA8' : '#34374E', radius: 6 })
+                  .onClick(() => {
+                    ohmykitty.setBroadcast(!this.broadcastActive);
+                  })
+
                 Button('Single', { type: ButtonType.Normal })
                   .height(22)
                   .padding({ left: 7, right: 7 })
@@ -2072,10 +2280,25 @@ struct Index {
                       Row({ space: 8 }) {
                         Column({ space: 3 }) {
                           Row({ space: 6 }) {
+                            Row()
+                              .width(7)
+                              .height(7)
+                              .borderRadius(4)
+                              .backgroundColor(this.envColor(item.env))
                             Text(item.name)
                               .fontColor('#E2E8F8')
                               .fontSize(13)
                               .fontWeight(FontWeight.Medium)
+                            if (this.envTagText(item.env).length > 0) {
+                              Text(this.envTagText(item.env))
+                                .fontColor(item.env === 'prod' ? '#11111B' : this.envColor(item.env))
+                                .fontSize(9)
+                                .fontWeight(FontWeight.Bold)
+                                .fontFamily('monospace')
+                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                .backgroundColor(item.env === 'prod' ? '#F38BA8' : '#141520')
+                                .borderRadius(4)
+                            }
                             Text(item.protocol === 'mosh' ? 'MOSH' : 'SSH')
                               .fontColor(item.protocol === 'mosh' ? '#94E2D5' : '#89B4FA')
                               .fontSize(9)
@@ -2189,6 +2412,39 @@ struct Index {
                     .border({ width: 1, color: '#26283A', radius: 9 })
                   }
                   .width('100%')
+
+                  // Row 1.5: Host Environment Tag (Default / Dev / Test / Prod)
+                  Row({ space: 2 }) {
+                    ForEach(['default', 'dev', 'test', 'prod'] as HostEnv[], (envOpt: HostEnv) => {
+                      Button(
+                        envOpt === 'default' ? $r('app.string.env_default') :
+                        (envOpt === 'dev' ? $r('app.string.env_dev') :
+                        (envOpt === 'test' ? $r('app.string.env_test') : $r('app.string.env_prod'))),
+                        { type: ButtonType.Normal, stateEffect: false }
+                      )
+                        .layoutWeight(1)
+                        .height(26)
+                        .padding(0)
+                        .fontSize(11)
+                        .fontWeight(this.hostEnv === envOpt ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(
+                          this.hostEnv === envOpt
+                            ? (envOpt === 'prod' ? '#11111B' : this.envColor(envOpt))
+                            : '#7F849C'
+                        )
+                        .backgroundColor(
+                          this.hostEnv === envOpt
+                            ? (envOpt === 'prod' ? '#F38BA8' : '#26293D')
+                            : Color.Transparent
+                        )
+                        .borderRadius(7)
+                        .onClick(() => { this.hostEnv = envOpt; })
+                    })
+                  }
+                  .width('100%')
+                  .padding(3)
+                  .backgroundColor('#11121B')
+                  .border({ width: 1, color: '#26283A', radius: 9 })
 
                   // Row 2: Alias
                   TextInput({ placeholder: 'Alias (optional, e.g. Prod Server)', text: this.aliasName })
@@ -2573,6 +2829,43 @@ struct Index {
               .backgroundColor('#1B1C2A')
               .border({ width: 1, color: '#282A3D', radius: 11 })
 
+              // Screen Orientation Policy Card (4 modes: System / Landscape / Portrait / Remember)
+              Column({ space: 7 }) {
+                Text($r('app.string.orient_title'))
+                  .fontColor('#6C7086')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .width('100%')
+
+                Row({ space: 2 }) {
+                  ForEach(['system', 'landscape', 'portrait', 'remember'] as OrientationMode[], (m: OrientationMode) => {
+                    Button(
+                      m === 'system' ? $r('app.string.orient_system') :
+                      (m === 'landscape' ? $r('app.string.orient_landscape') :
+                      (m === 'portrait' ? $r('app.string.orient_portrait') : $r('app.string.orient_remember'))),
+                      { type: ButtonType.Normal, stateEffect: false }
+                    )
+                      .layoutWeight(1)
+                      .height(28)
+                      .padding(0)
+                      .fontSize(10)
+                      .fontWeight(this.orientationMode === m ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.orientationMode === m ? '#E2E8F8' : '#7F849C')
+                      .backgroundColor(this.orientationMode === m ? '#2A2D42' : Color.Transparent)
+                      .borderRadius(7)
+                      .onClick(() => this.applyOrientationMode(m))
+                  })
+                }
+                .width('100%')
+                .padding(3)
+                .backgroundColor('#11121B')
+                .border({ width: 1, color: '#26283A', radius: 9 })
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor('#1B1C2A')
+              .border({ width: 1, color: '#282A3D', radius: 11 })
+
               // Theme Palette Card (Clean wrapping layout, nothing cut off)
               Column({ space: 8 }) {
                 Row() {
@@ -2944,6 +3237,23 @@ struct Index {
         .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
       }
 
+      // Safe Paste Preview Modal (Multi-line / Long-text / Trailing-newline / Broadcast guard)
+      if (this.pendingPasteText.length > 0) {
+        PastePreview({
+          initialText: this.pendingPasteText,
+          broadcastActive: this.broadcastActive,
+          hasSplitPanes: this.splitMode !== 'none',
+          isLandscape: this.isLandscape,
+          onCancel: () => {
+            this.pendingPasteText = '';
+          },
+          onConfirm: (finalText: string, stripTrailing: boolean, broadcastAll: boolean) => {
+            this.pendingPasteText = '';
+            InputRouter.sendPaste(finalText, stripTrailing, broadcastAll);
+          }
+        })
+      }
+
       // SSH TOFU Host Key Verification Security Modal
       if (this.pendingChallenge !== null) {
         Column({ space: 10 }) {
@@ -3014,7 +3324,13 @@ struct Index {
         this.canvasHeightVp = h;
       }
       if (w > 0 && h > 0) {
-        this.isLandscape = w > h;
+        const nextLand = w > h;
+        if (nextLand !== this.isLandscape) {
+          this.isLandscape = nextLand;
+          if (this.hostStore) {
+            this.hostStore.setLastLandscape(nextLand);
+          }
+        }
       }
     })
   }

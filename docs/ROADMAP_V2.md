@@ -131,36 +131,47 @@ Wi-Fi↔5G 切换、电梯断网 30 秒、锁屏 10 分钟、切微信 5 分钟�
 
 ---
 
-## 七、三阶段执行路线图（含当前进度对照）
+## 七、修正后的精细执行路线图（Sprint 0 → Sprint 3C）
 
-### 第一阶段（P0）：让我敢于把它当作主力终端
-| 模块 | 目标能力 | 当前状态 |
+为避免单次 Sprint 跨层过重、确保每个小版本都能**独立构建、独立验收、真机实测**，研发拆分为 9 个递进小阶段，并从 Sprint 0 起同步落地 ArkTS 模块化拆解、状态归属原则与鸿蒙多语言资源文件（`resources/{base,zh_CN,en_US}/element/string.json`）。
+
+### 总体排期表
+| 阶段 | 核心交付 | 状态 |
 |---|---|---|
-| **1.1 断线提示、重连与会话恢复** | 精准断开原因、不清空画面、重连倒计时/取消、工作区持久化与恢复中心 | 🟡 已有后台 `DATA_TRANSFER` 保活与基础唤醒重连；待补恢复中心、断线原因分类与标签持久化 |
-| **1.2 多行粘贴预览与 Bracketed Paste** | 多行/末尾换行/广播粘贴确认弹窗 + `\x1b[200~` 封装 | ⬜ 待实现（高优先级、防误操作红线） |
-| **1.3 终端回滚搜索与不抢滚底** | 全量/正则回滚搜索、上下跳转、日志冻结、`↓ 还有 N 行新输出` 悬浮胶囊 | ⬜ 待实现（已有 GPU Markers 基础） |
-| **1.4 生产环境视觉警示与安全广播** | 主机环境色（Dev/Test/Prod 红色细线 + `PROD` 徽章）、广播横幅、防误发 | ⬜ 待实现 |
-| **1.5 本地命令编辑框 & 键盘交互精修** | 独立多行命令/Prompt 编辑框、Ctrl 双击锁定、方向/退格长按连发 | ⬜ 待实现 |
-| **1.6 SFTP 草稿与保存冲突保护** | 自动草稿、未保存标记、mtime 冲突检测、原子写入 | ⬜ 待实现（已有 PreviewKit & MD/LaTeX 预览） |
-| **1.7 屏幕方向四模式 + 全中文界面与新手引导** | 跟随系统/横屏/竖屏/记住上次、i18n 全面中文化、首次引导页 | 🟡 已恢复陀螺仪旋转；待补四模式与中文化 |
-| **1.8 真实稳定性与功耗压测** | 18 项真机矩阵验证 + 静置 0 重绘降耗 | 🟡 已落地 `Select` 唤醒与合并；待做真机压测报告 |
+| **Sprint 0** | 统一输入路由（`InputRouter`）、状态归属规范、ArkTS 组件目录搭建、i18n 资源文件起步 | ✅ 已完成 |
+| **Sprint 1A** | **输入安全与基础体验**：多行/超长/广播粘贴预览、按窗格独立 Bracketed Paste、4 级环境标签（Default/Dev/Test/Prod）与 `PROD` 顶条警示、广播默认排除生产机+顶部红条、Ctrl 单击/双击锁定三态、方向键/退格长按连发（移出/后台即停）、4 种屏幕方向偏好 | ✅ 已完成 |
+| **Sprint 1B** | **本地多行编辑器与 AI Prompt 输入**：半屏/全屏原生 `TextArea`、Command/Prompt/Raw 三模式、字数/行数统计、撤销/重做、按窗格加密 `DraftStore`、发送目标锁定与切窗格二次核对 | ⏭ 下一步 |
+| **Sprint 1C** | **终端全文搜索与日志阅读**：跨软换行逻辑行匹配、正则/区分大小写、CJK/Emoji 宽字符坐标映射、独立 GPU 高亮层（User Marker / 搜索命中 / 当前命中 / 选区互不冲突）、内容锚点历史视口锁定、仅主屏统计的 `↓ 还有 N 行新输出` 悬浮胶囊 | ⬜ 待启动 |
+| **Sprint 2A** | **连接生命周期与会话恢复**：5 态状态机（Connecting/Connected/Reconnecting/Disconnected/Failed）、7 类断开场景精准归因、断线保留画面、重连倒计时/取消、工作区与标签/分屏持久化恢复（绝不擅自重跑命令） | ⬜ 待启动 |
+| **Sprint 2B** | **SFTP 数据可靠性与全面中文化**：编辑状态机、自动草稿（绑定主机/账户/路径）、`mtime` + 内容哈希冲突检测（查看差异/另存为/重载/留草稿）、原子写入、补齐全量中文化与首次引导页 | ⬜ 待启动 |
+| **Sprint 3A** | **Mobile Development Workspace — tmux 图形化集成**：检测 tmux、会话列表、新建/加入/只读/重命名/断开、避免手机接入破坏桌面端 tmux 尺寸 | ⬜ 待启动 |
+| **Sprint 3B** | **Mobile Development Workspace — OSC 7 与双向联动**：终端当前目录一键开 SFTP、SFTP 在此处开终端 / 插入路径到终端或 AI 编辑框、长按路径预览与报错行号跳转 | ⬜ 待启动 |
+| **Sprint 3C** | **Mobile Development Workspace — AI 工作台 MVP**：克制落地 5 件事（AI 会话列表、一键进入、多行 Prompt、等待输入通知、任务完成通知） | ⬜ 待启动 |
 
-### 第二阶段（P1）：让我觉得它比其他 SSH 客户端更好用
-- `tmux` 图形化会话管理与 `SSH/Mosh + tmux` 自动附着；
-- 完全自定义多套扩展键盘 + 屏幕局部光标触控板；
-- 主机分组、标签、搜索、收藏、OpenSSH config 导入与 JumpHost；
-- SFTP 完整文件操作（新建/重命名/移动/删除确认/排序/权限）+ 断点续传任务中心；
-- 终端 ↔ SFTP 目录双向联动（OSC 7）；
-- 全局 Command Palette；
-- Neovim 多发行版预设（LazyVim / Default / Vim / AstroNvim / NvChad）与自定义 Leader；
-- 折叠屏与 MatePad 专属双栏/多窗格适配。
+### ArkTS 渐进式模块化架构（逐步从 `Index.ets` 抽离）
+```text
+harmony/entry/src/main/ets/
+├── pages/Index.ets
+├── components/
+│   ├── terminal/  (TerminalView / TerminalTabBar / TerminalSearchBar / NewOutputBadge)
+│   ├── input/     (VirtualKeyBar / PastePreview / CommandEditor)
+│   ├── session/   (ConnectionBanner / BroadcastBanner / EnvironmentBadge)
+│   └── sftp/      (FileBrowser / FileEditor)
+├── services/      (InputRouter / DraftStore / SessionManager / SearchController)
+└── model/         (HostStore / KeyVault / BiometricAuth / WorkspaceState)
+```
 
-### 第三阶段（P1 / P2）：让我有理由向其他开发者推荐它
-- **AI 编程移动工作台**（AI Sessions 看板、Prompt 编排、Hook/OSC 通知、传图插路径、快速 Git Diff）；
-- **远程开发服务一键预览**（自动识别 `localhost:PORT` → 一键 `-L` 转发 + 手机浏览器打开）；
-- **项目工作区（Workspace）**（结合 OMK-IR 一键拉起整套多窗格环境）；
-- **跨设备工作接力**（手机 ↔ 平板 ↔ 电脑 tmux 接力）；
-- 轻量只读服务器状态面板、参数化 Snippets、OMK-IR 可视化编排与主题/配置分享。
+### 状态归属铁律（杜绝多标签/分屏串态）
+- **全局**：默认字体/主题、屏幕方向偏好、多语言设置；
+- **Host**：环境标签（`default` / `dev` / `test` / `prod`）、协议与认证配置；
+- **Session**：SSH/Mosh 连接状态、断开原因、重连计数；
+- **Tab**：分屏模式与比例、广播目标集合；
+- **Pane / VT**：`Bracketed Paste` 状态、搜索关键词与结果、滚动锚点、新输出计数、输入草稿；
+- **当前输入焦点**：`Ctrl` / `Alt` 临时状态（切标签或退后台自动归零）。
+
+### Sprint 1 真机验收清单（T01–T18）与性能目标
+- **验收用例**：`T01` 带末尾换行粘贴默认不提交、`T02` 20 行粘贴弹出可编辑预览、`T03` 5000 字中文 Prompt 无丢字重复、`T04` 编辑切后台草稿保留、`T05` 编辑期切窗格不误发、`T06` Ctrl 双击锁定状态清晰、`T07` 方向键长按移出即停、`T08` 10 万行搜索无卡顿、`T09` 中文日志高亮对齐、`T10` 非法正则无崩溃、`T11` 翻历史新日志不跳底、`T12` 点击新输出胶囊回底清零、`T13` 搜索期横竖屏恢复命中、`T14` 跨标签搜索独立、`T15` Prod 机醒目标识、`T16` 广播默认排除 Prod、`T17` 重启保留方向偏好、`T18` Neovim 交互互不干扰。
+- **工程性能红线**：本地输入反馈 `≤ 50ms`、粘贴预览/搜索栏打开 `≤ 100ms`、10 万行普通关键词搜索 `≤ 300ms`、搜索防抖 `100–200ms`、长按连发起步 `350–450ms`（间隔 `40–80ms`）、Ctrl 双击判定 `250–350ms`、静置零无效重绘。
 
 ---
 

@@ -1,0 +1,25 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "OhmyKitty Mobile Remote Dev Workbench" },
+    { "name": "EntryAbility_desc", "value": "OhmyKitty High-Performance GPU Terminal" },
+    { "name": "EntryAbility_label", "value": "OhmyKitty" },
+    { "name": "paste_preview_title", "value": "Paste Preview" },
+    { "name": "paste_strip_trailing_newline", "value": "Strip trailing newline (prevent auto-run)" },
+    { "name": "paste_broadcast_sync", "value": "Also send to other non-Prod panes" },
+    { "name": "paste_cancel", "value": "Cancel" },
+    { "name": "paste_edit", "value": "Edit" },
+    { "name": "paste_confirm", "value": "Paste" },
+    { "name": "broadcast_banner_exit", "value": "Exit" },
+    { "name": "env_default", "value": "Default" },
+    { "name": "env_dev", "value": "Dev" },
+    { "name": "env_test", "value": "Test" },
+    { "name": "env_prod", "value": "Prod" },
+    { "name": "orient_title", "value": "Screen Orientation" },
+    { "name": "orient_system", "value": "System" },
+    { "name": "orient_landscape", "value": "Landscape" },
+    { "name": "orient_portrait", "value": "Portrait" },
+    { "name": "orient_remember", "value": "Remember" },
+    { "name": "ctrl_hint", "value": "Tap Ctrl: one-shot; Double-tap: lock; Tap again to release" },
+    { "name": "broadcast_prod_excluded", "value": "Production panes are excluded from Broadcast" }
+  ]
+}
