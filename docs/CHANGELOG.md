@@ -4,9 +4,15 @@
 
 ---
 
-## 2026-12-15 · 真机实测打磨：多格式 SFTP 预览、重力自动旋转、零延迟 SSH/Mosh、长时后台保活与 Mosh SFTP 旁路
+## 2026-12-15 · 战略路线升级 v2.0 & 真机实测打磨
 
-### 最新提交 — SFTP PDF/DOCX/MD/LaTeX 预览、自动横竖屏、SSH/Mosh 丝滑低延迟、息屏长时保活 & Mosh SFTP 旁路
+### 文档与路线图升级 — 引入《OhmyKitty 产品演进蓝图 v2.0》（`docs/ROADMAP_V2.md`）
+- **定位升级**：从“高性能 Kitty 风格终端”正式拓展为 **「OhmyKitty —— 鸿蒙原生的移动远程开发工作台」**（保留 Kitty 专业终端内核，叠加不断线工作流、远程开发联动与移动端 AI 编程接管）。
+- **文档更新**：
+  - 新增 [docs/ROADMAP_V2.md](ROADMAP_V2.md)：完整沉淀 Top 5 战略目标、十大 P0/P1 痛点规格、口碑细节清单、五大差异化方向（Workspace / tmux 接力 / 服务器状态面板 / 远端 `localhost` 预览 / Command Palette）、信息架构目标、自适应功耗策略、18 项真机测试矩阵与三阶段排期；
+  - 更新 [README.md](../README.md) 与 [docs/PROJECT_PLAN.md](PROJECT_PLAN.md)，清晰区分“当前已落地能力”与“下一阶段规划”。
+
+### `06b3508` — SFTP PDF/DOCX/MD/LaTeX 预览、自动横竖屏、SSH/Mosh 丝滑低延迟、息屏长时保活 & Mosh SFTP 旁路
 - **使用技术**：
   - **SFTP 多格式预览**：HarmonyOS `@kit.PreviewKit`（`filePreview.openPreview`）+ `@kit.CoreFileKit`（`fileUri.getUriFromPath`）+ `startAbility(viewData)` 兜底；自研轻量 **Markdown / LaTeX 结构化阅读器**（解析标题、`$$...$$`/`\[...\]`/`\begin{equation}` 数学块、代码块、引用与列表，支持 `Read / Edit / Native` 一键切换）；
   - **重力自动旋转**：`module.json5` `orientation: "auto_rotation_restricted"` + `window.Orientation.USER_ROTATION_LANDSCAPE` / `USER_ROTATION_PORTRAIT`（开机仍优先横屏，翻转手机可随系统陀螺仪自动横竖屏切换）；

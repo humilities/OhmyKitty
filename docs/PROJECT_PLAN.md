@@ -1,4 +1,6 @@
-# 项目计划书：面向鸿蒙（HarmonyOS）的高性能 Kitty 风格 SSH/Mosh 终端
+# 项目计划书（v1.0 立项基线）：面向鸿蒙（HarmonyOS）的高性能 Kitty 风格 SSH/Mosh 终端
+
+> **提示**：本文档为 v1.0 初始立项规划。项目的最新产品定位（「鸿蒙原生的移动远程开发工作台」）、十大核心痛点、AI 编程工作台、信息架构与三阶段优先级路线图已全面升级至 **[docs/ROADMAP_V2.md](ROADMAP_V2.md)**，后续研发统一以 `ROADMAP_V2.md` 为主线指引。
 
 * **项目代号：** OhmyKitty（暂定）
 * **目标平台：** HarmonyOS NEXT（手机、折叠屏、平板）
