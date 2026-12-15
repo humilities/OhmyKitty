@@ -88,6 +88,12 @@ enum EngineMsg {
         y_px: f32,
         delta: i32,
     },
+    MouseTap {
+        x_px: f32,
+        y_px: f32,
+        double_click: bool,
+        reply: Sender<bool>,
+    },
     SetTheme(String),
     ApplyKittyConf(String),
     DemoKittyImage,
@@ -2077,15 +2083,89 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     }
                 }
                 EngineMsg::ScrollLinesAt { x_px, y_px, delta } => {
-                    // Scroll whichever pane is under the finger WITHOUT stealing input focus
+                    // Scroll whichever pane is under the finger WITHOUT stealing input focus.
+                    // When Neovim/TUI enables mouse mode, emit SGR Mouse Wheel events so code
+                    // buffers and file explorers scroll natively under your finger!
                     if let Some(tab) = tabs.get_mut(active_idx) {
-                        let (hit, _) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
+                        let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
                         let idx = hit.min(tab.panes.len().saturating_sub(1));
                         if let Some(p) = tab.panes.get_mut(idx) {
+                            if let Some(h) = &p.ssh_handle {
+                                if p.engine.mouse_mode() {
+                                    let (col, row) = p.pixel_to_cell(
+                                        x_px - rect.x as f32,
+                                        y_px - rect.y as f32,
+                                        &fonts,
+                                    );
+                                    let cx = col + 1;
+                                    let cy = row + 1;
+                                    // delta > 0 = finger dragged down = scroll UP (button 64)
+                                    // delta < 0 = finger dragged up   = scroll DOWN (button 65)
+                                    let btn = if delta > 0 { 64 } else { 65 };
+                                    let steps = delta.unsigned_abs().min(6) as usize;
+                                    let mut seq = Vec::with_capacity(steps * 14);
+                                    for _ in 0..steps {
+                                        seq.extend_from_slice(
+                                            format!("\x1b[<{btn};{cx};{cy}M").as_bytes(),
+                                        );
+                                    }
+                                    if !seq.is_empty() {
+                                        let _ = h.write(seq);
+                                    }
+                                    continue;
+                                } else if p.engine.alt_screen() {
+                                    // Alternate screen without mouse (e.g. less / man): arrow keys
+                                    let arrow = if delta > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                                    let steps = delta.unsigned_abs().min(6) as usize;
+                                    let mut seq = Vec::with_capacity(steps * 3);
+                                    for _ in 0..steps {
+                                        seq.extend_from_slice(arrow);
+                                    }
+                                    if !seq.is_empty() {
+                                        let _ = h.write(seq);
+                                    }
+                                    continue;
+                                }
+                            }
                             p.engine.scroll_display(delta);
                             needs_redraw = true;
                         }
                     }
+                }
+                EngineMsg::MouseTap {
+                    x_px,
+                    y_px,
+                    double_click,
+                    reply,
+                } => {
+                    let mut handled = false;
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let (hit, rect) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
+                        let idx = hit.min(tab.panes.len().saturating_sub(1));
+                        if let Some(p) = tab.panes.get_mut(idx) {
+                            if p.engine.mouse_mode() {
+                                if let Some(h) = &p.ssh_handle {
+                                    tab.active_pane = idx;
+                                    let (col, row) = p.pixel_to_cell(
+                                        x_px - rect.x as f32,
+                                        y_px - rect.y as f32,
+                                        &fonts,
+                                    );
+                                    let cx = col + 1;
+                                    let cy = row + 1;
+                                    let click = format!("\x1b[<0;{cx};{cy}M\x1b[<0;{cx};{cy}m");
+                                    let mut payload = click.as_bytes().to_vec();
+                                    if double_click {
+                                        payload.extend_from_slice(click.as_bytes());
+                                    }
+                                    let _ = h.write(payload);
+                                    handled = true;
+                                    needs_redraw = true;
+                                }
+                            }
+                        }
+                    }
+                    let _ = reply.send(handled);
                 }
                 EngineMsg::SetTheme(name) => {
                     active_theme = name;
@@ -3009,6 +3089,7 @@ pub fn scroll_lines(delta: i32) {
 }
 
 /// Scroll the split pane located under physical pixel `(xPx, yPx)` without changing focus.
+/// Automatically sends SGR Mouse Wheel events when Neovim/TUI mouse mode is active.
 #[napi]
 pub fn scroll_lines_at(x_px: f64, y_px: f64, delta: i32) {
     let _ = engine_tx().send(EngineMsg::ScrollLinesAt {
@@ -3016,6 +3097,20 @@ pub fn scroll_lines_at(x_px: f64, y_px: f64, delta: i32) {
         y_px: y_px as f32,
         delta,
     });
+}
+
+/// Forward a finger tap as an Xterm SGR Left-Click when Neovim/TUI mouse mode is active.
+/// Returns `true` if the remote app consumed the mouse click, `false` in normal shell mode.
+#[napi]
+pub fn send_mouse_tap(x_px: f64, y_px: f64, double_click: bool) -> bool {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::MouseTap {
+        x_px: x_px as f32,
+        y_px: y_px as f32,
+        double_click,
+        reply: tx,
+    });
+    rx.recv_timeout(Duration::from_millis(200)).unwrap_or(false)
 }
 
 #[napi]

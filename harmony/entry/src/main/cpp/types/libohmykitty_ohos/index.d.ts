@@ -58,10 +58,19 @@ export declare function runOmkScript(source: string): string
 
 export declare function scrollLines(delta: number): void
 
-/** Scroll the split pane located under physical pixel `(xPx, yPx)` without changing focus. */
+/**
+  * Scroll the split pane located under physical pixel `(xPx, yPx)` without changing focus.
+  * Automatically sends SGR Mouse Wheel events when Neovim/TUI mouse mode is active.
+  */
 export declare function scrollLinesAt(xPx: number, yPx: number, delta: number): void
 
 export declare function sendInput(text: string): void
+
+/**
+  * Forward a finger tap as an Xterm SGR Left-Click when Neovim/TUI mouse mode is active.
+  * Returns `true` if the remote app consumed the mouse click, `false` in normal shell mode.
+  */
+export declare function sendMouseTap(xPx: number, yPx: number, doubleClick: boolean): boolean
 
 export declare function sendRawBytes(bytes: Array<number>): void
 

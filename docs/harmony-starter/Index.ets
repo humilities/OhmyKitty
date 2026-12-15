@@ -9,6 +9,7 @@ import { KeyVault } from '../model/KeyVault';
 interface VirtualKey {
   label: string;
   bytes?: number[];
+  text?: string;
   modifier?: 'ctrl' | 'alt';
 }
 
@@ -139,6 +140,7 @@ struct Index {
   @State kittyKeyboard: boolean = false;
   @State fontSizePx: number = 36;
   @State dockExpanded: boolean = true;
+  @State vimBarActive: boolean = false;
 
   private readonly themes: ThemePreset[] = [
     { id: 'catppuccin', label: 'Mocha', swatch: '#CBA6F7' },
@@ -177,6 +179,24 @@ struct Index {
     { label: '-', bytes: [0x2d] },
     { label: '~', bytes: [0x7e] },
     { label: 'BS', bytes: [0x7f] },
+    { label: 'RET', bytes: [0x0d] },
+  ];
+
+  // Dedicated Neovim / LazyVim quick action strip (toggle via VIM button on dock)
+  private readonly vimKeys: VirtualKey[] = [
+    { label: 'ESC', bytes: [0x1b] },
+    { label: 'Tree', text: '\x1b e' },
+    { label: 'Find', text: '\x1b ff' },
+    { label: 'Grep', text: '\x1b /' },
+    { label: 'Save', text: '\x1b:w\r' },
+    { label: 'Quit', text: '\x1b:q\r' },
+    { label: 'SaveQ', text: '\x1b:wq\r' },
+    { label: 'Undo', text: '\x1bu' },
+    { label: 'Redo', bytes: [0x12] },
+    { label: 'Win', bytes: [0x17, 0x77] },
+    { label: 'BufX', text: '\x1b bd' },
+    { label: 'Top', text: '\x1bgg' },
+    { label: 'End', text: '\x1bG' },
     { label: 'RET', bytes: [0x0d] },
   ];
 
@@ -682,6 +702,12 @@ struct Index {
       this.altActive = !this.altActive;
       return;
     }
+    if (key.text) {
+      ohmykitty.sendInput(key.text);
+      this.ctrlActive = false;
+      this.altActive = false;
+      return;
+    }
     if (key.bytes) {
       if (this.altActive && key.bytes[0] !== 0x1b) {
         ohmykitty.sendRawBytes([0x1b, ...key.bytes]);
@@ -968,7 +994,7 @@ struct Index {
                   }
                 })
             ),
-            // Double-tap a URL (http:// or https://) to open directly in HarmonyOS browser
+            // Double-tap a URL (http:// or https://) to open in browser, OR send SGR double-click to Neovim!
             TapGesture({ count: 2 })
               .onAction((event: GestureEvent) => {
                 const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
@@ -978,6 +1004,8 @@ struct Index {
                   const url = ohmykitty.detectUrlAt(xPx, yPx);
                   if (url.length > 0) {
                     this.openExternalUrl(url);
+                  } else if (ohmykitty.sendMouseTap(xPx, yPx, true)) {
+                    // Neovim / TUI consumed the SGR double-click (opens file in Explorer, selects word, etc.)
                   } else {
                     ohmykitty.focusPaneAt(xPx, yPx);
                     this.toggleKeyboard();
@@ -987,17 +1015,24 @@ struct Index {
             TapGesture({ count: 1 })
               .onAction((event: GestureEvent) => {
                 this.stopScrollFling();
+                if (this.showConnectBar) {
+                  this.showConnectBar = false;
+                  this.hideKeyboard();
+                  return;
+                }
                 let switchedPane = false;
                 const finger = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
                 if (finger) {
                   const xPx = this.getUIContext().vp2px(finger.localX);
                   const yPx = this.getUIContext().vp2px(finger.localY);
+                  // When Neovim/TUI enables mouse mode, forward tap as real SGR Left-Click!
+                  // Use the dock's KB button to show/hide keyboard so tapping files never flickers IME.
+                  if (ohmykitty.sendMouseTap(xPx, yPx, false)) {
+                    return;
+                  }
                   switchedPane = ohmykitty.focusPaneAt(xPx, yPx);
                 }
-                if (this.showConnectBar) {
-                  this.showConnectBar = false;
-                  this.hideKeyboard();
-                } else if (switchedPane) {
+                if (switchedPane) {
                   // Tapping another split pane switches focus WITHOUT dismissing keyboard!
                   if (!this.keyboardVisible) {
                     this.showKeyboard();
@@ -1160,7 +1195,7 @@ struct Index {
               }
             })
 
-          Button('KB', { type: ButtonType.Normal })
+          Button('KB', { type: ButtonType.Normal, stateEffect: false })
             .height(30)
             .padding({ left: 8, right: 8 })
             .fontSize(11)
@@ -1170,6 +1205,20 @@ struct Index {
             .fontColor(this.keyboardVisible ? '#11111B' : '#A6E3A1')
             .borderRadius(9)
             .onClick(() => this.toggleKeyboard())
+
+          Button('VIM', { type: ButtonType.Normal, stateEffect: false })
+            .height(30)
+            .padding({ left: 7, right: 7 })
+            .fontSize(10)
+            .fontFamily('monospace')
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor(this.vimBarActive ? '#CBA6F7' : '#242536')
+            .fontColor(this.vimBarActive ? '#11111B' : '#CBA6F7')
+            .borderRadius(9)
+            .onClick(() => {
+              this.vimBarActive = !this.vimBarActive;
+              this.showToast(this.vimBarActive ? 'LazyVim / Nvim Quick Bar' : 'Shell Key Bar');
+            })
 
           PasteButton({ icon: PasteIconStyle.LINES, buttonType: ButtonType.Normal })
             .height(30)
@@ -1186,8 +1235,8 @@ struct Index {
 
           Scroll() {
             Row({ space: 5 }) {
-              ForEach(this.keys, (k: VirtualKey) => {
-                Button(k.label, { type: ButtonType.Normal })
+              ForEach(this.vimBarActive ? this.vimKeys : this.keys, (k: VirtualKey) => {
+                Button(k.label, { type: ButtonType.Normal, stateEffect: false })
                   .height(30)
                   .padding({ left: 9, right: 9 })
                   .fontSize(11)
@@ -1196,16 +1245,16 @@ struct Index {
                   .backgroundColor(
                     (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
                       ? '#89B4FA'
-                      : '#242536'
+                      : (this.vimBarActive ? '#26223A' : '#242536')
                   )
                   .fontColor(
                     (k.modifier === 'ctrl' && this.ctrlActive) || (k.modifier === 'alt' && this.altActive)
                       ? '#11111B'
-                      : '#CDD6F4'
+                      : (this.vimBarActive ? '#E2D4FA' : '#CDD6F4')
                   )
                   .borderRadius(9)
                   .onClick(() => this.onVirtualKeyClick(k))
-              })
+              }, (k: VirtualKey) => `${this.vimBarActive ? 'v' : 's'}_${k.label}`)
             }
             .padding({ left: 2, right: 4 })
           }
@@ -1253,8 +1302,10 @@ struct Index {
       }
 
       // Floating Frosted Control Sheet: Cleanly zoned Workspace + Segmented Tabs + Content
+      // Scrollable + centered so Landscape mode never collides with the bottom dock
       if (this.showConnectBar) {
-        Column({ space: 12 }) {
+        Scroll() {
+          Column({ space: this.isLandscape ? 8 : 12 }) {
           // ZONE 1: Header Bar (Session status + quick actions + close)
           Row({ space: 8 }) {
             Row()
@@ -1883,10 +1934,11 @@ struct Index {
                           this.showConnectBar = false;
                         })
 
-                      Button('✕', { type: ButtonType.Normal })
+                      Button('✕', { type: ButtonType.Normal, stateEffect: false })
                         .height(26)
                         .width(26)
-                        .fontSize(10)
+                        .padding(0)
+                        .fontSize(11)
                         .fontColor('#9399B2')
                         .backgroundColor('#161724')
                         .border({ width: 1, color: '#2A2C3E', radius: 7 })
@@ -2186,10 +2238,17 @@ struct Index {
             }
           }
         }
-        .width('92%')
-        .constraintSize({ maxWidth: 500 })
-        .margin({ top: 14 })
-        .padding(14)
+        .width('100%')
+        }
+        .scrollable(ScrollDirection.Vertical)
+        .scrollBar(BarState.Off)
+        .width(this.isLandscape ? '74%' : '92%')
+        .constraintSize({
+          maxWidth: this.isLandscape ? 540 : 500,
+          maxHeight: this.isLandscape ? Math.max(210, this.canvasHeightVp - 84) : Math.max(380, this.canvasHeightVp - 108)
+        })
+        .margin({ top: this.isLandscape ? 10 : 14 })
+        .padding(this.isLandscape ? 11 : 14)
         .backgroundColor('#F513141F')
         .border({ width: 1, color: '#2D3045', radius: 18 })
         .shadow({ radius: 28, color: '#99000000', offsetX: 0, offsetY: 10 })
@@ -2377,6 +2436,9 @@ struct Index {
       }
       if (h > 0) {
         this.canvasHeightVp = h;
+      }
+      if (w > 0 && h > 0) {
+        this.isLandscape = w > h;
       }
     })
   }

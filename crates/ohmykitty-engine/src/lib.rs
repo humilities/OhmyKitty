@@ -55,6 +55,14 @@ impl SessionEngine {
         self.vt.app_cursor_mode()
     }
 
+    pub fn mouse_mode(&self) -> bool {
+        self.vt.mouse_mode()
+    }
+
+    pub fn alt_screen(&self) -> bool {
+        self.vt.alt_screen()
+    }
+
     pub fn take_osc_events(&mut self) -> Vec<OscExtensionEvent> {
         self.vt.take_osc_events()
     }

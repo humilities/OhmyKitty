@@ -396,6 +396,12 @@ pub trait TerminalBackend: Send {
     /// Whether DECCKM Application Cursor Keys mode is active (used by nvim/htop/less).
     fn app_cursor_mode(&self) -> bool;
 
+    /// Whether the remote application enabled Xterm mouse reporting (e.g. Neovim `set mouse=a`).
+    fn mouse_mode(&self) -> bool;
+
+    /// Whether the remote application is using the alternate screen buffer (e.g. nvim, less, htop).
+    fn alt_screen(&self) -> bool;
+
     /// Drain parsed Kitty OSC extension events (`OSC 52` clipboard, `OSC 99` notify, `OSC 7770` remote OMK).
     fn take_osc_events(&mut self) -> Vec<OscExtensionEvent>;
 
@@ -548,6 +554,14 @@ impl TerminalBackend for AlacrittyBackend {
 
     fn app_cursor_mode(&self) -> bool {
         self.term.mode().contains(TermMode::APP_CURSOR)
+    }
+
+    fn mouse_mode(&self) -> bool {
+        self.term.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    fn alt_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
     fn take_osc_events(&mut self) -> Vec<OscExtensionEvent> {
