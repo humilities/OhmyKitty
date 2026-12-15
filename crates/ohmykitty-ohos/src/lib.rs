@@ -1686,6 +1686,9 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     let uh = viewport_h.saturating_sub(bottom_inset_px).max(160);
                     for tab in &mut tabs {
                         tab.update_all_grids(viewport_w, uh, &fonts);
+                        for pane in &mut tab.panes {
+                            pane.refresh_after_resize();
+                        }
                     }
                     needs_redraw = true;
                 }
@@ -1950,7 +1953,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::SetFontSize(px) => {
                     if let Some(fc) = fonts.as_mut() {
-                        fc.set_font_size(px);
+                        fc.set_font_size(px.clamp(16.0, 64.0));
                         for tab in &mut tabs {
                             tab.update_all_grids(viewport_w, usable_h, &fonts);
                             for pane in &mut tab.panes {
@@ -2391,6 +2394,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
         // Drain async SSH/Mosh output across ALL tabs & panes
         for (t_idx, tab) in tabs.iter_mut().enumerate() {
             for pane in &mut tab.panes {
+                let mut session_closed = false;
                 if let Some(nrx) = &pane.net_rx {
                     while let Ok(ev) = nrx.try_recv() {
                         if t_idx == active_idx {
@@ -2426,8 +2430,26 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                                         .to_string(),
                                 };
                                 pane.engine.feed_output(msg.as_bytes());
+                                session_closed = true;
+                                break;
                             }
                         }
+                    }
+                }
+                if session_closed {
+                    // Cleanly detach dead SSH/Mosh handle and drop right back into local shell!
+                    pane.ssh_handle = None;
+                    pane.net_rx = None;
+                    pane.local_chars.clear();
+                    pane.local_cursor = 0;
+                    let prompt = format!(
+                        "\r\n{}",
+                        format_starship_prompt(pane.last_cols, pane.label_id)
+                    );
+                    pane.engine.feed_output(prompt.as_bytes());
+                    if t_idx == active_idx {
+                        push_host_event("{\"type\":\"disconnected\"}".to_string());
+                        needs_redraw = true;
                     }
                 }
             }

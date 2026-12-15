@@ -1,4 +1,5 @@
 import { common, Want } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import ohmykitty from 'libohmykitty_ohos.so';
 import { BiometricAuth } from '../model/BiometricAuth';
@@ -104,6 +105,7 @@ struct Index {
   @State isDraggingSplit: boolean = false;
   @State canvasWidthVp: number = 360;
   @State canvasHeightVp: number = 780;
+  @State isLandscape: boolean = false;
 
   // SFTP browser state
   @State sftpPath: string = '.';
@@ -310,6 +312,8 @@ struct Index {
                 ev.mode === 'h' ? 'h' : (ev.mode === 'v' ? 'v' : 'none');
               const ratio = typeof ev.ratio === 'number' ? ev.ratio : 0.5;
               this.updateActiveTabSplit(mode, ratio);
+            } else if (ev.type === 'disconnected') {
+              this.updateActiveTab('local');
             }
           }
         } catch (_) {
@@ -692,8 +696,34 @@ struct Index {
   }
 
   private adjustFontSize(delta: number): void {
-    this.fontSizePx = Math.min(64, Math.max(22, this.fontSizePx + delta));
+    this.fontSizePx = Math.min(64, Math.max(16, this.fontSizePx + delta));
     ohmykitty.setFontSize(this.fontSizePx);
+  }
+
+  private fitPortrait80Cols(): void {
+    const widthPx = this.getUIContext().vp2px(this.canvasWidthVp);
+    // JetBrains Mono advance ratio is ~0.60 of fontSizePx; leave ~24px horizontal padding
+    const fitted = Math.min(36, Math.max(16, Math.floor((widthPx - 24) / (80 * 0.60))));
+    this.fontSizePx = fitted;
+    ohmykitty.setFontSize(this.fontSizePx);
+    this.showToast(`80-col fit (${fitted}px)`);
+  }
+
+  private toggleOrientation(): void {
+    if (!this.hostContext) {
+      return;
+    }
+    const nextLand = !this.isLandscape;
+    window.getLastWindow(this.hostContext).then((win: window.Window) => {
+      win.setPreferredOrientation(
+        nextLand ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT
+      );
+      this.isLandscape = nextLand;
+      this.showConnectBar = false;
+      this.showToast(nextLand ? 'Landscape mode' : 'Portrait mode');
+    }).catch(() => {
+      this.showToast('Rotate unavailable');
+    });
   }
 
   private async connectSavedHost(profile: HostProfile): Promise<void> {
@@ -864,7 +894,7 @@ struct Index {
           GestureGroup(GestureMode.Exclusive,
             PinchGesture({ fingers: 2 })
               .onActionUpdate((event: GestureEvent) => {
-                const next = Math.min(64, Math.max(22, this.fontSizePx * (event.scale > 1 ? 1.015 : 0.985)));
+                const next = Math.min(64, Math.max(16, this.fontSizePx * (event.scale > 1 ? 1.015 : 0.985)));
                 this.fontSizePx = next;
                 ohmykitty.setFontSize(this.fontSizePx);
               }),
@@ -1183,10 +1213,11 @@ struct Index {
           .scrollBar(BarState.Off)
           .layoutWeight(1)
 
-          Button('▾', { type: ButtonType.Normal })
+          Button('▾', { type: ButtonType.Normal, stateEffect: false })
             .height(30)
             .width(28)
-            .fontSize(12)
+            .padding(0)
+            .fontSize(13)
             .backgroundColor('#242536')
             .fontColor('#9399B2')
             .borderRadius(9)
@@ -1256,7 +1287,18 @@ struct Index {
                 })
             }
 
-            Button('Copy', { type: ButtonType.Normal })
+            Button(this.isLandscape ? 'Port' : 'Land', { type: ButtonType.Normal, stateEffect: false })
+              .height(26)
+              .padding({ left: 8, right: 8 })
+              .fontSize(10)
+              .fontColor('#89B4FA')
+              .backgroundColor('#1E2030')
+              .border({ width: 1, color: '#2F3248', radius: 7 })
+              .onClick(() => {
+                this.toggleOrientation();
+              })
+
+            Button('Copy', { type: ButtonType.Normal, stateEffect: false })
               .height(26)
               .padding({ left: 8, right: 8 })
               .fontSize(10)
@@ -1268,7 +1310,7 @@ struct Index {
               })
 
             if (this.activeTabLabel() !== 'local' && !this.activeTabLabel().startsWith('tab#')) {
-              Button('Disc', { type: ButtonType.Normal })
+              Button('Disc', { type: ButtonType.Normal, stateEffect: false })
                 .height(26)
                 .padding({ left: 8, right: 8 })
                 .fontSize(10)
@@ -1281,10 +1323,11 @@ struct Index {
                 })
             }
 
-            Button('✕', { type: ButtonType.Normal })
+            Button('✕', { type: ButtonType.Normal, stateEffect: false })
               .width(26)
               .height(26)
-              .fontSize(11)
+              .padding(0)
+              .fontSize(12)
               .fontColor('#9399B2')
               .backgroundColor('#1E2030')
               .border({ width: 1, color: '#2F3248', radius: 7 })
@@ -1400,9 +1443,9 @@ struct Index {
           .backgroundColor('#1B1C2A')
           .border({ width: 1, color: '#282A3D', radius: 12 })
 
-          // ZONE 3: Unified Segmented Control (5 crisp tabs, zero truncation)
+          // ZONE 3: Unified Segmented Control (5 crisp tabs, zero white press flash)
           Row({ space: 2 }) {
-            Button('Hosts', { type: ButtonType.Normal })
+            Button('Hosts', { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -1411,9 +1454,10 @@ struct Index {
               .fontColor(this.drawerTab === 'hosts' ? '#E2E8F8' : '#7F849C')
               .backgroundColor(this.drawerTab === 'hosts' ? '#2A2D42' : Color.Transparent)
               .borderRadius(8)
+              .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => { this.drawerTab = 'hosts'; })
 
-            Button('SFTP', { type: ButtonType.Normal })
+            Button('SFTP', { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -1422,6 +1466,7 @@ struct Index {
               .fontColor(this.drawerTab === 'sftp' ? '#E2E8F8' : '#7F849C')
               .backgroundColor(this.drawerTab === 'sftp' ? '#2A2D42' : Color.Transparent)
               .borderRadius(8)
+              .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => {
                 this.drawerTab = 'sftp';
                 if (this.sftpEntries.length === 0) {
@@ -1429,7 +1474,7 @@ struct Index {
                 }
               })
 
-            Button('Snip', { type: ButtonType.Normal })
+            Button('Snip', { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -1438,9 +1483,10 @@ struct Index {
               .fontColor(this.drawerTab === 'snippets' ? '#E2E8F8' : '#7F849C')
               .backgroundColor(this.drawerTab === 'snippets' ? '#2A2D42' : Color.Transparent)
               .borderRadius(8)
+              .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => { this.drawerTab = 'snippets'; })
 
-            Button('Fwd', { type: ButtonType.Normal })
+            Button('Fwd', { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -1449,9 +1495,10 @@ struct Index {
               .fontColor(this.drawerTab === 'forward' ? '#E2E8F8' : '#7F849C')
               .backgroundColor(this.drawerTab === 'forward' ? '#2A2D42' : Color.Transparent)
               .borderRadius(8)
+              .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => { this.drawerTab = 'forward'; })
 
-            Button('Style', { type: ButtonType.Normal })
+            Button('Style', { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
@@ -1460,6 +1507,7 @@ struct Index {
               .fontColor(this.drawerTab === 'style' ? '#E2E8F8' : '#7F849C')
               .backgroundColor(this.drawerTab === 'style' ? '#2A2D42' : Color.Transparent)
               .borderRadius(8)
+              .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => { this.drawerTab = 'style'; })
           }
           .width('100%')
@@ -1541,9 +1589,10 @@ struct Index {
                             this.connectSavedHost(item);
                           })
 
-                        Button('✕', { type: ButtonType.Normal })
+                        Button('✕', { type: ButtonType.Normal, stateEffect: false })
                           .height(28)
                           .width(28)
+                          .padding(0)
                           .fontSize(11)
                           .fontColor('#9399B2')
                           .backgroundColor('#161724')
@@ -1565,7 +1614,7 @@ struct Index {
                   // Row 1: Protocol & Auth segmented toggles cleanly separated
                   Row({ space: 8 }) {
                     Row({ space: 2 }) {
-                      Button('SSH', { type: ButtonType.Normal })
+                      Button('SSH', { type: ButtonType.Normal, stateEffect: false })
                         .layoutWeight(1)
                         .height(26)
                         .padding(0)
@@ -1574,9 +1623,10 @@ struct Index {
                         .fontColor(this.protocolType === 'ssh' ? '#E2E8F8' : '#7F849C')
                         .backgroundColor(this.protocolType === 'ssh' ? '#2A2D42' : Color.Transparent)
                         .borderRadius(7)
+                        .animation({ duration: 120, curve: Curve.EaseOut })
                         .onClick(() => { this.protocolType = 'ssh'; })
 
-                      Button('Mosh', { type: ButtonType.Normal })
+                      Button('Mosh', { type: ButtonType.Normal, stateEffect: false })
                         .layoutWeight(1)
                         .height(26)
                         .padding(0)
@@ -1585,6 +1635,7 @@ struct Index {
                         .fontColor(this.protocolType === 'mosh' ? '#94E2D5' : '#7F849C')
                         .backgroundColor(this.protocolType === 'mosh' ? '#22363A' : Color.Transparent)
                         .borderRadius(7)
+                        .animation({ duration: 120, curve: Curve.EaseOut })
                         .onClick(() => { this.protocolType = 'mosh'; })
                     }
                     .layoutWeight(1)
@@ -1593,7 +1644,7 @@ struct Index {
                     .border({ width: 1, color: '#26283A', radius: 9 })
 
                     Row({ space: 2 }) {
-                      Button('Pass', { type: ButtonType.Normal })
+                      Button('Pass', { type: ButtonType.Normal, stateEffect: false })
                         .layoutWeight(1)
                         .height(26)
                         .padding(0)
@@ -1602,9 +1653,10 @@ struct Index {
                         .fontColor(this.authType === 'password' ? '#E2E8F8' : '#7F849C')
                         .backgroundColor(this.authType === 'password' ? '#2A2D42' : Color.Transparent)
                         .borderRadius(7)
+                        .animation({ duration: 120, curve: Curve.EaseOut })
                         .onClick(() => { this.authType = 'password'; })
 
-                      Button('Key', { type: ButtonType.Normal })
+                      Button('Key', { type: ButtonType.Normal, stateEffect: false })
                         .layoutWeight(1)
                         .height(26)
                         .padding(0)
@@ -1613,6 +1665,7 @@ struct Index {
                         .fontColor(this.authType === 'key' ? '#E2E8F8' : '#7F849C')
                         .backgroundColor(this.authType === 'key' ? '#2A2D42' : Color.Transparent)
                         .borderRadius(7)
+                        .animation({ duration: 120, curve: Curve.EaseOut })
                         .onClick(() => { this.authType = 'key'; })
                     }
                     .layoutWeight(1)
@@ -1953,16 +2006,27 @@ struct Index {
           // TAB 5: STYLE & TERMINAL PREFERENCES (Font + Themes + Security + Kitty Engine)
           if (this.drawerTab === 'style') {
             Column({ space: 10 }) {
-              // Font Size Row
-              Row({ space: 8 }) {
-                Text('Font Size')
+              // Font Size Row (+ 80-col portrait fit preset!)
+              Row({ space: 6 }) {
+                Text('Font')
                   .fontColor('#CDD6F4')
                   .fontSize(12)
                   .layoutWeight(1)
 
-                Button('A-', { type: ButtonType.Normal })
-                  .width(34)
+                Button('80c', { type: ButtonType.Normal, stateEffect: false })
                   .height(28)
+                  .padding({ left: 8, right: 8 })
+                  .fontSize(10)
+                  .fontFamily('monospace')
+                  .fontColor('#94E2D5')
+                  .backgroundColor('#161724')
+                  .border({ width: 1, color: '#2A2C3E', radius: 7 })
+                  .onClick(() => this.fitPortrait80Cols())
+
+                Button('A-', { type: ButtonType.Normal, stateEffect: false })
+                  .width(32)
+                  .height(28)
+                  .padding(0)
                   .fontSize(11)
                   .fontColor('#CDD6F4')
                   .backgroundColor('#161724')
@@ -1973,12 +2037,13 @@ struct Index {
                   .fontColor('#89B4FA')
                   .fontSize(11)
                   .fontFamily('monospace')
-                  .width(38)
+                  .width(34)
                   .textAlign(TextAlign.Center)
 
-                Button('A+', { type: ButtonType.Normal })
-                  .width(34)
+                Button('A+', { type: ButtonType.Normal, stateEffect: false })
+                  .width(32)
                   .height(28)
+                  .padding(0)
                   .fontSize(11)
                   .fontColor('#CDD6F4')
                   .backgroundColor('#161724')
