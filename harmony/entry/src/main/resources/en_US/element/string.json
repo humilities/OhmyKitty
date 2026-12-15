@@ -41,6 +41,17 @@
     { "name": "draft_clear_all", "value": "Clear All Drafts" },
     { "name": "search_placeholder", "value": "Search full terminal scrollback..." },
     { "name": "search_no_matches", "value": "No matches" },
-    { "name": "search_hint", "value": "Soft-wrap & CJK cell-mapped · Restores position on close" }
+    { "name": "search_hint", "value": "Soft-wrap & CJK cell-mapped · Restores position on close" },
+    { "name": "conn_reconnect_now", "value": "Reconnect" },
+    { "name": "conn_cancel_reconn", "value": "Cancel" },
+    { "name": "conn_return_local", "value": "Local Shell" },
+    { "name": "conn_show_details", "value": "Details" },
+    { "name": "conn_hide_details", "value": "Hide" },
+    { "name": "recovery_title", "value": "Resume Previous Workspace" },
+    { "name": "recovery_continue", "value": "Resume" },
+    { "name": "recovery_open", "value": "Restore" },
+    { "name": "recovery_restore_all", "value": "Restore All" },
+    { "name": "recovery_ignore", "value": "Dismiss" },
+    { "name": "recovery_honest_note", "value": "Restores tabs, splits & host connections only — never replays commands. Use tmux to keep remote processes alive." }
   ]
 }

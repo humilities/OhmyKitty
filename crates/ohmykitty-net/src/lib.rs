@@ -31,6 +31,37 @@ pub enum NetError {
     Closed,
 }
 
+/// Classify raw transport disconnect/error detail into a stable machine-readable reason code.
+pub fn classify_disconnect_reason(reason: Option<&str>) -> &'static str {
+    let Some(raw) = reason else {
+        return "remote_closed";
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("host key") || lower.contains("fingerprint") {
+        return "host_key_changed";
+    }
+    if lower.contains("authentication")
+        || lower.contains("rejected credentials")
+        || lower.contains("key load")
+        || lower.contains("pem")
+    {
+        return "auth_failed";
+    }
+    if lower.contains("mosh") || lower.contains("udp") {
+        return "mosh_unavailable";
+    }
+    if lower.contains("asleep") || lower.contains("background") {
+        return "background_drop";
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return "timeout";
+    }
+    if lower.contains("eof") || lower.contains("closed by remote") {
+        return "remote_closed";
+    }
+    "network_lost"
+}
+
 #[derive(Debug, Clone)]
 pub enum AuthMethod {
     Password(String),
@@ -770,4 +801,38 @@ async fn run_ssh_loop(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_disconnect_reason;
+
+    #[test]
+    fn classifies_all_seven_disconnect_reasons() {
+        assert_eq!(classify_disconnect_reason(None), "remote_closed");
+        assert_eq!(
+            classify_disconnect_reason(Some("host key rejected by user")),
+            "host_key_changed"
+        );
+        assert_eq!(
+            classify_disconnect_reason(Some("authentication failed: server rejected credentials")),
+            "auth_failed"
+        );
+        assert_eq!(
+            classify_disconnect_reason(Some("mosh-server not found on remote host")),
+            "mosh_unavailable"
+        );
+        assert_eq!(
+            classify_disconnect_reason(Some("connection lost while asleep: broken pipe")),
+            "background_drop"
+        );
+        assert_eq!(
+            classify_disconnect_reason(Some("connection failed: operation timed out")),
+            "timeout"
+        );
+        assert_eq!(
+            classify_disconnect_reason(Some("connection failed: Connection refused (os error 111)")),
+            "network_lost"
+        );
+    }
 }

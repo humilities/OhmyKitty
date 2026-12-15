@@ -49,6 +49,9 @@ export declare function finishSelection(): string
   */
 export declare function focusPaneAt(xPx: number, yPx: number): boolean
 
+/** Return the active pane's real terminal grid dimensions (`{"cols":N,"rows":M}`). */
+export declare function getActiveGridSize(): string
+
 /** Read the active pane's independent search state (used when switching tabs/panes). */
 export declare function getPaneSearchState(): string
 
@@ -67,6 +70,9 @@ export declare function pollHostKeyChallenge(): string
 export declare function refreshSplitPanes(): void
 
 export declare function respondHostKey(trusted: boolean): void
+
+/** Exit offline-hold state after disconnect and cleanly return the active pane to local shell. */
+export declare function returnToLocal(): void
 
 /** Compile and execute an OMK-IR script directly from ArkTS UI or automation. */
 export declare function runOmkScript(source: string): string

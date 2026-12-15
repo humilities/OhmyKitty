@@ -41,6 +41,17 @@
     { "name": "draft_clear_all", "value": "清除全部草稿" },
     { "name": "search_placeholder", "value": "搜索全部终端回滚日志..." },
     { "name": "search_no_matches", "value": "无匹配结果" },
-    { "name": "search_hint", "value": "支持跨换行与中文精准高亮 · 退出自动还原阅读位置" }
+    { "name": "search_hint", "value": "支持跨换行与中文精准高亮 · 退出自动还原阅读位置" },
+    { "name": "conn_reconnect_now", "value": "立即重连" },
+    { "name": "conn_cancel_reconn", "value": "取消" },
+    { "name": "conn_return_local", "value": "返回本地" },
+    { "name": "conn_show_details", "value": "查看详情" },
+    { "name": "conn_hide_details", "value": "收起详情" },
+    { "name": "recovery_title", "value": "继续上次工作" },
+    { "name": "recovery_continue", "value": "继续工作" },
+    { "name": "recovery_open", "value": "恢复布局" },
+    { "name": "recovery_restore_all", "value": "恢复全部布局" },
+    { "name": "recovery_ignore", "value": "忽略" },
+    { "name": "recovery_honest_note", "value": "仅恢复标签、分屏布局与主机连接，绝不自动重跑历史命令；远端进程保持建议配合 tmux。" }
   ]
 }

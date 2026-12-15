@@ -22,8 +22,18 @@ import { PastePreview } from '../components/input/PastePreview';
 import { CommandEditor, EditorInputMode } from '../components/input/CommandEditor';
 import { BroadcastBanner } from '../components/session/BroadcastBanner';
 import { EnvironmentBadge } from '../components/session/EnvironmentBadge';
+import { ConnectionBanner } from '../components/session/ConnectionBanner';
+import { RecoverySheet } from '../components/session/RecoverySheet';
 import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
 import { NewOutputBadge } from '../components/terminal/NewOutputBadge';
+import {
+  canAutoReconnect,
+  DisconnectReasonCode,
+  SavedTabSnapshot,
+  SavedWorkspaceSnapshot,
+  SessionConnectionState,
+  WorkspaceStore
+} from '../model/WorkspaceState';
 
 interface VirtualKey {
   label: string;
@@ -48,6 +58,11 @@ interface TabItem {
   env?: HostEnv;
   splitMode?: SplitDirection;
   splitRatio?: number;
+  connState?: SessionConnectionState;
+  reasonCode?: DisconnectReasonCode;
+  reasonDetail?: string;
+  connectedAtMs?: number;
+  protocol?: ProtocolType;
 }
 
 interface HostBridgeEvent {
@@ -61,6 +76,17 @@ interface HostBridgeEvent {
   skippedProd?: number;
   index?: number;
   lines?: number;
+  tabId?: number;
+  state?: string;
+  reason?: string;
+  detail?: string;
+  protocol?: string;
+  reconnected?: boolean;
+}
+
+interface GridSizeResponse {
+  cols: number;
+  rows: number;
 }
 
 interface SearchResultResponse {
@@ -177,6 +203,20 @@ struct Index {
   @State searchError: string = '';
   @State unreadOutputLines: number = 0;
 
+  // 5-State Connection Lifecycle, Auto-Reconnect & Workspace Recovery (Sprint 2A)
+  @State activeConnState: SessionConnectionState = 'local';
+  @State activeReasonCode: DisconnectReasonCode = '';
+  @State activeReasonDetail: string = '';
+  @State activeConnectedAtMs: number = 0;
+  @State activeProtocol: ProtocolType = 'ssh';
+  @State activeGridCols: number = 80;
+  @State activeGridRows: number = 24;
+  @State reconnAttempt: number = 0;
+  @State reconnCountdownSec: number = 0;
+  @State showRecoverySheet: boolean = false;
+  @State recoveryTabs: SavedTabSnapshot[] = [];
+  @State recoverySavedAt: number = 0;
+
   // Selection, Split Pane & Toast feedback state
   @State toastText: string = '';
   @State splitMode: SplitDirection = 'none';
@@ -241,7 +281,10 @@ struct Index {
   private toastTimer: number = -1;
   private hostStore?: HostStore;
   private draftStore?: DraftStore;
+  private workspaceStore?: WorkspaceStore;
   private hostContext?: common.UIAbilityContext;
+  private reconnTimer: number = -1;
+  private userManualDisconnect: boolean = false;
   private tofuPollTimer: number = -1;
   private continuousKeepAliveActive: boolean = false;
   private establishedRemoteTabs: Set<number> = new Set();
@@ -304,6 +347,17 @@ struct Index {
         this.orientationMode = this.hostStore.getOrientationMode();
         this.draftMode = this.hostStore.getDraftPrivacyMode();
         this.draftStore = new DraftStore(ctx, this.draftMode);
+        this.workspaceStore = new WorkspaceStore(ctx);
+        const savedWs = this.workspaceStore.load();
+        if (savedWs && savedWs.tabs.length > 0) {
+          const ageMs = Date.now() - savedWs.savedAt;
+          const hasInteresting = savedWs.tabs.some((t) => t.wasRemote || t.splitMode !== 'none') || savedWs.tabs.length > 1;
+          if (hasInteresting && ageMs < 7 * 24 * 3600 * 1000) {
+            this.recoveryTabs = savedWs.tabs;
+            this.recoverySavedAt = savedWs.savedAt;
+            this.showRecoverySheet = true;
+          }
+        }
         if (this.activeTheme === 'custom' && this.customKittyConf.length > 0) {
           ohmykitty.applyKittyConf(this.customKittyConf);
         } else {
@@ -329,9 +383,211 @@ struct Index {
       clearTimeout(this.wakeReconnectTimer);
       this.wakeReconnectTimer = -1;
     }
+    this.stopReconnectTimer();
     this.stopKeyRepeat();
     this.stopContinuousKeepAlive();
     this.stopScrollFling();
+  }
+
+  private stopReconnectTimer(): void {
+    if (this.reconnTimer >= 0) {
+      clearInterval(this.reconnTimer);
+      this.reconnTimer = -1;
+    }
+    this.reconnCountdownSec = 0;
+  }
+
+  private persistWorkspace(): void {
+    if (!this.workspaceStore) {
+      return;
+    }
+    const now = Date.now();
+    const snapshots: SavedTabSnapshot[] = this.tabs.map((t): SavedTabSnapshot => {
+      const isRemote = t.lastHost !== undefined && t.connState !== 'local';
+      return {
+        label: t.label,
+        hostId: t.lastHost?.id,
+        hostName: t.lastHost?.name,
+        protocol: t.protocol ?? t.lastHost?.protocol ?? 'ssh',
+        env: t.env ?? t.lastHost?.env ?? 'default',
+        splitMode: t.splitMode ?? 'none',
+        splitRatio: t.splitRatio ?? 0.5,
+        lastActiveAt: now,
+        wasRemote: isRemote,
+      };
+    });
+    const activeIdx = Math.max(0, this.tabs.findIndex((t) => t.id === this.activeTabId));
+    const snap: SavedWorkspaceSnapshot = {
+      tabs: snapshots,
+      activeIndex: activeIdx,
+      savedAt: now,
+    };
+    this.workspaceStore.save(snap);
+  }
+
+  private refreshActiveGridSize(): void {
+    try {
+      const raw = ohmykitty.getActiveGridSize();
+      const parsed = JSON.parse(raw) as GridSizeResponse;
+      if (parsed.cols > 0 && parsed.rows > 0) {
+        this.activeGridCols = parsed.cols;
+        this.activeGridRows = parsed.rows;
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  private syncActiveTabConnectionUi(): void {
+    const active = this.activeTab();
+    this.activeConnState = active?.connState ?? 'local';
+    this.activeReasonCode = active?.reasonCode ?? '';
+    this.activeReasonDetail = active?.reasonDetail ?? '';
+    this.activeConnectedAtMs = active?.connectedAtMs ?? 0;
+    this.activeProtocol = active?.protocol ?? active?.lastHost?.protocol ?? 'ssh';
+    this.refreshActiveGridSize();
+  }
+
+  private updateTabConnection(
+    tabId: number,
+    state: SessionConnectionState,
+    reasonCode: DisconnectReasonCode,
+    reasonDetail: string,
+    protocol?: ProtocolType,
+    connectedAtMs?: number
+  ): void {
+    this.tabs = this.tabs.map((t) => {
+      if (t.id === tabId) {
+        return {
+          id: t.id,
+          label: state === 'local' ? 'local' : t.label,
+          lastHost: t.lastHost,
+          env: state === 'local' ? 'default' : t.env,
+          splitMode: t.splitMode,
+          splitRatio: t.splitRatio,
+          connState: state,
+          reasonCode: reasonCode,
+          reasonDetail: reasonDetail,
+          connectedAtMs: connectedAtMs !== undefined ? connectedAtMs : t.connectedAtMs,
+          protocol: protocol ?? t.protocol,
+        };
+      }
+      return t;
+    });
+    if (tabId === this.activeTabId) {
+      this.syncActiveTabConnectionUi();
+    }
+    this.persistWorkspace();
+  }
+
+  private scheduleAutoReconnect(tabId: number): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || !tab.lastHost || this.userManualDisconnect) {
+      return;
+    }
+    const delays = [3, 5, 8, 12, 15];
+    if (this.reconnAttempt >= delays.length) {
+      this.stopReconnectTimer();
+      this.updateTabConnection(tabId, 'disconnected', tab.reasonCode ?? 'network_lost', tab.reasonDetail ?? '');
+      return;
+    }
+    const waitSec = delays[this.reconnAttempt];
+    this.reconnAttempt += 1;
+    this.reconnCountdownSec = waitSec;
+    this.updateTabConnection(tabId, 'reconnecting', tab.reasonCode ?? 'network_lost', tab.reasonDetail ?? '');
+
+    if (this.reconnTimer >= 0) {
+      clearInterval(this.reconnTimer);
+    }
+    this.reconnTimer = setInterval(() => {
+      if (this.reconnCountdownSec > 1) {
+        this.reconnCountdownSec -= 1;
+        return;
+      }
+      this.stopReconnectTimer();
+      const targetTab = this.tabs.find((t) => t.id === tabId);
+      if (targetTab && targetTab.lastHost && targetTab.connState === 'reconnecting') {
+        this.connectSavedHost(targetTab.lastHost);
+      }
+    }, 1000);
+  }
+
+  private triggerReconnectNow(): void {
+    const active = this.activeTab();
+    if (!active || !active.lastHost) {
+      return;
+    }
+    this.stopReconnectTimer();
+    this.userManualDisconnect = false;
+    this.connectSavedHost(active.lastHost);
+  }
+
+  private cancelAutoReconnect(): void {
+    this.stopReconnectTimer();
+    const active = this.activeTab();
+    if (active && active.connState === 'reconnecting') {
+      this.updateTabConnection(active.id, 'disconnected', active.reasonCode ?? 'network_lost', active.reasonDetail ?? '');
+    }
+    this.showToast('已取消自动重连');
+  }
+
+  private returnActivePaneToLocal(): void {
+    this.stopReconnectTimer();
+    this.userManualDisconnect = true;
+    this.reconnAttempt = 0;
+    this.establishedRemoteTabs.delete(this.activeTabId);
+    ohmykitty.returnToLocal();
+    this.updateTabConnection(this.activeTabId, 'local', '', '');
+    this.syncRemoteKeepAlive();
+  }
+
+  private restoreSingleSavedTab(saved: SavedTabSnapshot): void {
+    this.showRecoverySheet = false;
+    if (saved.splitMode !== 'none') {
+      ohmykitty.splitPane(saved.splitMode === 'h');
+      this.updateActiveTabSplit(saved.splitMode, saved.splitRatio);
+      ohmykitty.setSplitRatio(saved.splitRatio);
+      ohmykitty.refreshSplitPanes();
+    }
+    if (saved.wasRemote && saved.hostId) {
+      const profile = this.savedHosts.find((h) => h.id === saved.hostId);
+      if (profile) {
+        this.connectSavedHost(profile);
+        return;
+      }
+      this.showToast('原主机配置已删除，已恢复本地布局');
+    }
+  }
+
+  private restoreAllSavedTabs(): void {
+    const toRestore = this.recoveryTabs.slice();
+    this.showRecoverySheet = false;
+    if (toRestore.length === 0) {
+      return;
+    }
+    // Restore first tab into current Tab #1, then create additional tabs if any
+    for (let i = 0; i < toRestore.length; i++) {
+      const st = toRestore[i];
+      if (i > 0) {
+        this.onCreateTab();
+      }
+      if (st.splitMode !== 'none') {
+        ohmykitty.splitPane(st.splitMode === 'h');
+        this.updateActiveTabSplit(st.splitMode, st.splitRatio);
+        ohmykitty.setSplitRatio(st.splitRatio);
+        ohmykitty.refreshSplitPanes();
+      }
+      if (st.wasRemote && st.hostId) {
+        const profile = this.savedHosts.find((h) => h.id === st.hostId);
+        if (profile) {
+          this.updateActiveTab(profile.name, profile, profile.env ?? 'default');
+          if (i === 0) {
+            this.connectSavedHost(profile);
+          }
+        }
+      }
+    }
+    this.showToast(`已恢复 ${toRestore.length} 个工作区标签`);
   }
 
   private stopKeyRepeat(): void {
@@ -373,6 +629,7 @@ struct Index {
     this.broadcastActive = false;
     this.broadcastCount = 0;
     this.broadcastSkippedProd = 0;
+    this.persistWorkspace();
     ohmykitty.onAppBackground();
   }
 
@@ -443,10 +700,15 @@ struct Index {
 
     // If the active remote session already dropped while sleeping, reconnect cleanly
     const active = this.activeTab();
-    if (active && active.label === 'local' && active.lastHost && this.establishedRemoteTabs.has(active.id)) {
-      this.establishedRemoteTabs.delete(active.id);
+    if (
+      active &&
+      active.lastHost &&
+      !this.userManualDisconnect &&
+      (active.connState === 'disconnected' || active.connState === 'reconnecting')
+    ) {
+      this.stopReconnectTimer();
       this.pendingWakeReconnect = false;
-      this.showToast(`Reconnecting ${active.lastHost.name}...`);
+      this.showToast(`正在恢复连接 ${active.lastHost.name}...`);
       this.connectSavedHost(active.lastHost);
     }
   }
@@ -560,25 +822,47 @@ struct Index {
               if (this.broadcastActive && this.broadcastSkippedProd > 0) {
                 this.showToast(`已自动排除 ${this.broadcastSkippedProd} 个生产环境窗格`);
               }
+            } else if (ev.type === 'conn_state' && typeof ev.tabId === 'number') {
+              const tid = ev.tabId;
+              const st = (ev.state ?? 'local') as SessionConnectionState;
+              const reason = (ev.reason ?? '') as DisconnectReasonCode;
+              const detail = ev.detail ?? '';
+              const proto: ProtocolType = ev.protocol === 'mosh' ? 'mosh' : 'ssh';
+              if (st === 'connecting') {
+                this.updateTabConnection(tid, 'connecting', '', '', proto);
+              } else if (st === 'connected') {
+                this.stopReconnectTimer();
+                this.reconnAttempt = 0;
+                this.establishedRemoteTabs.add(tid);
+                this.updateTabConnection(tid, 'connected', '', '', proto, Date.now());
+                this.syncRemoteKeepAlive();
+                if (ev.reconnected) {
+                  this.showToast(proto === 'mosh' ? 'Mosh 已恢复会话' : 'SSH 已重连（新 Shell）');
+                }
+              } else if (st === 'disconnected') {
+                this.updateTabConnection(tid, 'disconnected', reason, detail, proto);
+                this.syncRemoteKeepAlive();
+                if (!this.userManualDisconnect && (this.pendingWakeReconnect || canAutoReconnect(reason))) {
+                  this.pendingWakeReconnect = false;
+                  this.scheduleAutoReconnect(tid);
+                }
+              } else if (st === 'failed') {
+                this.stopReconnectTimer();
+                this.establishedRemoteTabs.delete(tid);
+                this.updateTabConnection(tid, 'failed', reason, detail, proto);
+                this.syncRemoteKeepAlive();
+              } else if (st === 'local') {
+                this.stopReconnectTimer();
+                this.establishedRemoteTabs.delete(tid);
+                this.updateTabConnection(tid, 'local', '', '', proto);
+                this.syncRemoteKeepAlive();
+              }
             } else if (ev.type === 'connected') {
               this.establishedRemoteTabs.add(this.activeTabId);
               this.syncRemoteKeepAlive();
             } else if (ev.type === 'disconnected') {
-              const active = this.activeTab();
-              const shouldAutoReconn = this.pendingWakeReconnect &&
-                active !== undefined &&
-                active.lastHost !== undefined &&
-                this.establishedRemoteTabs.has(active.id);
-              this.updateActiveTab('local');
-              if (shouldAutoReconn && active && active.lastHost) {
-                this.pendingWakeReconnect = false;
-                this.establishedRemoteTabs.delete(active.id);
-                this.showToast(`Reconnecting ${active.lastHost.name}...`);
-                this.connectSavedHost(active.lastHost);
-              } else {
-                this.establishedRemoteTabs.delete(this.activeTabId);
-                this.syncRemoteKeepAlive();
-              }
+              this.updateTabConnection(this.activeTabId, 'disconnected', 'network_lost', '');
+              this.syncRemoteKeepAlive();
             }
           }
         } catch (_) {
@@ -687,10 +971,16 @@ struct Index {
           env: nextEnv,
           splitMode: t.splitMode,
           splitRatio: t.splitRatio,
+          connState: t.connState,
+          reasonCode: t.reasonCode,
+          reasonDetail: t.reasonDetail,
+          connectedAtMs: t.connectedAtMs,
+          protocol: lastHost?.protocol ?? t.protocol,
         };
       }
       return t;
     });
+    this.persistWorkspace();
   }
 
   private syncActiveTabSplit(): void {
@@ -709,12 +999,19 @@ struct Index {
           id: t.id,
           label: t.label,
           lastHost: t.lastHost,
+          env: t.env,
           splitMode: mode,
           splitRatio: clamped,
+          connState: t.connState,
+          reasonCode: t.reasonCode,
+          reasonDetail: t.reasonDetail,
+          connectedAtMs: t.connectedAtMs,
+          protocol: t.protocol,
         };
       }
       return t;
     });
+    this.persistWorkspace();
   }
 
   // Zero-alloc live drag update: touches only scalar splitRatio + GPU scissor (120 FPS!)
@@ -801,7 +1098,9 @@ struct Index {
     this.tabs = [...this.tabs, { id: newId, label: `tab#${newId}`, env: 'default', splitMode: 'none', splitRatio: 0.5 }];
     this.activeTabId = newId;
     this.syncActiveTabSplit();
+    this.syncActiveTabConnectionUi();
     this.syncActivePaneSearchState();
+    this.persistWorkspace();
   }
 
   private onSwitchTab(id: number): void {
@@ -810,6 +1109,7 @@ struct Index {
     this.activeTabId = id;
     ohmykitty.switchTab(id);
     this.syncActiveTabSplit();
+    this.syncActiveTabConnectionUi();
     this.syncActivePaneSearchState();
   }
 
@@ -824,6 +1124,8 @@ struct Index {
       this.activeTabId = remaining[remaining.length - 1].id;
     }
     this.syncActiveTabSplit();
+    this.syncActiveTabConnectionUi();
+    this.persistWorkspace();
   }
 
   private formatBytes(size: number): string {
@@ -1536,8 +1838,11 @@ struct Index {
         }
       }
       const env: HostEnv = profile.env ?? 'default';
+      this.userManualDisconnect = false;
+      this.stopReconnectTimer();
       ohmykitty.setPaneProd(env === 'prod');
       this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${profile.username}@${profile.host}`, profile, env);
+      this.updateTabConnection(this.activeTabId, 'connecting', '', '', useMosh ? 'mosh' : 'ssh');
       this.syncRemoteKeepAlive();
       this.statusNotice = '';
       this.showConnectBar = false;
@@ -1599,8 +1904,11 @@ struct Index {
       }
     }
 
+    this.userManualDisconnect = false;
+    this.stopReconnectTimer();
     ohmykitty.setPaneProd(this.hostEnv === 'prod');
     this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${u}@${h}`, profile, this.hostEnv);
+    this.updateTabConnection(this.activeTabId, 'connecting', '', '', useMosh ? 'mosh' : 'ssh');
     this.syncRemoteKeepAlive();
     this.aliasName = '';
     this.hostEnv = 'default';
@@ -1941,6 +2249,50 @@ struct Index {
         })
       }
 
+      // 5-State Connection Lifecycle & Auto-Reconnect Banner (Sprint 2A)
+      if (
+        this.activeConnState !== 'local' &&
+        this.activeConnState !== 'connected' &&
+        !this.showConnectBar &&
+        !this.showCommandEditor &&
+        !this.showRecoverySheet
+      ) {
+        ConnectionBanner({
+          connState: this.activeConnState,
+          hostLabel: this.activeTabLabel(),
+          protocol: this.activeProtocol,
+          env: this.activeTabEnv(),
+          reasonCode: this.activeReasonCode,
+          reasonDetail: this.activeReasonDetail,
+          attempt: this.reconnAttempt,
+          countdownSec: this.reconnCountdownSec,
+          connectedAtMs: this.activeConnectedAtMs,
+          gridCols: this.activeGridCols,
+          gridRows: this.activeGridRows,
+          topOffsetVp: this.searchBarVisible ? 84 : (this.broadcastActive ? 54 : 10),
+          onReconnectNow: () => this.triggerReconnectNow(),
+          onCancelReconnect: () => this.cancelAutoReconnect(),
+          onReturnLocal: () => this.returnActivePaneToLocal(),
+          onDismiss: () => {
+            this.updateTabConnection(this.activeTabId, 'local', '', '');
+          }
+        })
+      }
+
+      // Cold-Start Workspace Recovery Center ("继续上次工作")
+      if (this.showRecoverySheet && this.recoveryTabs.length > 0 && !this.showConnectBar) {
+        RecoverySheet({
+          savedTabs: this.recoveryTabs,
+          savedAt: this.recoverySavedAt,
+          isLandscape: this.isLandscape,
+          onRestoreAll: () => this.restoreAllSavedTabs(),
+          onRestoreOne: (saved: SavedTabSnapshot) => this.restoreSingleSavedTab(saved),
+          onDismiss: () => {
+            this.showRecoverySheet = false;
+          }
+        })
+      }
+
       // Full Scrollback Search Bar (Sprint 1C: per-pane state, regex, CJK exact GPU highlight)
       if (this.searchBarVisible) {
         TerminalSearchBar({
@@ -2241,10 +2593,13 @@ struct Index {
                 .backgroundColor('#1E2030')
                 .border({ width: 1, color: '#2F3248', radius: 7 })
                 .onClick(() => {
+                  this.userManualDisconnect = true;
+                  this.stopReconnectTimer();
+                  this.reconnAttempt = 0;
                   this.pendingWakeReconnect = false;
                   this.establishedRemoteTabs.delete(this.activeTabId);
                   ohmykitty.disconnectSsh();
-                  this.updateActiveTab('local');
+                  this.updateTabConnection(this.activeTabId, 'local', 'user', '');
                   this.syncRemoteKeepAlive();
                 })
             }

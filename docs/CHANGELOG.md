@@ -4,7 +4,17 @@
 
 ---
 
-## 2026-12-15 · 战略路线升级 v2.0 & Sprint 0 / 1A / 1B / 1C（整个 Sprint 1 全部完成）
+## 2026-12-15 · 战略路线升级 v2.0 & Sprint 0–1C / Sprint 2A 落地
+
+### Sprint 2A — 5 态连接生命周期、7 类精准断因归类、断线保画自动重连 & 工作区恢复中心
+- **使用技术**：
+  - **Rust 断因分类与无清屏重连**（`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-ohos/src/lib.rs`）：新增 `classify_disconnect_reason()` 精准归类 7 类断开/失败原因（`user` / `network_lost` / `timeout` / `remote_closed` / `host_key_changed` / `auth_failed` / `mosh_unavailable` / `background_drop`）；已建立的远端会话意外断开时进入 `offline_hold`（**完整保留原终端画面且绝不缓存补发离线按键**）；重连成功时不清空回滚区，改为打印诚实分割提示（明确区分 `SSH 已重连·进入新 Shell` 与 `Mosh 已恢复状态`）；新增 `returnToLocal()` 与 `getActiveGridSize()` NAPI；
+  - **5 态连接状态机与退避重连卡片**（`components/session/ConnectionBanner.ets`）：明确区分 `Connecting / Connected / Reconnecting / Disconnected / Failed` 五种状态；仅对网络波动/超时/后台中断执行指数退避自动重连（`3s → 5s → 8s → 12s → 15s`），对主动断开、认证失败、主机指纹变化、Mosh 不可用与远端正常退出**停止自动重连并给出可操作提示**；支持 `[立即重连] [取消] [返回本地] [查看详情]`（详情仅展示真实协议、时长、实测行列与底层错误，绝不虚构数据）；
+  - **工作区持久化与恢复中心**（`model/WorkspaceState.ets` + `components/session/RecoverySheet.ets`）：标签页、分屏比例与主机绑定自动持久化至 `ohmykitty_workspace_v1`，冷启动或进程被系统回收后弹出「继续上次工作」恢复中心（支持单卡恢复与恢复全部布局，**绝不擅自自动重跑历史命令**）。
+- **问题与改进**：
+  1. 彻底杜绝“一断线原画面全清”和笼统的 `Connection failed`；
+  2. 解决离线期间误敲键盘重连后乱发命令、认证失败死循环重连等问题；
+  3. 进程被系统彻底回收后重开应用，可一键回到上次的标签页、分屏比例与主机列表。
 
 ### Sprint 1C — 终端全文回滚搜索、独立 GPU 高亮层、稳定历史视口锁定 & 主屏新输出悬浮胶囊
 - **使用技术**：

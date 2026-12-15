@@ -25,7 +25,8 @@ use napi_ohos::Env;
 use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, HostKeyChallenge, OmkOp,
     OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing, SshConfig, SshSessionHandle,
-    TransportEvent, compile_omk, encode_paste_bytes, spawn_mosh_session, spawn_ssh_session,
+    TransportEvent, classify_disconnect_reason, compile_omk, encode_paste_bytes,
+    spawn_mosh_session, spawn_ssh_session,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -90,6 +91,8 @@ enum EngineMsg {
         remote_port: u16,
     },
     DisconnectSsh,
+    ReturnToLocal,
+    GetActiveGridSize(Sender<String>),
     ResumeForeground,
     SetFontSize(f32),
     SetBottomInset(u32),
@@ -260,6 +263,9 @@ struct PaneState {
     ssh_handle: Option<SshSessionHandle>,
     net_rx: Option<Receiver<TransportEvent>>,
     is_prod: bool,
+    remote_ever_connected: bool,
+    remote_use_mosh: bool,
+    offline_hold: bool,
     last_cols: usize,
     last_rows: usize,
     banner_seeded: bool,
@@ -291,6 +297,9 @@ impl PaneState {
             ssh_handle: None,
             net_rx: None,
             is_prod: false,
+            remote_ever_connected: false,
+            remote_use_mosh: false,
+            offline_hold: false,
             last_cols: cols,
             last_rows: rows,
             banner_seeded: false,
@@ -1793,6 +1802,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             needs_redraw = true;
                         } else {
                             let pane = tab.active_pane_mut();
+                            if pane.offline_hold {
+                                // Never buffer or replay offline keystrokes while awaiting reconnect!
+                                continue;
+                            }
                             pane.selection = None;
                             pane.engine.scroll_to_bottom();
                             if let Some(h) = &pane.ssh_handle {
@@ -1935,19 +1948,35 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     use_mosh,
                 } => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
+                        let tab_id = tab.id;
                         let pane = tab.active_pane_mut();
                         if let Some(old) = pane.ssh_handle.take() {
                             old.disconnect();
                         }
                         pane.local_chars.clear();
                         pane.local_cursor = 0;
-                        let proto = if use_mosh { "Mosh UDP" } else { "SSH" };
-                        pane.engine.feed_output(
-                            format!(
-                                "\r\n\x1b[38;2;137;180;250m[{proto}] Connecting to {username}@{host}:{port}...\x1b[0m\r\n"
-                            )
-                            .as_bytes(),
-                        );
+                        pane.remote_use_mosh = use_mosh;
+                        pane.offline_hold = false;
+                        let proto_label = if use_mosh { "Mosh UDP" } else { "SSH" };
+                        let proto_id = if use_mosh { "mosh" } else { "ssh" };
+                        if pane.remote_ever_connected {
+                            pane.engine.feed_output(
+                                format!(
+                                    "\r\n\x1b[38;2;249;226;175m─── [{proto_label}] 正在重新连接 {username}@{host}:{port}... ───\x1b[0m\r\n"
+                                )
+                                .as_bytes(),
+                            );
+                        } else {
+                            pane.engine.feed_output(
+                                format!(
+                                    "\r\n\x1b[38;2;137;180;250m[{proto_label}] Connecting to {username}@{host}:{port}...\x1b[0m\r\n"
+                                )
+                                .as_bytes(),
+                            );
+                        }
+                        push_host_event(format!(
+                            "{{\"type\":\"conn_state\",\"tabId\":{tab_id},\"state\":\"connecting\",\"protocol\":\"{proto_id}\"}}"
+                        ));
                         let cfg = SshConfig {
                             host,
                             port,
@@ -2020,6 +2049,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             needs_redraw = true;
                         } else {
                             let pane = tab.active_pane_mut();
+                            if pane.offline_hold {
+                                // Never buffer or replay offline keystrokes while awaiting reconnect!
+                                continue;
+                            }
                             pane.selection = None;
                             pane.engine.scroll_to_bottom();
                             let payload = encode_paste_bytes(&text, pane.engine.bracketed_paste_mode());
@@ -2061,6 +2094,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     let mut sent = false;
                     if let Some(tab) = tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let Some(pane) = tab.panes.get_mut(pane_idx) {
+                            if pane.offline_hold {
+                                let _ = reply.send(false);
+                                continue;
+                            }
                             pane.selection = None;
                             pane.engine.scroll_to_bottom();
                             if let Some(h) = &pane.ssh_handle {
@@ -2121,19 +2158,58 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::DisconnectSsh => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
+                        let tab_id = tab.id;
                         let pane = tab.active_pane_mut();
                         if let Some(old) = pane.ssh_handle.take() {
                             old.disconnect();
                         }
                         pane.net_rx = None;
                         pane.is_prod = false;
+                        pane.remote_ever_connected = false;
+                        pane.offline_hold = false;
                         let out = format!(
-                            "\r\n\x1b[38;2;166;173;200m[Disconnected]\x1b[0m\r\n{}",
+                            "\r\n\x1b[38;2;166;173;200m[已主动断开连接]\x1b[0m\r\n{}",
                             format_starship_prompt(pane.last_cols, pane.label_id)
                         );
                         pane.engine.feed_output(out.as_bytes());
+                        push_host_event(format!(
+                            "{{\"type\":\"conn_state\",\"tabId\":{tab_id},\"state\":\"local\",\"reason\":\"user\"}}"
+                        ));
                         needs_redraw = true;
                     }
+                }
+                EngineMsg::ReturnToLocal => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let tab_id = tab.id;
+                        let pane = tab.active_pane_mut();
+                        if let Some(old) = pane.ssh_handle.take() {
+                            old.disconnect();
+                        }
+                        pane.net_rx = None;
+                        pane.is_prod = false;
+                        pane.remote_ever_connected = false;
+                        pane.offline_hold = false;
+                        pane.local_chars.clear();
+                        pane.local_cursor = 0;
+                        let prompt = format!(
+                            "\r\n{}",
+                            format_starship_prompt(pane.last_cols, pane.label_id)
+                        );
+                        pane.engine.feed_output(prompt.as_bytes());
+                        push_host_event(format!(
+                            "{{\"type\":\"conn_state\",\"tabId\":{tab_id},\"state\":\"local\",\"reason\":\"user\"}}"
+                        ));
+                        needs_redraw = true;
+                    }
+                }
+                EngineMsg::GetActiveGridSize(reply) => {
+                    let json = if let Some(tab) = tabs.get(active_idx) {
+                        let p = tab.active_pane_ref();
+                        format!("{{\"cols\":{},\"rows\":{}}}", p.last_cols, p.last_rows)
+                    } else {
+                        "{\"cols\":80,\"rows\":24}".to_string()
+                    };
+                    let _ = reply.send(json);
                 }
                 EngineMsg::ResumeForeground => {
                     for tab in &mut tabs {
@@ -2739,8 +2815,10 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
 
         // Drain async SSH/Mosh output across ALL tabs & panes with burst coalescing
         for (t_idx, tab) in tabs.iter_mut().enumerate() {
+            let tab_id = tab.id;
             for pane in &mut tab.panes {
                 let mut session_closed = false;
+                let mut close_reason_text: Option<String> = None;
                 let mut coalesced: Vec<u8> = Vec::new();
                 if let Some(nrx) = &pane.net_rx {
                     while let Ok(ev) = nrx.try_recv() {
@@ -2771,24 +2849,39 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                                         }
                                     }
                                     TransportEvent::Connected => {
-                                        pane.engine.feed_output(b"\x1b[2J\x1b[H");
-                                        if t_idx == active_idx {
-                                            push_host_event("{\"type\":\"connected\"}".to_string());
+                                        let was_reconn = pane.remote_ever_connected;
+                                        let proto_id = if pane.remote_use_mosh { "mosh" } else { "ssh" };
+                                        if was_reconn {
+                                            // Preserve previous terminal output on reconnect + give honest shell notice!
+                                            let divider = if pane.remote_use_mosh {
+                                                "\r\n\x1b[38;2;148;226;213m─── [Mosh 已恢复连接 · 远端会话状态保持中] ───\x1b[0m\r\n"
+                                            } else {
+                                                "\r\n\x1b[38;2;166;227;161m─── [SSH 已重新连接 · 已进入新的 Shell（非 tmux 进程未恢复）] ───\x1b[0m\r\n"
+                                            };
+                                            pane.engine.feed_output(divider.as_bytes());
+                                        } else {
+                                            pane.engine.feed_output(b"\x1b[2J\x1b[H");
                                         }
+                                        pane.remote_ever_connected = true;
+                                        pane.offline_hold = false;
+                                        push_host_event(format!(
+                                            "{{\"type\":\"conn_state\",\"tabId\":{tab_id},\"state\":\"connected\",\"protocol\":\"{proto_id}\",\"reconnected\":{was_reconn}}}"
+                                        ));
                                     }
                                     TransportEvent::Notice(note) => {
                                         let msg = format!("\r\n\x1b[38;2;148;226;213m{note}\x1b[0m\r\n");
                                         pane.engine.feed_output(msg.as_bytes());
                                     }
                                     TransportEvent::Closed(reason) => {
-                                        let msg = match reason {
+                                        let msg = match &reason {
                                             Some(e) => format!(
-                                                "\r\n\x1b[38;2;243;139;168m[Session Closed: {e}]\x1b[0m\r\n"
+                                                "\r\n\x1b[38;2;243;139;168m─── [连接已断开: {e}] ───\x1b[0m\r\n"
                                             ),
-                                            None => "\r\n\x1b[38;2;166;173;200m[Session Closed]\x1b[0m\r\n"
+                                            None => "\r\n\x1b[38;2;166;173;200m─── [远端会话已关闭] ───\x1b[0m\r\n"
                                                 .to_string(),
                                         };
                                         pane.engine.feed_output(msg.as_bytes());
+                                        close_reason_text = reason;
                                         session_closed = true;
                                         break;
                                     }
@@ -2802,19 +2895,36 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     pane.engine.feed_output(&coalesced);
                 }
                 if session_closed {
-                    // Cleanly detach dead SSH/Mosh handle and drop right back into local shell!
+                    let reason_code = classify_disconnect_reason(close_reason_text.as_deref());
+                    let detail = close_reason_text.unwrap_or_default();
+                    let proto_id = if pane.remote_use_mosh { "mosh" } else { "ssh" };
                     pane.ssh_handle = None;
                     pane.net_rx = None;
-                    pane.is_prod = false;
                     pane.local_chars.clear();
                     pane.local_cursor = 0;
-                    let prompt = format!(
-                        "\r\n{}",
-                        format_starship_prompt(pane.last_cols, pane.label_id)
-                    );
-                    pane.engine.feed_output(prompt.as_bytes());
+
+                    if pane.remote_ever_connected {
+                        // Preserve exact screen content & prevent offline keystroke replay while ConnectionBanner offers reconnect!
+                        pane.offline_hold = true;
+                        push_host_event(format!(
+                            "{{\"type\":\"conn_state\",\"tabId\":{tab_id},\"state\":\"disconnected\",\"reason\":\"{reason_code}\",\"detail\":\"{}\",\"protocol\":\"{proto_id}\"}}",
+                            json_escape(&detail)
+                        ));
+                    } else {
+                        // Handshake failed before connecting: keep local shell accessible and surface exact failure reason
+                        pane.is_prod = false;
+                        pane.offline_hold = false;
+                        let prompt = format!(
+                            "\r\n{}",
+                            format_starship_prompt(pane.last_cols, pane.label_id)
+                        );
+                        pane.engine.feed_output(prompt.as_bytes());
+                        push_host_event(format!(
+                            "{{\"type\":\"conn_state\",\"tabId\":{tab_id},\"state\":\"failed\",\"reason\":\"{reason_code}\",\"detail\":\"{}\",\"protocol\":\"{proto_id}\"}}",
+                            json_escape(&detail)
+                        ));
+                    }
                     if t_idx == active_idx {
-                        push_host_event("{\"type\":\"disconnected\"}".to_string());
                         needs_redraw = true;
                     }
                 }
@@ -3365,6 +3475,21 @@ pub fn start_local_forward(local_port: u32, remote_host: String, remote_port: u3
 #[napi]
 pub fn disconnect_ssh() {
     let _ = engine_tx().send(EngineMsg::DisconnectSsh);
+}
+
+/// Exit offline-hold state after disconnect and cleanly return the active pane to local shell.
+#[napi]
+pub fn return_to_local() {
+    let _ = engine_tx().send(EngineMsg::ReturnToLocal);
+}
+
+/// Return the active pane's real terminal grid dimensions (`{"cols":N,"rows":M}`).
+#[napi]
+pub fn get_active_grid_size() -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::GetActiveGridSize(tx));
+    rx.recv_timeout(Duration::from_millis(200))
+        .unwrap_or_else(|_| "{\"cols\":80,\"rows\":24}".to_string())
 }
 
 /// Notify active SSH/Mosh transports when returning to foreground after screen-off/background.
