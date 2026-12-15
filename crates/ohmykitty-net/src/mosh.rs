@@ -30,8 +30,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::{
     AuthMethod, ClientHandler, NetError, SshConfig, SshSessionHandle, TransportCommand,
-    TransportEvent, open_sftp_side_channel, sftp_download_with, sftp_list_dir_with,
-    sftp_read_text_with, sftp_upload_text_with,
+    TransportEvent, exec_command_with, open_sftp_side_channel, sftp_download_with,
+    sftp_list_dir_with, sftp_read_text_with, sftp_upload_text_with,
 };
 
 const MOSH_PROTOCOL_VERSION: u64 = 2;
@@ -889,6 +889,38 @@ async fn run_mosh_session(
                                     force_overwrite,
                                 )
                                 .await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::ExecCommand { command, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sess = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((existing_sess, _)) = guard.as_ref() {
+                                        existing_sess.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess.clone(), sftp));
+                                        sess
+                                    }
+                                };
+                                match exec_command_with(&sess, command.clone()).await {
+                                    Ok(out) => Ok(out),
+                                    Err(_) => {
+                                        let (fresh_sess, fresh_sftp) =
+                                            open_sftp_side_channel(&cfg_c).await?;
+                                        {
+                                            let mut guard = slot.lock().await;
+                                            *guard = Some((fresh_sess.clone(), fresh_sftp));
+                                        }
+                                        exec_command_with(&fresh_sess, command).await
+                                    }
+                                }
                             }
                             .await;
                             let _ = reply.send(res);

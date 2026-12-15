@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-16 · Sprint 3A 落地（Mobile Development Workspace — `tmux` 图形化会话管理器）
+
+### Sprint 3A — 远端 `tmux` 探测、图形化会话/窗口工作台、桌面端尺寸保护 & 主机自动接入模式
+- **使用技术**：
+  - **SSH `exec` 侧通道与纯 Rust `tmux` 引擎**（`crates/ohmykitty-net/src/tmux.rs`、`lib.rs`、`mosh.rs`）：新增通用轻量级 `TransportCommand::ExecCommand`（8 秒超时 + 256KB 输出上限），在 **SSH** 与 **Mosh（复用懒加载 SSH 侧通道，空闲断线自动重连）** 下均可无感执行非交互控制命令而不干扰当前终端 PTY；
+  - **单次往返探测与安全命令构造**：`build_inspect_command()` 在一次 SSH 往返内同步探测 `tmux` 版本、服务状态、全部 Sessions（窗口数/在线端数/活跃时间）与全部 Windows（索引/名称/活跃态/当前运行命令如 `nvim`/`claude`/`cargo`）；所有参数均经 POSIX 单引号转义与名称合法性校验（拒绝控制符及 `:` / `.` 分隔符）；
+  - **桌面端窗口尺寸保护机制**：`tmux_attach_session` 在附着前经侧通道自动设置 `aggressive-resize on` 以及 `window-size largest`（只读观察，对桌面端视口**零干扰**）或 `window-size latest`（交互加入，电脑端获焦立即恢复满屏），**绝不使用 `-d` 踢掉桌面端客户端**；且自动感知 `$TMUX` 环境变量，若已在 tmux 内则使用 `tmux switch-client` 杜绝嵌套报错；
+  - **模块化 `TmuxPanel` 组件与主机连接模式**（`components/session/TmuxPanel.ets`、`model/HostStore.ets`、`pages/Index.ets`）：主抽屉新增 `tmux` 独立标签页，支持一键刷新、桌面尺寸保护开关持久化、新建/新建并进入、交互接入、只读观察（`-r`）、点击窗口芯片直达目标窗口、行内重命名、断开客户端（保活后台进程）及两步确认结束会话；主机配置扩展 `tmuxMode`（`普通 Shell / +tmux 自动接入 / +tmux 弹出选单`）与默认会话名，支持 `SSH + tmux` / `Mosh + tmux` 连上即直达工作区。
+- **问题与改进**：
+  1. 解决手机连上服务器后手敲 `tmux ls` / `tmux a -t ...` 繁琐且易误用 `-d` 挤窄或踢掉电脑端终端窗口的痛点；
+  2. Mosh 模式下也可像 SSH 一样无缝图形化管理远端 `tmux` 会话与窗口；
+  3. 新增 4 项 `ohmykitty-net::tmux` 单元测试（全库 **19/19** 通过）。
+
 ## 2026-12-16 · Sprint 2B 落地（SFTP 数据可靠性 + 全面中文化 + 首次新手引导）
 
 ### Sprint 2B — SFTP 防丢稿、保存冲突与差异对比、原子写入、全面中文化与新手引导

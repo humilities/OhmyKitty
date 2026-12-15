@@ -23,10 +23,11 @@ use napi_derive_ohos::{module_exports, napi};
 use napi_ohos::bindgen_prelude::Object;
 use napi_ohos::Env;
 use ohmykitty_engine::{
-    AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, FontCollection, HostKeyChallenge, OmkOp,
-    OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing, SftpFileRead,
-    SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent, classify_disconnect_reason,
-    compile_omk, encode_paste_bytes, spawn_mosh_session, spawn_ssh_session,
+    AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, ExecOutput, FontCollection,
+    HostKeyChallenge, OmkOp, OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing,
+    SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent,
+    classify_disconnect_reason, compile_omk, encode_paste_bytes, spawn_mosh_session,
+    spawn_ssh_session, tmux,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -180,6 +181,10 @@ enum EngineMsg {
         expected_hash: Option<String>,
         force_overwrite: bool,
         reply: Sender<Result<SftpSaveOutcome, String>>,
+    },
+    ExecRemote {
+        command: String,
+        reply: Sender<Result<ExecOutput, String>>,
     },
 }
 
@@ -2823,6 +2828,17 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
+                EngineMsg::ExecRemote { command, reply } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            if h.exec_command(command, reply.clone()).is_err() {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
+                }
             }
         }
 
@@ -3896,4 +3912,195 @@ pub fn sftp_save_file_safe(
 #[napi]
 pub fn sftp_upload_text(remote_path: String, content: String) -> String {
     sftp_save_file_safe(remote_path, content, None, None, true)
+}
+
+fn exec_remote_sync(command: String, timeout_secs: u64) -> Result<ExecOutput, String> {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::ExecRemote { command, reply: tx });
+    match rx.recv_timeout(Duration::from_secs(timeout_secs)) {
+        Ok(res) => res,
+        Err(_) => Err("Remote command timed out".to_string()),
+    }
+}
+
+/// Inspect remote `tmux` availability, version, sessions, and windows over SSH exec side-channel.
+#[napi]
+pub fn tmux_inspect() -> String {
+    match exec_remote_sync(tmux::build_inspect_command().to_string(), 10) {
+        Ok(out) => {
+            let snap = tmux::parse_inspect_output(&out.stdout);
+            let mut sessions_json = String::new();
+            for (si, s) in snap.sessions.iter().enumerate() {
+                if si > 0 {
+                    sessions_json.push(',');
+                }
+                let mut wins_json = String::new();
+                for (wi, w) in s.windows.iter().enumerate() {
+                    if wi > 0 {
+                        wins_json.push(',');
+                    }
+                    wins_json.push_str(&format!(
+                        "{{\"index\":{},\"name\":\"{}\",\"active\":{},\"panes\":{},\"command\":\"{}\"}}",
+                        w.index,
+                        json_escape(&w.name),
+                        w.active,
+                        w.panes,
+                        json_escape(&w.command)
+                    ));
+                }
+                sessions_json.push_str(&format!(
+                    "{{\"name\":\"{}\",\"windowsCount\":{},\"attached\":{},\"created\":{},\"activity\":{},\"windows\":[{wins_json}]}}",
+                    json_escape(&s.name),
+                    s.windows_count,
+                    s.attached,
+                    s.created,
+                    s.activity
+                ));
+            }
+            format!(
+                "{{\"ok\":true,\"available\":{},\"version\":\"{}\",\"serverRunning\":{},\"sessions\":[{sessions_json}]}}",
+                snap.available,
+                json_escape(&snap.version),
+                snap.server_running
+            )
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}
+
+/// Create a new detached remote `tmux` session.
+#[napi]
+pub fn tmux_create_session(name: String) -> String {
+    let cmd = match tmux::build_create_session_command(&name) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    match exec_remote_sync(cmd, 8) {
+        Ok(out) if out.exit_code == 0 => {
+            let clean = name.trim();
+            format!("{{\"ok\":true,\"name\":\"{}\"}}", json_escape(clean))
+        }
+        Ok(out) => {
+            let detail = if out.stderr.trim().is_empty() {
+                format!("tmux exited with code {}", out.exit_code)
+            } else {
+                out.stderr.trim().to_string()
+            };
+            format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&detail))
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}
+
+/// Rename an existing remote `tmux` session.
+#[napi]
+pub fn tmux_rename_session(old_name: String, new_name: String) -> String {
+    let cmd = match tmux::build_rename_session_command(&old_name, &new_name) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    match exec_remote_sync(cmd, 8) {
+        Ok(out) if out.exit_code == 0 => "{\"ok\":true}".to_string(),
+        Ok(out) => {
+            let detail = if out.stderr.trim().is_empty() {
+                format!("rename failed (code {})", out.exit_code)
+            } else {
+                out.stderr.trim().to_string()
+            };
+            format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&detail))
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}
+
+/// Terminate a remote `tmux` session.
+#[napi]
+pub fn tmux_kill_session(name: String) -> String {
+    let cmd = match tmux::build_kill_session_command(&name) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    match exec_remote_sync(cmd, 8) {
+        Ok(out) if out.exit_code == 0 => "{\"ok\":true}".to_string(),
+        Ok(out) => {
+            let detail = if out.stderr.trim().is_empty() {
+                format!("kill failed (code {})", out.exit_code)
+            } else {
+                out.stderr.trim().to_string()
+            };
+            format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&detail))
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}
+
+/// Select a specific window inside a remote `tmux` session via side-channel.
+#[napi]
+pub fn tmux_select_window(session_name: String, window_index: u32) -> String {
+    let cmd = match tmux::build_select_window_command(&session_name, window_index) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    match exec_remote_sync(cmd, 8) {
+        Ok(out) if out.exit_code == 0 => "{\"ok\":true}".to_string(),
+        Ok(out) => {
+            let detail = if out.stderr.trim().is_empty() {
+                format!("select-window failed (code {})", out.exit_code)
+            } else {
+                out.stderr.trim().to_string()
+            };
+            format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&detail))
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}
+
+/// Detach clients from a remote `tmux` session (leaves background processes running).
+#[napi]
+pub fn tmux_detach_session(name: String) -> String {
+    let cmd = match tmux::build_detach_session_command(&name) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    match exec_remote_sync(cmd, 8) {
+        Ok(out) if out.exit_code == 0 => "{\"ok\":true}".to_string(),
+        Ok(out) => {
+            let detail = if out.stderr.trim().is_empty() {
+                format!("detach failed (code {})", out.exit_code)
+            } else {
+                out.stderr.trim().to_string()
+            };
+            format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&detail))
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}
+
+/// Attach (or switch if already inside `$TMUX`) to a remote `tmux` session.
+/// Applies desktop-window-size protection (`aggressive-resize on` + `window-size largest/latest`)
+/// over the side-channel before writing the attach command to the active PTY, and NEVER uses `-d`.
+#[napi]
+pub fn tmux_attach_session(
+    name: String,
+    read_only: bool,
+    protect_desktop_size: bool,
+    window_index: Option<i32>,
+) -> String {
+    let win_idx = window_index.filter(|&v| v >= 0).map(|v| v as u32);
+    let prep = match tmux::build_prepare_attach_command(&name, read_only, protect_desktop_size, win_idx) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    if !prep.is_empty() {
+        let _ = exec_remote_sync(prep, 6);
+    }
+    let pty_cmd = match tmux::build_pty_attach_command(&name, read_only) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    let _ = engine_tx().send(EngineMsg::SendInput(pty_cmd.as_bytes().to_vec()));
+    format!(
+        "{{\"ok\":true,\"readOnly\":{},\"protected\":{}}}",
+        read_only, protect_desktop_size
+    )
 }

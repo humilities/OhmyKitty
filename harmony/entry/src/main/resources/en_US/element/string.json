@@ -74,6 +74,7 @@
     { "name": "onboarding_guide", "value": "User Guide & FAQ" },
     { "name": "onboarding_skip", "value": "Open Terminal" },
     { "name": "tab_hosts", "value": "Hosts" },
+    { "name": "tab_tmux", "value": "tmux" },
     { "name": "tab_sftp", "value": "SFTP" },
     { "name": "tab_snippets", "value": "Snip" },
     { "name": "tab_forward", "value": "Fwd" },

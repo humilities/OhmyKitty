@@ -4,6 +4,7 @@
 //! and lazy SFTP subsystem directory listing / preview / download / upload.
 
 pub mod mosh;
+pub mod tmux;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -136,6 +137,14 @@ pub struct SftpSaveOutcome {
     pub warning: String,
 }
 
+/// Output captured from a lightweight SSH `exec` side-channel command (e.g. `tmux` control).
+#[derive(Debug, Clone)]
+pub struct ExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+}
+
 /// Fast deterministic 64-bit FNV-1a hex fingerprint for content-change verification
 /// (detects remote edits even when `mtime` and file size remain identical).
 pub fn fnv1a64_hex(bytes: &[u8]) -> String {
@@ -204,6 +213,10 @@ pub enum TransportCommand {
         expected_hash: Option<String>,
         force_overwrite: bool,
         reply: crossbeam_channel::Sender<Result<SftpSaveOutcome, String>>,
+    },
+    ExecCommand {
+        command: String,
+        reply: crossbeam_channel::Sender<Result<ExecOutput, String>>,
     },
     ResumeForeground,
     Disconnect,
@@ -302,6 +315,16 @@ impl SshSessionHandle {
                 force_overwrite,
                 reply,
             })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn exec_command(
+        &self,
+        command: String,
+        reply: crossbeam_channel::Sender<Result<ExecOutput, String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::ExecCommand { command, reply })
             .map_err(|_| NetError::Closed)
     }
 
@@ -696,6 +719,63 @@ async fn ensure_sftp(
     Ok(arc)
 }
 
+/// Run a short non-interactive command over a dedicated SSH `exec` channel (bounded timeout & output).
+pub(crate) async fn exec_command_with<H: client::Handler>(
+    session: &client::Handle<H>,
+    command: String,
+) -> Result<ExecOutput, String> {
+    let mut ch = session
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("open exec channel failed: {e}"))?;
+    ch.exec(true, command.as_bytes())
+        .await
+        .map_err(|e| format!("exec failed: {e}"))?;
+
+    let mut stdout_buf: Vec<u8> = Vec::new();
+    let mut stderr_buf: Vec<u8> = Vec::new();
+    let mut exit_code: i32 = 0;
+    const MAX_CAPTURE: usize = 256 * 1024;
+
+    let collect = async {
+        while let Some(msg) = ch.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => {
+                    if stdout_buf.len() < MAX_CAPTURE {
+                        let take = (MAX_CAPTURE - stdout_buf.len()).min(data.len());
+                        stdout_buf.extend_from_slice(&data[..take]);
+                    }
+                }
+                ChannelMsg::ExtendedData { data, .. } => {
+                    if stderr_buf.len() < MAX_CAPTURE {
+                        let take = (MAX_CAPTURE - stderr_buf.len()).min(data.len());
+                        stderr_buf.extend_from_slice(&data[..take]);
+                    }
+                }
+                ChannelMsg::ExitStatus { exit_status } => {
+                    exit_code = exit_status as i32;
+                }
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+    };
+
+    if tokio::time::timeout(Duration::from_secs(8), collect)
+        .await
+        .is_err()
+    {
+        let _ = ch.close().await;
+        return Err("remote command timed out".to_string());
+    }
+
+    Ok(ExecOutput {
+        stdout: String::from_utf8_lossy(&stdout_buf).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_buf).into_owned(),
+        exit_code,
+    })
+}
+
 async fn run_ssh_loop(
     cfg: SshConfig,
     mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
@@ -925,6 +1005,13 @@ async fn run_ssh_loop(
                                 .await
                             }
                             .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::ExecCommand { command, reply }) => {
+                        let sess = session.clone();
+                        tokio::spawn(async move {
+                            let res = exec_command_with(&sess, command).await;
                             let _ = reply.send(res);
                         });
                     }

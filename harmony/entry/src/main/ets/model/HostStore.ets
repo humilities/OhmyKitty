@@ -6,6 +6,7 @@ export type ProtocolType = 'ssh' | 'mosh';
 export type HostEnv = 'default' | 'dev' | 'test' | 'prod';
 export type OrientationMode = 'system' | 'landscape' | 'portrait' | 'remember';
 export type DraftPrivacyMode = 'encrypted' | 'memory' | 'off';
+export type TmuxConnectMode = 'none' | 'auto' | 'ask';
 
 export interface HostProfile {
   id: string;
@@ -16,6 +17,8 @@ export interface HostProfile {
   authType: AuthType;
   protocol?: ProtocolType;
   env?: HostEnv;
+  tmuxMode?: TmuxConnectMode;
+  tmuxSession?: string;
   encryptedSecret: string;
 }
 
@@ -36,6 +39,7 @@ const ORIENTATION_MODE_KEY = 'orientation_mode';
 const LAST_LANDSCAPE_KEY = 'last_landscape_state';
 const DRAFT_PRIVACY_KEY = 'draft_privacy_mode';
 const ONBOARDING_SEEN_KEY = 'onboarding_seen_v1';
+const TMUX_PROTECT_DESKTOP_KEY = 'tmux_protect_desktop_size';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -249,6 +253,23 @@ export class HostStore {
   public markOnboardingSeen(): void {
     try {
       this.pref.putSync(ONBOARDING_SEEN_KEY, true);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getTmuxProtectDesktop(): boolean {
+    try {
+      return this.pref.getSync(TMUX_PROTECT_DESKTOP_KEY, true) as boolean;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  public setTmuxProtectDesktop(enabled: boolean): void {
+    try {
+      this.pref.putSync(TMUX_PROTECT_DESKTOP_KEY, enabled);
       this.pref.flush();
     } catch (_) {
       // ignore

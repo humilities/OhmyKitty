@@ -156,6 +156,31 @@ export declare function startSelection(xPx: number, yPx: number): boolean
 
 export declare function switchTab(tabId: number): void
 
+/**
+  * Attach (or switch if already inside `$TMUX`) to a remote `tmux` session.
+  * Applies desktop-window-size protection (`aggressive-resize on` + `window-size largest/latest`)
+  * over the side-channel before writing the attach command to the active PTY, and NEVER uses `-d`.
+  */
+export declare function tmuxAttachSession(name: string, readOnly: boolean, protectDesktopSize: boolean, windowIndex?: number | undefined | null): string
+
+/** Create a new detached remote `tmux` session. */
+export declare function tmuxCreateSession(name: string): string
+
+/** Detach clients from a remote `tmux` session (leaves background processes running). */
+export declare function tmuxDetachSession(name: string): string
+
+/** Inspect remote `tmux` availability, version, sessions, and windows over SSH exec side-channel. */
+export declare function tmuxInspect(): string
+
+/** Terminate a remote `tmux` session. */
+export declare function tmuxKillSession(name: string): string
+
+/** Rename an existing remote `tmux` session. */
+export declare function tmuxRenameSession(oldName: string, newName: string): string
+
+/** Select a specific window inside a remote `tmux` session via side-channel. */
+export declare function tmuxSelectWindow(sessionName: string, windowIndex: number): string
+
 /** Extend free-selection highlight to physical pixel `(xPx, yPx)`. */
 export declare function updateSelection(xPx: number, yPx: number): void
 

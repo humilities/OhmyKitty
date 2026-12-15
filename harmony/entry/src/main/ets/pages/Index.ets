@@ -13,7 +13,8 @@ import {
   HostProfile,
   HostStore,
   OrientationMode,
-  ProtocolType
+  ProtocolType,
+  TmuxConnectMode
 } from '../model/HostStore';
 import { KeyVault } from '../model/KeyVault';
 import { CtrlMode, InputRouter } from '../services/InputRouter';
@@ -25,6 +26,7 @@ import { EnvironmentBadge } from '../components/session/EnvironmentBadge';
 import { ConnectionBanner } from '../components/session/ConnectionBanner';
 import { RecoverySheet } from '../components/session/RecoverySheet';
 import { OnboardingSheet } from '../components/session/OnboardingSheet';
+import { TmuxInspectResponse, TmuxPanel } from '../components/session/TmuxPanel';
 import { FileEditor, SftpDocKind } from '../components/sftp/FileEditor';
 import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
 import { NewOutputBadge } from '../components/terminal/NewOutputBadge';
@@ -144,7 +146,7 @@ interface SftpTransferResponse {
   error?: string;
 }
 
-type DrawerTab = 'hosts' | 'sftp' | 'snippets' | 'forward' | 'style';
+type DrawerTab = 'hosts' | 'tmux' | 'sftp' | 'snippets' | 'forward' | 'style';
 
 const IME_ANCHOR: string = 'ohmykittyanchor';
 
@@ -173,6 +175,10 @@ struct Index {
   @State authType: AuthType = 'password';
   @State protocolType: ProtocolType = 'ssh';
   @State hostEnv: HostEnv = 'default';
+  @State tmuxMode: TmuxConnectMode = 'none';
+  @State tmuxSessionName: string = '';
+  @State tmuxProtectDesktop: boolean = true;
+  @State tmuxRefreshSeq: number = 0;
   @State password: string = '';
   @State privateKeyPem: string = '';
 
@@ -348,6 +354,7 @@ struct Index {
         this.customKittyConf = this.hostStore.getCustomKittyConf();
         this.orientationMode = this.hostStore.getOrientationMode();
         this.draftMode = this.hostStore.getDraftPrivacyMode();
+        this.tmuxProtectDesktop = this.hostStore.getTmuxProtectDesktop();
         this.draftStore = new DraftStore(ctx, this.draftMode);
         this.workspaceStore = new WorkspaceStore(ctx);
         const savedWs = this.workspaceStore.load();
@@ -843,6 +850,9 @@ struct Index {
                 this.syncRemoteKeepAlive();
                 if (ev.reconnected) {
                   this.showToast(proto === 'mosh' ? 'Mosh 已恢复会话' : 'SSH 已重连（新 Shell）');
+                }
+                if (!ev.reconnected || proto === 'ssh') {
+                  this.handlePostConnectTmux(tid);
                 }
               } else if (st === 'disconnected') {
                 this.updateTabConnection(tid, 'disconnected', reason, detail, proto);
@@ -1586,6 +1596,53 @@ struct Index {
     });
   }
 
+  private handlePostConnectTmux(tabId: number): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    const host = tab?.lastHost;
+    if (!host || !host.tmuxMode || host.tmuxMode === 'none') {
+      return;
+    }
+    if (host.tmuxMode === 'ask') {
+      if (tabId === this.activeTabId) {
+        this.drawerTab = 'tmux';
+        this.showConnectBar = true;
+        this.tmuxRefreshSeq += 1;
+      }
+      return;
+    }
+    // tmuxMode === 'auto': wait briefly for shell startup, then inspect & desktop-safely attach
+    setTimeout(() => {
+      if (tabId !== this.activeTabId) {
+        return;
+      }
+      try {
+        const raw = ohmykitty.tmuxInspect();
+        const res = JSON.parse(raw) as TmuxInspectResponse;
+        if (!res.ok) {
+          return;
+        }
+        if (!res.available) {
+          this.showToast('远端未安装 tmux，已保持普通 Shell');
+          return;
+        }
+        const preferred = (host.tmuxSession ?? '').trim();
+        const sessions = res.sessions ?? [];
+        let target = preferred;
+        if (!target) {
+          target = sessions.length > 0 ? sessions[0].name : 'main';
+        }
+        const exists = sessions.some((s) => s.name === target);
+        if (!exists) {
+          ohmykitty.tmuxCreateSession(target);
+        }
+        ohmykitty.tmuxAttachSession(target, false, this.tmuxProtectDesktop, undefined);
+        this.showToast(`已自动接入 tmux: ${target}`);
+      } catch (_) {
+        // ignore transient auto-attach error; user can open tmux tab anytime
+      }
+    }, 320);
+  }
+
   private async connectSavedHost(profile: HostProfile): Promise<void> {
     if (this.biometricLock) {
       this.statusNotice = 'Verifying Face / Fingerprint...';
@@ -1658,6 +1715,8 @@ struct Index {
       authType: this.authType,
       protocol: this.protocolType,
       env: this.hostEnv,
+      tmuxMode: this.tmuxMode,
+      tmuxSession: this.tmuxSessionName.trim() || undefined,
       encryptedSecret: encrypted,
     };
 
@@ -1689,6 +1748,8 @@ struct Index {
     this.syncRemoteKeepAlive();
     this.aliasName = '';
     this.hostEnv = 'default';
+    this.tmuxMode = 'none';
+    this.tmuxSessionName = '';
     this.password = '';
     this.privateKeyPem = '';
     this.statusNotice = '';
@@ -2526,6 +2587,21 @@ struct Index {
               .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => { this.drawerTab = 'hosts'; })
 
+            Button($r('app.string.tab_tmux'), { type: ButtonType.Normal, stateEffect: false })
+              .layoutWeight(1)
+              .height(28)
+              .padding(0)
+              .fontSize(11)
+              .fontWeight(this.drawerTab === 'tmux' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.drawerTab === 'tmux' ? '#94E2D5' : '#7F849C')
+              .backgroundColor(this.drawerTab === 'tmux' ? '#22363A' : Color.Transparent)
+              .borderRadius(8)
+              .animation({ duration: 120, curve: Curve.EaseOut })
+              .onClick(() => {
+                this.drawerTab = 'tmux';
+                this.tmuxRefreshSeq += 1;
+              })
+
             Button($r('app.string.tab_sftp'), { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
@@ -2652,6 +2728,15 @@ struct Index {
                               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                               .backgroundColor('#141520')
                               .borderRadius(4)
+                            if (item.tmuxMode && item.tmuxMode !== 'none') {
+                              Text(item.tmuxMode === 'auto' ? '+TMUX' : 'TMUX?')
+                                .fontColor('#CBA6F7')
+                                .fontSize(9)
+                                .fontFamily('monospace')
+                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                .backgroundColor('#221E33')
+                                .borderRadius(4)
+                            }
                           }
                           Text(`${item.username}@${item.host}:${item.port} · ${item.authType === 'key' ? 'Key' : 'Pass'}`)
                             .fontColor('#7F849C')
@@ -2792,6 +2877,41 @@ struct Index {
                   .backgroundColor('#11121B')
                   .border({ width: 1, color: '#26283A', radius: 9 })
 
+                  // Row 1.6: tmux connection mode (None / Auto-Attach / Ask Panel)
+                  Row({ space: 2 }) {
+                    ForEach(['none', 'auto', 'ask'] as TmuxConnectMode[], (tm: TmuxConnectMode) => {
+                      Button(
+                        tm === 'none' ? '普通 Shell' : (tm === 'auto' ? '+tmux 自动接入' : '+tmux 弹出选单'),
+                        { type: ButtonType.Normal, stateEffect: false }
+                      )
+                        .layoutWeight(1)
+                        .height(26)
+                        .padding(0)
+                        .fontSize(10)
+                        .fontWeight(this.tmuxMode === tm ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(this.tmuxMode === tm ? '#94E2D5' : '#7F849C')
+                        .backgroundColor(this.tmuxMode === tm ? '#22363A' : Color.Transparent)
+                        .borderRadius(7)
+                        .onClick(() => { this.tmuxMode = tm; })
+                    })
+                  }
+                  .width('100%')
+                  .padding(3)
+                  .backgroundColor('#11121B')
+                  .border({ width: 1, color: '#26283A', radius: 9 })
+
+                  if (this.tmuxMode === 'auto') {
+                    TextInput({ placeholder: '默认 tmux 会话名（留空接入首个或新建 main）', text: this.tmuxSessionName })
+                      .width('100%')
+                      .height(34)
+                      .fontSize(12)
+                      .fontColor('#E2E8F8')
+                      .placeholderColor('#6C7086')
+                      .backgroundColor('#161724')
+                      .border({ width: 1, color: '#2A2C3E', radius: 9 })
+                      .onChange((v) => { this.tmuxSessionName = v; })
+                  }
+
                   // Row 2: Alias
                   TextInput({ placeholder: 'Alias (optional, e.g. Prod Server)', text: this.aliasName })
                     .width('100%')
@@ -2884,7 +3004,36 @@ struct Index {
             }
           }
 
-          // TAB 2: SFTP REMOTE FILE BROWSER
+          // TAB 2: TMUX GRAPHICAL SESSION MANAGER (Sprint 3A)
+          if (this.drawerTab === 'tmux') {
+            TmuxPanel({
+              isRemoteConnected: this.activeConnState === 'connected',
+              hostLabel: this.activeTabLabel(),
+              protectDesktopSize: this.tmuxProtectDesktop,
+              refreshTrigger: this.tmuxRefreshSeq,
+              onToggleProtectDesktop: (enabled: boolean) => {
+                this.tmuxProtectDesktop = enabled;
+                if (this.hostStore) {
+                  this.hostStore.setTmuxProtectDesktop(enabled);
+                }
+                this.showToast(enabled ? '已开启桌面尺寸保护' : '已关闭桌面尺寸保护');
+              },
+              onAttached: (sessionName: string, readOnly: boolean) => {
+                this.showConnectBar = false;
+                this.showToast(
+                  readOnly
+                    ? `已只读观察 tmux: ${sessionName}（不影响桌面端尺寸）`
+                    : `已接入 tmux: ${sessionName}`
+                );
+              },
+              onCopyInstallCmd: (cmd: string) => {
+                this.copyTextToClipboard(cmd, '已复制 tmux 安装命令');
+              },
+              onToast: (msg: string) => this.showToast(msg),
+            })
+          }
+
+          // TAB 3: SFTP REMOTE FILE BROWSER
           if (this.drawerTab === 'sftp') {
             Column({ space: 8 }) {
               Row({ space: 6 }) {
