@@ -20,6 +20,24 @@
     { "name": "orient_portrait", "value": "默认竖屏" },
     { "name": "orient_remember", "value": "记住上次" },
     { "name": "ctrl_hint", "value": "单击 Ctrl：下一次按键生效；双击 Ctrl：持续锁定；再点取消" },
-    { "name": "broadcast_prod_excluded", "value": "生产环境窗格已自动排除广播" }
+    { "name": "broadcast_prod_excluded", "value": "生产环境窗格已自动排除广播" },
+    { "name": "editor_mode_cmd", "value": "Command" },
+    { "name": "editor_mode_prompt", "value": "AI Prompt" },
+    { "name": "editor_mode_raw", "value": "Raw Text" },
+    { "name": "editor_undo", "value": "撤销" },
+    { "name": "editor_redo", "value": "重做" },
+    { "name": "editor_clear", "value": "清空" },
+    { "name": "editor_clear_confirm", "value": "确认清空?" },
+    { "name": "editor_fill_only", "value": "仅填入" },
+    { "name": "editor_send_enter", "value": "发送 ↵" },
+    { "name": "editor_switch_target", "value": "改为当前" },
+    { "name": "editor_draft_encrypted", "value": "草稿已加密保存" },
+    { "name": "editor_draft_memory", "value": "仅内存保存" },
+    { "name": "editor_draft_off", "value": "自动保存已关" },
+    { "name": "draft_privacy_title", "value": "输入草稿隐私策略" },
+    { "name": "draft_mode_encrypted", "value": "加密持久化" },
+    { "name": "draft_mode_memory", "value": "仅存内存" },
+    { "name": "draft_mode_off", "value": "关闭保存" },
+    { "name": "draft_clear_all", "value": "清除全部草稿" }
   ]
 }

@@ -20,6 +20,24 @@
     { "name": "orient_portrait", "value": "Portrait" },
     { "name": "orient_remember", "value": "Remember" },
     { "name": "ctrl_hint", "value": "Tap Ctrl: one-shot; Double-tap: lock; Tap again to release" },
-    { "name": "broadcast_prod_excluded", "value": "Production panes are excluded from Broadcast" }
+    { "name": "broadcast_prod_excluded", "value": "Production panes are excluded from Broadcast" },
+    { "name": "editor_mode_cmd", "value": "Command" },
+    { "name": "editor_mode_prompt", "value": "AI Prompt" },
+    { "name": "editor_mode_raw", "value": "Raw Text" },
+    { "name": "editor_undo", "value": "Undo" },
+    { "name": "editor_redo", "value": "Redo" },
+    { "name": "editor_clear", "value": "Clear" },
+    { "name": "editor_clear_confirm", "value": "Confirm?" },
+    { "name": "editor_fill_only", "value": "Fill" },
+    { "name": "editor_send_enter", "value": "Send ↵" },
+    { "name": "editor_switch_target", "value": "Use Current" },
+    { "name": "editor_draft_encrypted", "value": "Draft Encrypted" },
+    { "name": "editor_draft_memory", "value": "Memory Only" },
+    { "name": "editor_draft_off", "value": "Auto-Save Off" },
+    { "name": "draft_privacy_title", "value": "Draft Privacy Policy" },
+    { "name": "draft_mode_encrypted", "value": "Encrypted" },
+    { "name": "draft_mode_memory", "value": "Memory" },
+    { "name": "draft_mode_off", "value": "Off" },
+    { "name": "draft_clear_all", "value": "Clear All Drafts" }
   ]
 }

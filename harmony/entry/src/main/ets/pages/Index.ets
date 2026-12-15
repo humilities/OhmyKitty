@@ -17,7 +17,9 @@ import {
 } from '../model/HostStore';
 import { KeyVault } from '../model/KeyVault';
 import { CtrlMode, InputRouter } from '../services/InputRouter';
+import { DraftStorageMode, DraftStore } from '../services/DraftStore';
 import { PastePreview } from '../components/input/PastePreview';
+import { CommandEditor, EditorInputMode } from '../components/input/CommandEditor';
 import { BroadcastBanner } from '../components/session/BroadcastBanner';
 import { EnvironmentBadge } from '../components/session/EnvironmentBadge';
 
@@ -55,6 +57,7 @@ interface HostBridgeEvent {
   active?: boolean;
   count?: number;
   skippedProd?: number;
+  index?: number;
 }
 
 interface HostKeyChallengeInfo {
@@ -136,6 +139,15 @@ struct Index {
   @State broadcastSkippedProd: number = 0;
   @State orientationMode: OrientationMode = 'system';
 
+  // Local Multi-line Command & AI Prompt Editor + Encrypted Drafts (Sprint 1B)
+  @State showCommandEditor: boolean = false;
+  @State editorInitialText: string = '';
+  @State editorLockedTabId: number = 1;
+  @State editorLockedPaneIdx: number = 0;
+  @State editorLockedLabel: string = 'local · Pane 1';
+  @State activePaneIdx: number = 0;
+  @State draftMode: DraftStorageMode = 'encrypted';
+
   // Selection, Split Pane & Toast feedback state
   @State toastText: string = '';
   @State splitMode: SplitDirection = 'none';
@@ -199,6 +211,7 @@ struct Index {
   private isSelecting: boolean = false;
   private toastTimer: number = -1;
   private hostStore?: HostStore;
+  private draftStore?: DraftStore;
   private hostContext?: common.UIAbilityContext;
   private tofuPollTimer: number = -1;
   private continuousKeepAliveActive: boolean = false;
@@ -260,6 +273,8 @@ struct Index {
         this.biometricLock = this.hostStore.getBiometricLock();
         this.customKittyConf = this.hostStore.getCustomKittyConf();
         this.orientationMode = this.hostStore.getOrientationMode();
+        this.draftMode = this.hostStore.getDraftPrivacyMode();
+        this.draftStore = new DraftStore(ctx, this.draftMode);
         if (this.activeTheme === 'custom' && this.customKittyConf.length > 0) {
           ohmykitty.applyKittyConf(this.customKittyConf);
         } else {
@@ -504,6 +519,8 @@ struct Index {
                 ev.mode === 'h' ? 'h' : (ev.mode === 'v' ? 'v' : 'none');
               const ratio = typeof ev.ratio === 'number' ? ev.ratio : 0.5;
               this.updateActiveTabSplit(mode, ratio);
+            } else if (ev.type === 'pane' && typeof ev.index === 'number') {
+              this.activePaneIdx = ev.index;
             } else if (ev.type === 'broadcast') {
               this.broadcastActive = ev.active === true;
               this.broadcastCount = typeof ev.count === 'number' ? ev.count : 0;
@@ -569,6 +586,43 @@ struct Index {
   private activeTabLabel(): string {
     const found = this.activeTab();
     return found ? found.label : 'local';
+  }
+
+  private formatPaneTarget(tabId: number, paneIdx: number): string {
+    const found = this.tabs.find((t) => t.id === tabId);
+    const label = found ? found.label : `tab#${tabId}`;
+    return `${label} / Pane ${paneIdx + 1}`;
+  }
+
+  private async openCommandEditor(): Promise<void> {
+    const tabId = this.activeTabId;
+    const paneIdx = ohmykitty.activePaneIndex();
+    this.activePaneIdx = paneIdx;
+    this.editorLockedTabId = tabId;
+    this.editorLockedPaneIdx = paneIdx;
+    this.editorLockedLabel = this.formatPaneTarget(tabId, paneIdx);
+    const key = DraftStore.paneKey(tabId, paneIdx);
+    const saved = this.draftStore ? await this.draftStore.loadDraft(key) : '';
+    this.editorInitialText = saved;
+    this.showConnectBar = false;
+    this.hideKeyboard();
+    this.showCommandEditor = true;
+  }
+
+  private setDraftPrivacy(mode: DraftStorageMode): void {
+    this.draftMode = mode;
+    if (this.hostStore) {
+      this.hostStore.setDraftPrivacyMode(mode);
+    }
+    if (this.draftStore) {
+      this.draftStore.setMode(mode);
+    }
+    const labels: Record<DraftStorageMode, string> = {
+      'encrypted': '草稿策略：HUKS 加密持久化',
+      'memory': '草稿策略：仅保存在内存',
+      'off': '草稿策略：已关闭自动保存'
+    };
+    this.showToast(labels[mode]);
   }
 
   private activeTabEnv(): HostEnv {
@@ -1651,6 +1705,7 @@ struct Index {
                   switchedPane = ohmykitty.focusPaneAt(xPx, yPx);
                 }
                 if (switchedPane) {
+                  this.activePaneIdx = ohmykitty.activePaneIndex();
                   this.stopKeyRepeat();
                   // Tapping another split pane switches focus WITHOUT dismissing keyboard!
                   if (!this.keyboardVisible) {
@@ -1851,6 +1906,22 @@ struct Index {
             .onClick(() => {
               this.vimBarActive = !this.vimBarActive;
               this.showToast(this.vimBarActive ? 'LazyVim / Nvim Quick Bar' : 'Shell Key Bar');
+            })
+
+          Button('✎', { type: ButtonType.Normal, stateEffect: false })
+            .height(30)
+            .width(30)
+            .padding(0)
+            .fontSize(13)
+            .backgroundColor(this.showCommandEditor ? '#94E2D5' : '#242536')
+            .fontColor(this.showCommandEditor ? '#11111B' : '#94E2D5')
+            .borderRadius(9)
+            .onClick(() => {
+              if (this.showCommandEditor) {
+                this.showCommandEditor = false;
+              } else {
+                this.openCommandEditor();
+              }
             })
 
           PasteButton({ icon: PasteIconStyle.LINES, buttonType: ButtonType.Normal })
@@ -2922,6 +2993,59 @@ struct Index {
               .backgroundColor('#1B1C2A')
               .border({ width: 1, color: '#282A3D', radius: 11 })
 
+              // Draft Privacy Policy Card (Encrypted / Memory-only / Off + Clear All)
+              Column({ space: 7 }) {
+                Row() {
+                  Text($r('app.string.draft_privacy_title'))
+                    .fontColor('#6C7086')
+                    .fontSize(10)
+                    .fontWeight(FontWeight.Medium)
+                    .layoutWeight(1)
+
+                  Button($r('app.string.draft_clear_all'), { type: ButtonType.Normal, stateEffect: false })
+                    .height(22)
+                    .padding({ left: 8, right: 8 })
+                    .fontSize(10)
+                    .fontColor('#F38BA8')
+                    .backgroundColor('#2B1F29')
+                    .border({ width: 1, color: '#5A3444', radius: 6 })
+                    .onClick(() => {
+                      if (this.draftStore) {
+                        this.draftStore.clearAllDrafts();
+                      }
+                      this.showToast('已清除全部输入草稿');
+                    })
+                }
+                .width('100%')
+
+                Row({ space: 2 }) {
+                  ForEach(['encrypted', 'memory', 'off'] as DraftStorageMode[], (dm: DraftStorageMode) => {
+                    Button(
+                      dm === 'encrypted' ? $r('app.string.draft_mode_encrypted') :
+                      (dm === 'memory' ? $r('app.string.draft_mode_memory') : $r('app.string.draft_mode_off')),
+                      { type: ButtonType.Normal, stateEffect: false }
+                    )
+                      .layoutWeight(1)
+                      .height(28)
+                      .padding(0)
+                      .fontSize(10)
+                      .fontWeight(this.draftMode === dm ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.draftMode === dm ? '#E2E8F8' : '#7F849C')
+                      .backgroundColor(this.draftMode === dm ? '#2A2D42' : Color.Transparent)
+                      .borderRadius(7)
+                      .onClick(() => this.setDraftPrivacy(dm))
+                  })
+                }
+                .width('100%')
+                .padding(3)
+                .backgroundColor('#11121B')
+                .border({ width: 1, color: '#26283A', radius: 9 })
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor('#1B1C2A')
+              .border({ width: 1, color: '#282A3D', radius: 11 })
+
               // Security & Kitty Engine Card
               Column({ space: 8 }) {
                 Row() {
@@ -3235,6 +3359,57 @@ struct Index {
         .backgroundColor('#FA181825')
         .border({ width: 1.5, color: '#F5E0DC', radius: 12 })
         .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
+      }
+
+      // Local Multi-line Command & AI Prompt Editor (Sprint 1B)
+      if (this.showCommandEditor) {
+        CommandEditor({
+          initialText: this.editorInitialText,
+          lockedTabId: this.editorLockedTabId,
+          lockedPaneIdx: this.editorLockedPaneIdx,
+          lockedTargetLabel: this.editorLockedLabel,
+          currentTabId: this.activeTabId,
+          currentPaneIdx: this.activePaneIdx,
+          currentTargetLabel: this.formatPaneTarget(this.activeTabId, this.activePaneIdx),
+          draftMode: this.draftMode,
+          isLandscape: this.isLandscape,
+          canvasHeightVp: this.canvasHeightVp,
+          onDraftChange: (nextText: string) => {
+            if (this.draftStore) {
+              const key = DraftStore.paneKey(this.editorLockedTabId, this.editorLockedPaneIdx);
+              this.draftStore.saveDraft(key, nextText);
+            }
+          },
+          onRelockToCurrent: () => {
+            const pIdx = ohmykitty.activePaneIndex();
+            this.activePaneIdx = pIdx;
+            this.editorLockedTabId = this.activeTabId;
+            this.editorLockedPaneIdx = pIdx;
+            this.editorLockedLabel = this.formatPaneTarget(this.activeTabId, pIdx);
+            this.showToast(`已切换发送目标：${this.editorLockedLabel}`);
+          },
+          onClose: () => {
+            this.showCommandEditor = false;
+          },
+          onSend: (
+            tabId: number,
+            paneIdx: number,
+            payload: string,
+            appendEnter: boolean,
+            mode: EditorInputMode
+          ): boolean => {
+            const useBracketed = mode === 'prompt' || (mode === 'command' && payload.includes('\n'));
+            const ok = InputRouter.sendEditorContent(tabId, paneIdx, payload, appendEnter, useBracketed);
+            if (ok) {
+              if (this.draftStore) {
+                this.draftStore.clearDraft(DraftStore.paneKey(tabId, paneIdx));
+              }
+              this.showCommandEditor = false;
+              this.showToast(appendEnter ? `已发送至 ${this.editorLockedLabel}` : `已填入 ${this.editorLockedLabel}`);
+            }
+            return ok;
+          }
+        })
       }
 
       // Safe Paste Preview Modal (Multi-line / Long-text / Trailing-newline / Broadcast guard)

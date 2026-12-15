@@ -119,4 +119,17 @@ export class InputRouter {
     }
     ohmykitty.sendPaste(payload, broadcastAll);
   }
+
+  public static sendEditorContent(
+    tabId: number,
+    paneIdx: number,
+    text: string,
+    appendEnter: boolean,
+    useBracketed: boolean
+  ): boolean {
+    if (!text) {
+      return false;
+    }
+    return ohmykitty.sendEditorPayload(tabId, paneIdx, text, appendEnter, useBracketed);
+  }
 }

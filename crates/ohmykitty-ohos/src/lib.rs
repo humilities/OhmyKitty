@@ -64,6 +64,14 @@ enum EngineMsg {
         text: String,
         broadcast_all: bool,
     },
+    SendEditorPayload {
+        tab_id: u32,
+        pane_idx: usize,
+        text: String,
+        append_enter: bool,
+        use_bracketed: bool,
+        reply: Sender<bool>,
+    },
     SetPaneProd(bool),
     SetBroadcast(bool),
     AppBackground,
@@ -158,8 +166,14 @@ enum EngineMsg {
 
 static ENGINE_TX: OnceLock<Sender<EngineMsg>> = OnceLock::new();
 static NEXT_TAB_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
+static ACTIVE_PANE_IDX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static PENDING_CHALLENGE: OnceLock<Mutex<Option<HostKeyChallenge>>> = OnceLock::new();
 static HOST_EVENTS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+fn sync_active_pane(pane_idx: usize) {
+    ACTIVE_PANE_IDX.store(pane_idx as u32, std::sync::atomic::Ordering::Relaxed);
+    push_host_event(format!("{{\"type\":\"pane\",\"index\":{pane_idx}}}"));
+}
 
 fn pending_challenge() -> &'static Mutex<Option<HostKeyChallenge>> {
     PENDING_CHALLENGE.get_or_init(|| Mutex::new(None))
@@ -2009,6 +2023,58 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
+                EngineMsg::SendEditorPayload {
+                    tab_id,
+                    pane_idx,
+                    text,
+                    append_enter,
+                    use_bracketed,
+                    reply,
+                } => {
+                    let tabs_len_hint = tabs.len();
+                    let font_px = fonts
+                        .as_ref()
+                        .map(|f| f.metrics().font_size.round() as u32)
+                        .unwrap_or(36);
+                    let meta = FastfetchMeta {
+                        theme: &active_theme,
+                        font_px,
+                        uptime_secs: started_at.elapsed().as_secs(),
+                        tab_count: tabs_len_hint,
+                        viewport_w,
+                        viewport_h,
+                    };
+                    let mut sent = false;
+                    if let Some(tab) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let Some(pane) = tab.panes.get_mut(pane_idx) {
+                            pane.selection = None;
+                            pane.engine.scroll_to_bottom();
+                            if let Some(h) = &pane.ssh_handle {
+                                let bracketed = use_bracketed && pane.engine.bracketed_paste_mode();
+                                let mut payload = encode_paste_bytes(&text, bracketed);
+                                if append_enter {
+                                    payload.push(b'\r');
+                                }
+                                if h.write(payload).is_ok() {
+                                    sent = true;
+                                }
+                            } else {
+                                let clean = text.replace('\r', "").replace('\n', " ");
+                                for ch in clean.chars() {
+                                    pane.local_chars.insert(pane.local_cursor, ch);
+                                    pane.local_cursor += 1;
+                                }
+                                pane.redraw_local_line();
+                                if append_enter {
+                                    let _ = pane.handle_local_input(b"\r", &meta);
+                                }
+                                sent = true;
+                            }
+                            needs_redraw = true;
+                        }
+                    }
+                    let _ = reply.send(sent);
+                }
                 EngineMsg::SetPaneProd(is_prod) => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         tab.active_pane_mut().is_prod = is_prod;
@@ -2307,6 +2373,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     seed_welcome_banner(&mut tab.panes[0]);
                     tabs.push(tab);
                     active_idx = tabs.len() - 1;
+                    sync_active_pane(0);
                     needs_redraw = true;
                 }
                 EngineMsg::SwitchTab(tab_id) => {
@@ -2319,6 +2386,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             }
                         }
                         active_idx = pos;
+                        sync_active_pane(tabs[active_idx].active_pane);
                         needs_redraw = true;
                     }
                 }
@@ -2360,6 +2428,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             tab.panes.push(new_pane);
                         }
                         tab.active_pane = 1;
+                        sync_active_pane(1);
                         tab.update_all_grids(viewport_w, usable_h, &fonts);
                         tab.panes[0].refresh_after_resize();
                         if !tab.panes[1].banner_seeded {
@@ -2387,7 +2456,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         for pane in &mut tab.panes {
                             pane.refresh_after_resize();
                         }
-                        emit_split_sync(SplitMode::None, 0.5);
+                        emit_split_sync(tab.split_mode, tab.split_ratio);
                         needs_redraw = true;
                     }
                 }
@@ -2403,6 +2472,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         tab.split_mode = SplitMode::None;
                         tab.split_ratio = 0.5;
                         tab.active_pane = 0;
+                        sync_active_pane(0);
                         tab.update_all_grids(viewport_w, usable_h, &fonts);
                         for pane in &mut tab.panes {
                             pane.refresh_after_resize();
@@ -2417,6 +2487,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         let (hit, _) = tab.hit_test_pane(x_px, y_px, viewport_w, usable_h);
                         if hit != tab.active_pane && hit < tab.panes.len() {
                             tab.active_pane = hit;
+                            sync_active_pane(hit);
                             switched = true;
                             needs_redraw = true;
                         }
@@ -3225,6 +3296,34 @@ pub fn send_paste(text: String, broadcast_all: bool) {
         text,
         broadcast_all,
     });
+}
+
+/// Return the currently focused split pane index (`0` or `1`) in the active tab (lock-free).
+#[napi]
+pub fn active_pane_index() -> u32 {
+    ACTIVE_PANE_IDX.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Send multi-line command / AI Prompt editor payload to a verified `(tab_id, pane_idx)` target.
+/// Returns `true` if delivered, `false` if the target tab/pane was closed or disconnected.
+#[napi]
+pub fn send_editor_payload(
+    tab_id: u32,
+    pane_idx: u32,
+    text: String,
+    append_enter: bool,
+    use_bracketed: bool,
+) -> bool {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SendEditorPayload {
+        tab_id,
+        pane_idx: pane_idx as usize,
+        text,
+        append_enter,
+        use_bracketed,
+        reply: tx,
+    });
+    rx.recv_timeout(Duration::from_millis(500)).unwrap_or(false)
 }
 
 /// Mark whether the active pane is connected to a Production (`prod`) host (auto-excluded from Broadcast).

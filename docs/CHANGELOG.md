@@ -4,7 +4,18 @@
 
 ---
 
-## 2026-12-15 · 战略路线升级 v2.0 & Sprint 0 + Sprint 1A 落地
+## 2026-12-15 · 战略路线升级 v2.0 & Sprint 0 / 1A / 1B 落地
+
+### Sprint 1B — 本地多行命令与 AI Prompt 编辑器 + HUKS 加密草稿箱（`DraftStore`）+ 发送目标锁定防误发
+- **使用技术**：
+  - **独立多行编辑器组件**（`components/input/CommandEditor.ets`）：基于鸿蒙原生 `TextArea`（完整兼容中文输入法与系统语音转文字），支持 **Command / AI Prompt / Raw Text** 三种模式、半屏/全屏一键切换、实时字数/行数统计、40 步撤销/重做栈、两步防误触清空、官方 `PasteButton` 粘贴，以及显式分离的 **`仅填入`** 与 **`发送 ↵`** 按钮；
+  - **隐私优先加密草稿服务**（`services/DraftStore.ets`）：复用于终端按窗格草稿（`pane_<tabId>_<paneIdx>`）及后续 SFTP 编辑器草稿；支持 **HUKS 硬件 AES-256-GCM 加密持久化 / 仅存内存 / 关闭保存** 三种隐私策略与一键清除全部草稿，绝不将用户输入写入调试日志；
+  - **发送目标锁定与防误发核对**：Rust 层新增无锁原子 `ACTIVE_PANE_IDX`（`activePaneIndex()`）与校验式投递 NAPI `sendEditorPayload(tabId, paneIdx, text, appendEnter, useBracketed)`；编辑器打开瞬间锁定目标窗格并在顶部展示 `发送至：<主机> / Pane N`，若编辑期间切换标签或窗格则弹出黄色核对条，若原窗格已关闭则拒绝误发并保留草稿；
+  - **顺手修复**：修正 `RefreshSplitPanes` 重绘后误发 `SplitMode::None` 同步事件的问题。
+- **问题与改进**：
+  1. 彻底解决手机输入超长中文 AI Prompt（5000+ 字）或复杂多行 Shell 命令的痛点，悬浮栏一键 `✎` 唤起（T03）；
+  2. 编辑中途切去微信或应用异常退出后，加密草稿自动恢复不丢字（T04）；
+  3. 编辑期间切换分屏/标签不会把内容误发到错误服务器（T05）。
 
 ### Sprint 0 + Sprint 1A — 输入安全、按窗格 Bracketed Paste、生产红线保护、Ctrl 三态、长按连发与四模式方向策略
 - **使用技术**：

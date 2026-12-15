@@ -5,6 +5,7 @@ export type AuthType = 'password' | 'key';
 export type ProtocolType = 'ssh' | 'mosh';
 export type HostEnv = 'default' | 'dev' | 'test' | 'prod';
 export type OrientationMode = 'system' | 'landscape' | 'portrait' | 'remember';
+export type DraftPrivacyMode = 'encrypted' | 'memory' | 'off';
 
 export interface HostProfile {
   id: string;
@@ -33,6 +34,7 @@ const BIOMETRIC_KEY = 'biometric_lock_enabled';
 const KITTY_CONF_KEY = 'custom_kitty_conf';
 const ORIENTATION_MODE_KEY = 'orientation_mode';
 const LAST_LANDSCAPE_KEY = 'last_landscape_state';
+const DRAFT_PRIVACY_KEY = 'draft_privacy_mode';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -208,6 +210,27 @@ export class HostStore {
   public setLastLandscape(isLandscape: boolean): void {
     try {
       this.pref.putSync(LAST_LANDSCAPE_KEY, isLandscape);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getDraftPrivacyMode(): DraftPrivacyMode {
+    try {
+      const raw = this.pref.getSync(DRAFT_PRIVACY_KEY, 'encrypted') as string;
+      if (raw === 'encrypted' || raw === 'memory' || raw === 'off') {
+        return raw;
+      }
+      return 'encrypted';
+    } catch (_) {
+      return 'encrypted';
+    }
+  }
+
+  public setDraftPrivacyMode(mode: DraftPrivacyMode): void {
+    try {
+      this.pref.putSync(DRAFT_PRIVACY_KEY, mode);
       this.pref.flush();
     } catch (_) {
       // ignore
