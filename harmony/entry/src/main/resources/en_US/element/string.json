@@ -38,6 +38,9 @@
     { "name": "draft_mode_encrypted", "value": "Encrypted" },
     { "name": "draft_mode_memory", "value": "Memory" },
     { "name": "draft_mode_off", "value": "Off" },
-    { "name": "draft_clear_all", "value": "Clear All Drafts" }
+    { "name": "draft_clear_all", "value": "Clear All Drafts" },
+    { "name": "search_placeholder", "value": "Search full terminal scrollback..." },
+    { "name": "search_no_matches", "value": "No matches" },
+    { "name": "search_hint", "value": "Soft-wrap & CJK cell-mapped · Restores position on close" }
   ]
 }

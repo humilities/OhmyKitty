@@ -99,6 +99,19 @@ enum EngineMsg {
         reply: Option<Sender<String>>,
     },
     ScrollLines(i32),
+    ScrollToBottom,
+    SearchQuery {
+        query: String,
+        use_regex: bool,
+        case_sensitive: bool,
+        reply: Sender<String>,
+    },
+    SearchStep {
+        forward: bool,
+        reply: Sender<String>,
+    },
+    SearchClose,
+    GetPaneSearchState(Sender<String>),
     ScrollLinesAt {
         x_px: f32,
         y_px: f32,
@@ -1671,6 +1684,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
     let mut viewport_h: u32 = 1920;
     let mut bottom_inset_px: u32 = 0;
     let mut needs_redraw = false;
+    let mut last_emitted_unread: usize = 0;
     let started_at = std::time::Instant::now();
 
     loop {
@@ -2256,6 +2270,72 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         needs_redraw = true;
                     }
                 }
+                EngineMsg::ScrollToBottom => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        tab.active_pane_mut().engine.scroll_to_bottom();
+                        needs_redraw = true;
+                    }
+                }
+                EngineMsg::SearchQuery {
+                    query,
+                    use_regex,
+                    case_sensitive,
+                    reply,
+                } => {
+                    let json = if let Some(tab) = tabs.get_mut(active_idx) {
+                        let sum = tab
+                            .active_pane_mut()
+                            .engine
+                            .search_scrollback(&query, use_regex, case_sensitive);
+                        needs_redraw = true;
+                        let err = sum.error.as_deref().unwrap_or("");
+                        format!(
+                            "{{\"total\":{},\"current\":{},\"error\":\"{}\"}}",
+                            sum.total_matches,
+                            sum.current_index,
+                            json_escape(err)
+                        )
+                    } else {
+                        "{\"total\":0,\"current\":0,\"error\":\"\"}".to_string()
+                    };
+                    let _ = reply.send(json);
+                }
+                EngineMsg::SearchStep { forward, reply } => {
+                    let json = if let Some(tab) = tabs.get_mut(active_idx) {
+                        let sum = tab.active_pane_mut().engine.search_step(forward);
+                        needs_redraw = true;
+                        format!(
+                            "{{\"total\":{},\"current\":{},\"error\":\"\"}}",
+                            sum.total_matches, sum.current_index
+                        )
+                    } else {
+                        "{\"total\":0,\"current\":0,\"error\":\"\"}".to_string()
+                    };
+                    let _ = reply.send(json);
+                }
+                EngineMsg::SearchClose => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        tab.active_pane_mut().engine.close_search();
+                        needs_redraw = true;
+                    }
+                }
+                EngineMsg::GetPaneSearchState(reply) => {
+                    let json = if let Some(tab) = tabs.get(active_idx) {
+                        let (active, query, use_regex, case_sensitive, sum) =
+                            tab.active_pane_ref().engine.search_state_info();
+                        let err = sum.error.as_deref().unwrap_or("");
+                        format!(
+                            "{{\"active\":{active},\"query\":\"{}\",\"useRegex\":{use_regex},\"caseSensitive\":{case_sensitive},\"total\":{},\"current\":{},\"error\":\"{}\"}}",
+                            json_escape(&query),
+                            sum.total_matches,
+                            sum.current_index,
+                            json_escape(err)
+                        )
+                    } else {
+                        "{\"active\":false,\"query\":\"\",\"useRegex\":false,\"caseSensitive\":false,\"total\":0,\"current\":0,\"error\":\"\"}".to_string()
+                    };
+                    let _ = reply.send(json);
+                }
                 EngineMsg::ScrollLinesAt { x_px, y_px, delta } => {
                     // Scroll whichever pane is under the finger WITHOUT stealing input focus.
                     // When Neovim/TUI enables mouse mode, emit SGR Mouse Wheel events so code
@@ -2790,6 +2870,16 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 );
                 needs_redraw = true;
             }
+        }
+
+        // Sync active pane's unread new-output counter to UI only when it changes
+        let cur_unread = tabs
+            .get(active_idx)
+            .map(|t| t.active_pane_ref().engine.unread_output_lines())
+            .unwrap_or(0);
+        if cur_unread != last_emitted_unread {
+            last_emitted_unread = cur_unread;
+            push_host_event(format!("{{\"type\":\"unread\",\"lines\":{cur_unread}}}"));
         }
 
         let active_dirty = tabs
@@ -3353,6 +3443,51 @@ pub fn set_bottom_inset(inset_px: u32) {
 #[napi]
 pub fn scroll_lines(delta: i32) {
     let _ = engine_tx().send(EngineMsg::ScrollLines(delta));
+}
+
+/// Snap the active pane back to live bottom and reset its unread new-output counter.
+#[napi]
+pub fn scroll_to_bottom() {
+    let _ = engine_tx().send(EngineMsg::ScrollToBottom);
+}
+
+/// Search the active pane's full scrollback buffer (literal/regex, case-sensitive, soft-wrap aware).
+#[napi]
+pub fn search_scrollback(query: String, use_regex: bool, case_sensitive: bool) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SearchQuery {
+        query,
+        use_regex,
+        case_sensitive,
+        reply: tx,
+    });
+    rx.recv_timeout(Duration::from_millis(1200))
+        .unwrap_or_else(|_| "{\"total\":0,\"current\":0,\"error\":\"Search timed out\"}".to_string())
+}
+
+/// Jump to the next (`forward=true`) or previous (`forward=false`) match in the active pane.
+#[napi]
+pub fn search_step(forward: bool) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SearchStep { forward, reply: tx });
+    rx.recv_timeout(Duration::from_millis(400))
+        .unwrap_or_else(|_| "{\"total\":0,\"current\":0,\"error\":\"\"}".to_string())
+}
+
+/// Close scrollback search on the active pane, restoring pre-search reading offset & preserving Markers.
+#[napi]
+pub fn close_search() {
+    let _ = engine_tx().send(EngineMsg::SearchClose);
+}
+
+/// Read the active pane's independent search state (used when switching tabs/panes).
+#[napi]
+pub fn get_pane_search_state() -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::GetPaneSearchState(tx));
+    rx.recv_timeout(Duration::from_millis(300)).unwrap_or_else(|_| {
+        "{\"active\":false,\"query\":\"\",\"useRegex\":false,\"caseSensitive\":false,\"total\":0,\"current\":0,\"error\":\"\"}".to_string()
+    })
 }
 
 /// Scroll the split pane located under physical pixel `(xPx, yPx)` without changing focus.

@@ -7,8 +7,9 @@ pub use ohmykitty_net::{
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
 pub use ohmykitty_vt::{
     AlacrittyBackend, ColorPalette, CompileError, GridSnapshot, InlineImage, KeyModifiers, OmkOp,
-    OmkProgram, OscExtensionEvent, Rgb, SelectionRange, TerminalBackend, TerminalSize, compile_omk,
-    encode_key_csi_u, encode_paste_bytes, encode_special_key,
+    OmkProgram, OscExtensionEvent, Rgb, SearchHighlightSpan, SearchSummary, SelectionRange,
+    TerminalBackend, TerminalSize, compile_omk, encode_key_csi_u, encode_paste_bytes,
+    encode_special_key,
 };
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -77,6 +78,30 @@ impl SessionEngine {
 
     pub fn clear_markers(&mut self) {
         self.vt.clear_markers();
+    }
+
+    pub fn search_scrollback(&mut self, query: &str, use_regex: bool, case_sensitive: bool) -> SearchSummary {
+        self.vt.search_scrollback(query, use_regex, case_sensitive)
+    }
+
+    pub fn search_step(&mut self, forward: bool) -> SearchSummary {
+        self.vt.search_step(forward)
+    }
+
+    pub fn close_search(&mut self) {
+        self.vt.close_search();
+    }
+
+    pub fn search_state_info(&self) -> (bool, String, bool, bool, SearchSummary) {
+        self.vt.search_state_info()
+    }
+
+    pub fn unread_output_lines(&self) -> usize {
+        self.vt.unread_output_lines()
+    }
+
+    pub fn display_offset(&self) -> usize {
+        self.vt.display_offset()
     }
 
     pub fn is_dirty(&self) -> bool {

@@ -22,6 +22,8 @@ import { PastePreview } from '../components/input/PastePreview';
 import { CommandEditor, EditorInputMode } from '../components/input/CommandEditor';
 import { BroadcastBanner } from '../components/session/BroadcastBanner';
 import { EnvironmentBadge } from '../components/session/EnvironmentBadge';
+import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
+import { NewOutputBadge } from '../components/terminal/NewOutputBadge';
 
 interface VirtualKey {
   label: string;
@@ -58,6 +60,23 @@ interface HostBridgeEvent {
   count?: number;
   skippedProd?: number;
   index?: number;
+  lines?: number;
+}
+
+interface SearchResultResponse {
+  total: number;
+  current: number;
+  error?: string;
+}
+
+interface PaneSearchStateResponse {
+  active: boolean;
+  query: string;
+  useRegex: boolean;
+  caseSensitive: boolean;
+  total: number;
+  current: number;
+  error?: string;
 }
 
 interface HostKeyChallengeInfo {
@@ -147,6 +166,16 @@ struct Index {
   @State editorLockedLabel: string = 'local · Pane 1';
   @State activePaneIdx: number = 0;
   @State draftMode: DraftStorageMode = 'encrypted';
+
+  // Full Scrollback Search & Unread New-Output Badge (Sprint 1C)
+  @State searchBarVisible: boolean = false;
+  @State searchQuery: string = '';
+  @State searchUseRegex: boolean = false;
+  @State searchCaseSensitive: boolean = false;
+  @State searchTotal: number = 0;
+  @State searchCurrent: number = 0;
+  @State searchError: string = '';
+  @State unreadOutputLines: number = 0;
 
   // Selection, Split Pane & Toast feedback state
   @State toastText: string = '';
@@ -519,8 +548,11 @@ struct Index {
                 ev.mode === 'h' ? 'h' : (ev.mode === 'v' ? 'v' : 'none');
               const ratio = typeof ev.ratio === 'number' ? ev.ratio : 0.5;
               this.updateActiveTabSplit(mode, ratio);
+            } else if (ev.type === 'unread' && typeof ev.lines === 'number') {
+              this.unreadOutputLines = ev.lines;
             } else if (ev.type === 'pane' && typeof ev.index === 'number') {
               this.activePaneIdx = ev.index;
+              this.syncActivePaneSearchState();
             } else if (ev.type === 'broadcast') {
               this.broadcastActive = ev.active === true;
               this.broadcastCount = typeof ev.count === 'number' ? ev.count : 0;
@@ -706,6 +738,62 @@ struct Index {
     ohmykitty.setSplitRatio(clamped);
   }
 
+  private syncActivePaneSearchState(): void {
+    try {
+      const raw = ohmykitty.getPaneSearchState();
+      if (!raw) {
+        return;
+      }
+      const st = JSON.parse(raw) as PaneSearchStateResponse;
+      this.searchBarVisible = st.active;
+      this.searchQuery = st.query ?? '';
+      this.searchUseRegex = st.useRegex === true;
+      this.searchCaseSensitive = st.caseSensitive === true;
+      this.searchTotal = st.total ?? 0;
+      this.searchCurrent = st.current ?? 0;
+      this.searchError = st.error ?? '';
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  private runScrollbackSearch(query: string, useRegex: boolean, caseSensitive: boolean): void {
+    this.searchQuery = query;
+    this.searchUseRegex = useRegex;
+    this.searchCaseSensitive = caseSensitive;
+    try {
+      const raw = ohmykitty.searchScrollback(query, useRegex, caseSensitive);
+      const res = JSON.parse(raw) as SearchResultResponse;
+      this.searchTotal = res.total ?? 0;
+      this.searchCurrent = res.current ?? 0;
+      this.searchError = res.error ?? '';
+    } catch (_) {
+      this.searchTotal = 0;
+      this.searchCurrent = 0;
+      this.searchError = '搜索异常';
+    }
+  }
+
+  private stepScrollbackSearch(forward: boolean): void {
+    try {
+      const raw = ohmykitty.searchStep(forward);
+      const res = JSON.parse(raw) as SearchResultResponse;
+      this.searchTotal = res.total ?? 0;
+      this.searchCurrent = res.current ?? 0;
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  private dismissSearchBar(): void {
+    this.searchBarVisible = false;
+    this.searchQuery = '';
+    this.searchTotal = 0;
+    this.searchCurrent = 0;
+    this.searchError = '';
+    ohmykitty.closeSearch();
+  }
+
   private onCreateTab(): void {
     this.stopKeyRepeat();
     this.clearTempModifiers();
@@ -713,6 +801,7 @@ struct Index {
     this.tabs = [...this.tabs, { id: newId, label: `tab#${newId}`, env: 'default', splitMode: 'none', splitRatio: 0.5 }];
     this.activeTabId = newId;
     this.syncActiveTabSplit();
+    this.syncActivePaneSearchState();
   }
 
   private onSwitchTab(id: number): void {
@@ -721,6 +810,7 @@ struct Index {
     this.activeTabId = id;
     ohmykitty.switchTab(id);
     this.syncActiveTabSplit();
+    this.syncActivePaneSearchState();
   }
 
   private onCloseTab(id: number): void {
@@ -1851,6 +1941,40 @@ struct Index {
         })
       }
 
+      // Full Scrollback Search Bar (Sprint 1C: per-pane state, regex, CJK exact GPU highlight)
+      if (this.searchBarVisible) {
+        TerminalSearchBar({
+          query: this.searchQuery,
+          useRegex: this.searchUseRegex,
+          caseSensitive: this.searchCaseSensitive,
+          totalMatches: this.searchTotal,
+          currentIndex: this.searchCurrent,
+          errorText: this.searchError,
+          topOffsetVp: this.broadcastActive ? 54 : 10,
+          onSearch: (q: string, rx: boolean, cs: boolean) => {
+            this.runScrollbackSearch(q, rx, cs);
+          },
+          onStep: (forward: boolean) => {
+            this.stepScrollbackSearch(forward);
+          },
+          onClose: () => {
+            this.dismissSearchBar();
+          }
+        })
+      }
+
+      // Floating "↓ 还有 N 行新输出" badge when scrolled up reading history on main screen
+      if (this.unreadOutputLines > 0 && !this.showConnectBar && !this.showCommandEditor) {
+        NewOutputBadge({
+          unreadLines: this.unreadOutputLines,
+          bottomOffsetVp: this.dockBottomMarginVp() + 50,
+          onJumpToBottom: () => {
+            ohmykitty.scrollToBottom();
+            this.unreadOutputLines = 0;
+          }
+        })
+      }
+
       // Subtle floating toast pill (selection copy / URL opened feedback)
       if (this.toastText.length > 0) {
         Text(this.toastText)
@@ -1921,6 +2045,25 @@ struct Index {
                 this.showCommandEditor = false;
               } else {
                 this.openCommandEditor();
+              }
+            })
+
+          Button('🔍', { type: ButtonType.Normal, stateEffect: false })
+            .height(30)
+            .width(30)
+            .padding(0)
+            .fontSize(12)
+            .backgroundColor(this.searchBarVisible ? '#F9E2AF' : '#242536')
+            .fontColor(this.searchBarVisible ? '#11111B' : '#F9E2AF')
+            .borderRadius(9)
+            .onClick(() => {
+              if (this.searchBarVisible) {
+                this.dismissSearchBar();
+              } else {
+                this.showConnectBar = false;
+                this.showCommandEditor = false;
+                this.hideKeyboard();
+                this.searchBarVisible = true;
               }
             })
 

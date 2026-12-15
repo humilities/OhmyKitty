@@ -7,6 +7,7 @@ pub mod kitty_graphics;
 pub mod kitty_keyboard;
 pub mod omk_lang;
 pub mod osc_ext;
+pub mod search;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -18,6 +19,7 @@ pub use kitty_graphics::{InlineImage, KittyGraphicsParser};
 pub use kitty_keyboard::{KeyModifiers, encode_key_csi_u, encode_special_key};
 pub use omk_lang::{CompileError, OmkOp, OmkProgram, compile_omk};
 pub use osc_ext::{OscExtensionEvent, OscExtensionParser};
+pub use search::{SearchHighlightSpan, SearchSummary};
 
 /// Terminal dimensions in cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,6 +370,7 @@ pub struct GridSnapshot {
     pub images: Vec<InlineImage>,
     pub selection: Option<SelectionRange>,
     pub markers: Vec<String>,
+    pub search_highlights: Vec<SearchHighlightSpan>,
 }
 
 /// Abstraction over the underlying VT state machine (`alacritty_terminal`, or `libghostty-vt` later).
@@ -413,6 +416,24 @@ pub trait TerminalBackend: Send {
 
     /// Clear all active GPU highlight markers.
     fn clear_markers(&mut self);
+
+    /// Search the entire scrollback + screen buffer (supports literal/regex & case sensitivity).
+    fn search_scrollback(&mut self, query: &str, use_regex: bool, case_sensitive: bool) -> SearchSummary;
+
+    /// Step to the next (`forward = true`, downward/newer) or previous (`forward = false`, upward/older) match.
+    fn search_step(&mut self, forward: bool) -> SearchSummary;
+
+    /// Close active search, clear search highlights (preserving user Markers), and restore pre-search viewport.
+    fn close_search(&mut self);
+
+    /// Snapshot current per-pane search state (`active, query, use_regex, case_sensitive, summary`).
+    fn search_state_info(&self) -> (bool, String, bool, bool, SearchSummary);
+
+    /// Number of new main-screen lines appended while the user is scrolled up viewing history (`0` on alt-screen or at bottom).
+    fn unread_output_lines(&self) -> usize;
+
+    /// Current scrollback offset (`0` = live bottom, `> 0` = lines above bottom).
+    fn display_offset(&self) -> usize;
 }
 
 #[derive(Default)]
@@ -429,6 +450,8 @@ pub struct AlacrittyBackend {
     graphics: KittyGraphicsParser,
     osc_ext: OscExtensionParser,
     markers: Vec<String>,
+    search: search::SearchState,
+    unread_output_lines: usize,
     size: TerminalSize,
     palette: ColorPalette,
     dirty: bool,
@@ -443,9 +466,78 @@ impl AlacrittyBackend {
             graphics: KittyGraphicsParser::new(),
             osc_ext: OscExtensionParser::new(),
             markers: Vec::new(),
+            search: search::SearchState::default(),
+            unread_output_lines: 0,
             size,
             palette: ColorPalette::default(),
             dirty: true,
+        }
+    }
+
+    fn scroll_to_offset(&mut self, target: usize) {
+        let max_hist = self.term.grid().history_size();
+        let clamped = target.min(max_hist);
+        let cur = self.term.grid().display_offset();
+        let delta = clamped as i32 - cur as i32;
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+            self.dirty = true;
+        }
+        if self.term.grid().display_offset() == 0 {
+            self.unread_output_lines = 0;
+        }
+    }
+
+    fn center_current_match(&mut self) {
+        let Some(m) = self.search.matches.get(self.search.current_idx) else {
+            return;
+        };
+        let Some(&(grid_line, _, _)) = m.segments.first() else {
+            return;
+        };
+        let half_rows = (self.size.rows as i32) / 2;
+        let max_hist = self.term.grid().history_size() as i32;
+        let desired = (half_rows - grid_line).clamp(0, max_hist) as usize;
+        self.scroll_to_offset(desired);
+    }
+
+    fn refresh_active_search(&mut self, jump_to_latest: bool) {
+        if self.search.query.is_empty() {
+            self.search.matches.clear();
+            self.search.current_idx = 0;
+            self.search.last_error = None;
+            self.dirty = true;
+            return;
+        }
+        match search::compile_matcher(
+            &self.search.query,
+            self.search.use_regex,
+            self.search.case_sensitive,
+        ) {
+            Ok(matcher) => {
+                let prev_idx = self.search.current_idx;
+                let found = search::scan_term_matches(&self.term, &matcher);
+                self.search.last_error = None;
+                if found.is_empty() {
+                    self.search.matches.clear();
+                    self.search.current_idx = 0;
+                } else {
+                    self.search.current_idx = if jump_to_latest {
+                        found.len() - 1
+                    } else {
+                        prev_idx.min(found.len() - 1)
+                    };
+                    self.search.matches = found;
+                    self.center_current_match();
+                }
+                self.dirty = true;
+            }
+            Err(err) => {
+                self.search.matches.clear();
+                self.search.current_idx = 0;
+                self.search.last_error = Some(err);
+                self.dirty = true;
+            }
         }
     }
 }
@@ -463,6 +555,10 @@ impl TerminalBackend for AlacrittyBackend {
         );
         let clean_vt = self.osc_ext.filter_bytes(&after_gfx);
         if !clean_vt.is_empty() {
+            let was_alt = self.alt_screen();
+            let prev_offset = self.term.grid().display_offset();
+            let prev_history = self.term.grid().history_size();
+
             // Clear inline Kitty Graphics placements when a full screen/scrollback clear or reset arrives
             if contains_subslice(&clean_vt, b"\x1b[2J")
                 || contains_subslice(&clean_vt, b"\x1b[3J")
@@ -471,6 +567,49 @@ impl TerminalBackend for AlacrittyBackend {
                 self.graphics.clear();
             }
             self.parser.advance(&mut self.term, &clean_vt);
+
+            let now_alt = self.alt_screen();
+            let now_offset = self.term.grid().display_offset();
+            let now_history = self.term.grid().history_size();
+
+            if now_alt {
+                // Never count alternate-screen TUI redraws (Neovim/btop/htop) as unread log lines!
+                self.unread_output_lines = 0;
+            } else if !was_alt && prev_offset > 0 {
+                // Main screen scrolled while user is reading history: count newly pushed lines
+                let grown = now_history.saturating_sub(prev_history);
+                let delta = if grown > 0 {
+                    grown
+                } else {
+                    clean_vt.iter().filter(|&&b| b == b'\n').count()
+                };
+                if delta > 0 {
+                    self.unread_output_lines = self.unread_output_lines.saturating_add(delta);
+                }
+                // Ensure reading viewport stays pinned if history grew without auto-adjusting offset
+                if grown > 0 && now_offset == prev_offset {
+                    self.scroll_to_offset(prev_offset.saturating_add(grown));
+                }
+            } else if now_offset == 0 {
+                self.unread_output_lines = 0;
+            }
+
+            if self.search.active && !self.search.query.is_empty() {
+                // Keep highlights aligned with newly appended lines without yanking viewport
+                if let Ok(matcher) = search::compile_matcher(
+                    &self.search.query,
+                    self.search.use_regex,
+                    self.search.case_sensitive,
+                ) {
+                    self.search.matches = search::scan_term_matches(&self.term, &matcher);
+                    if !self.search.matches.is_empty() {
+                        self.search.current_idx = self.search.current_idx.min(self.search.matches.len() - 1);
+                    } else {
+                        self.search.current_idx = 0;
+                    }
+                }
+            }
+
             self.dirty = true;
         }
         if gfx_changed {
@@ -484,6 +623,10 @@ impl TerminalBackend for AlacrittyBackend {
         }
         self.size = size;
         self.term.resize(size);
+        // Re-map active search matches after screen rotation / split reflow (T13)
+        if self.search.active && !self.search.query.is_empty() {
+            self.refresh_active_search(false);
+        }
         self.dirty = true;
     }
 
@@ -526,6 +669,8 @@ impl TerminalBackend for AlacrittyBackend {
 
         let cursor_row = (cursor.line.0 + display_offset).max(0) as usize;
 
+        let search_highlights = self.search.visible_spans(display_offset, self.size.rows);
+
         GridSnapshot {
             size: self.size,
             palette: self.palette,
@@ -535,18 +680,23 @@ impl TerminalBackend for AlacrittyBackend {
             images: self.graphics.images().to_vec(),
             selection: None,
             markers: self.markers.clone(),
+            search_highlights,
         }
     }
 
     fn scroll_display(&mut self, delta: i32) {
         if delta != 0 {
             self.term.scroll_display(Scroll::Delta(delta));
+            if self.term.grid().display_offset() == 0 {
+                self.unread_output_lines = 0;
+            }
             self.dirty = true;
         }
     }
 
     fn scroll_to_bottom(&mut self) {
         self.term.scroll_display(Scroll::Bottom);
+        self.unread_output_lines = 0;
         self.dirty = true;
     }
 
@@ -591,6 +741,63 @@ impl TerminalBackend for AlacrittyBackend {
             self.markers.clear();
             self.dirty = true;
         }
+    }
+
+    fn search_scrollback(&mut self, query: &str, use_regex: bool, case_sensitive: bool) -> SearchSummary {
+        if !self.search.active {
+            self.search.active = true;
+            self.search.saved_display_offset = Some(self.term.grid().display_offset());
+        }
+        self.search.query = query.to_string();
+        self.search.use_regex = use_regex;
+        self.search.case_sensitive = case_sensitive;
+        self.refresh_active_search(true);
+        self.search.summary()
+    }
+
+    fn search_step(&mut self, forward: bool) -> SearchSummary {
+        let len = self.search.matches.len();
+        if len > 0 {
+            if forward {
+                self.search.current_idx = (self.search.current_idx + 1) % len;
+            } else {
+                self.search.current_idx = if self.search.current_idx == 0 {
+                    len - 1
+                } else {
+                    self.search.current_idx - 1
+                };
+            }
+            self.center_current_match();
+            self.dirty = true;
+        }
+        self.search.summary()
+    }
+
+    fn close_search(&mut self) {
+        let saved = self.search.saved_display_offset.take();
+        self.search = search::SearchState::default();
+        if let Some(offset) = saved {
+            self.scroll_to_offset(offset);
+        }
+        self.dirty = true;
+    }
+
+    fn search_state_info(&self) -> (bool, String, bool, bool, SearchSummary) {
+        (
+            self.search.active,
+            self.search.query.clone(),
+            self.search.use_regex,
+            self.search.case_sensitive,
+            self.search.summary(),
+        )
+    }
+
+    fn unread_output_lines(&self) -> usize {
+        self.unread_output_lines
+    }
+
+    fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
     }
 }
 
@@ -664,5 +871,87 @@ mod tests {
         assert!(!vt.bracketed_paste_mode());
         let plain = encode_paste_bytes("line1\r\nline2", vt.bracketed_paste_mode());
         assert_eq!(plain, b"line1\rline2");
+    }
+
+    #[test]
+    fn search_matches_across_soft_wrap_and_maps_cjk_wide_cells() {
+        let mut vt = AlacrittyBackend::new(TerminalSize { cols: 16, rows: 6 });
+        // 1) Soft-wrapped English line spanning two physical rows
+        vt.advance_bytes(b"Connection to remote server has been lost\r\n");
+        // 2) CJK line: "日志: 连接超时 ERROR" -> '日'(0..=1),'志'(2..=3),':'(4),' '(5),'连'(6..=7),'接'(8..=9),'超'(10..=11),'时'(12..=13)
+        vt.advance_bytes("日志: 连接超时\r\n".as_bytes());
+
+        let sum = vt.search_scrollback("server has been", false, false);
+        assert_eq!(sum.total_matches, 1);
+        assert_eq!(sum.current_index, 1);
+        assert!(sum.error.is_none());
+
+        // Search Chinese substring and check wide cell highlight spans [6..=13]
+        let cjk = vt.search_scrollback("连接超时", false, false);
+        assert_eq!(cjk.total_matches, 1);
+        let snap = vt.take_snapshot();
+        assert_eq!(snap.search_highlights.len(), 1);
+        let span = snap.search_highlights[0];
+        assert!(span.is_current);
+        assert_eq!(span.col_start, 6);
+        assert_eq!(span.col_end, 13);
+
+        // Invalid regex returns friendly error without panicking (T10)
+        let bad = vt.search_scrollback("[unclosed(", true, false);
+        assert_eq!(bad.total_matches, 0);
+        assert!(bad.error.is_some());
+
+        // Closing search preserves user markers!
+        vt.add_marker("ERROR".to_string());
+        vt.close_search();
+        let after = vt.take_snapshot();
+        assert!(after.search_highlights.is_empty());
+        assert_eq!(after.markers, vec!["ERROR".to_string()]);
+    }
+
+    #[test]
+    fn viewport_lock_tracks_unread_lines_only_on_main_screen() {
+        let mut vt = AlacrittyBackend::new(TerminalSize { cols: 24, rows: 5 });
+        for i in 0..30 {
+            vt.advance_bytes(format!("log-{i:03}\r\n").as_bytes());
+        }
+        assert_eq!(vt.display_offset(), 0);
+        assert_eq!(vt.unread_output_lines(), 0);
+
+        // Scroll up 10 lines into history
+        vt.scroll_display(10);
+        let snap_before = vt.take_snapshot();
+        let top_row_before: String = snap_before
+            .cells
+            .iter()
+            .filter(|c| c.row == 0)
+            .map(|c| c.ch)
+            .collect();
+
+        // Stream 12 new log lines while user is reading history (T11)
+        for i in 30..42 {
+            vt.advance_bytes(format!("log-{i:03}\r\n").as_bytes());
+        }
+        assert_eq!(vt.unread_output_lines(), 12);
+        let snap_after = vt.take_snapshot();
+        let top_row_after: String = snap_after
+            .cells
+            .iter()
+            .filter(|c| c.row == 0)
+            .map(|c| c.ch)
+            .collect();
+        assert_eq!(
+            top_row_before, top_row_after,
+            "viewport must stay pinned to exact historical line when new logs arrive"
+        );
+
+        // Clicking badge snaps to bottom & clears unread count (T12)
+        vt.scroll_to_bottom();
+        assert_eq!(vt.display_offset(), 0);
+        assert_eq!(vt.unread_output_lines(), 0);
+
+        // Entering alternate screen (Neovim/btop) never accumulates unread lines
+        vt.advance_bytes(b"\x1b[?1049hredraw1\r\nredraw2\r\n");
+        assert_eq!(vt.unread_output_lines(), 0);
     }
 }

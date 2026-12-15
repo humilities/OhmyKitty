@@ -9,6 +9,9 @@ export declare function applyKittyConf(conf: string): void
 /** Cancel active selection highlight. */
 export declare function clearSelection(): void
 
+/** Close scrollback search on the active pane, restoring pre-search reading offset & preserving Markers. */
+export declare function closeSearch(): void
+
 /** Close the secondary split pane and restore single-pane fullscreen. */
 export declare function closeSplit(): void
 
@@ -46,6 +49,9 @@ export declare function finishSelection(): string
   */
 export declare function focusPaneAt(xPx: number, yPx: number): boolean
 
+/** Read the active pane's independent search state (used when switching tabs/panes). */
+export declare function getPaneSearchState(): string
+
 /** Notify native session layer when entering background (auto-disables Broadcast safety lock). */
 export declare function onAppBackground(): void
 
@@ -72,6 +78,15 @@ export declare function scrollLines(delta: number): void
   * Automatically sends SGR Mouse Wheel events when Neovim/TUI mouse mode is active.
   */
 export declare function scrollLinesAt(xPx: number, yPx: number, delta: number): void
+
+/** Snap the active pane back to live bottom and reset its unread new-output counter. */
+export declare function scrollToBottom(): void
+
+/** Search the active pane's full scrollback buffer (literal/regex, case-sensitive, soft-wrap aware). */
+export declare function searchScrollback(query: string, useRegex: boolean, caseSensitive: boolean): string
+
+/** Jump to the next (`forward=true`) or previous (`forward=false`) match in the active pane. */
+export declare function searchStep(forward: boolean): string
 
 /**
   * Send multi-line command / AI Prompt editor payload to a verified `(tab_id, pane_idx)` target.

@@ -486,6 +486,35 @@ impl GlRenderer {
             }
         }
 
+        // Independent GPU layer for scrollback search matches (never collides with user Markers):
+        // Ordinary matches = translucent yellow; current active match = high-contrast orange.
+        if !snapshot.search_highlights.is_empty() {
+            for span in &snapshot.search_highlights {
+                if span.row >= rows || span.col_start >= cols {
+                    continue;
+                }
+                let col_end = span.col_end.min(cols - 1);
+                if col_end < span.col_start {
+                    continue;
+                }
+                let span_cols = (col_end - span.col_start + 1) as f32;
+                let color = if span.is_current {
+                    [0.980, 0.702, 0.529, 0.72] // High-contrast Catppuccin Peach/Orange
+                } else {
+                    [0.976, 0.886, 0.686, 0.34] // Translucent Catppuccin Yellow
+                };
+                self.bg_instances.push(BgInstance {
+                    rect: [
+                        pad + span.col_start as f32 * metrics.cell_width,
+                        pad + span.row as f32 * metrics.cell_height,
+                        metrics.cell_width * span_cols,
+                        metrics.cell_height,
+                    ],
+                    color,
+                });
+            }
+        }
+
         // Draw translucent selection highlight quads for free-selection copy
         if let Some(sel) = snapshot.selection {
             for r in 0..rows {

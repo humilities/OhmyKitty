@@ -38,6 +38,9 @@
     { "name": "draft_mode_encrypted", "value": "加密持久化" },
     { "name": "draft_mode_memory", "value": "仅存内存" },
     { "name": "draft_mode_off", "value": "关闭保存" },
-    { "name": "draft_clear_all", "value": "清除全部草稿" }
+    { "name": "draft_clear_all", "value": "清除全部草稿" },
+    { "name": "search_placeholder", "value": "搜索全部终端回滚日志..." },
+    { "name": "search_no_matches", "value": "无匹配结果" },
+    { "name": "search_hint", "value": "支持跨换行与中文精准高亮 · 退出自动还原阅读位置" }
   ]
 }

@@ -8,4 +8,6 @@ license.workspace = true
 alacritty_terminal.workspace = true
 base64 = "0.22"
 png = "0.17"
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta", "perf", "unicode-case", "unicode-perl"] }
+regex-syntax = "0.8"
 thiserror.workspace = true

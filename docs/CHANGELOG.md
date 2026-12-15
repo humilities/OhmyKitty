@@ -4,7 +4,17 @@
 
 ---
 
-## 2026-12-15 · 战略路线升级 v2.0 & Sprint 0 / 1A / 1B 落地
+## 2026-12-15 · 战略路线升级 v2.0 & Sprint 0 / 1A / 1B / 1C（整个 Sprint 1 全部完成）
+
+### Sprint 1C — 终端全文回滚搜索、独立 GPU 高亮层、稳定历史视口锁定 & 主屏新输出悬浮胶囊
+- **使用技术**：
+  - **跨软换行与宽字符精准映射搜索引擎**（`crates/ohmykitty-vt/src/search.rs`）：零新增外部下载直接复用 `regex-automata`（SIMD 字面量 + 线性时间无 ReDoS 正则引擎）+ `regex-syntax`；扫描全量 scrollback + 屏幕缓冲区时按 `Flags::WRAPLINE` 合并逻辑行，并把 UTF-8 字节命中区间通过 `CellOrigin` 二分映射回精准 `(grid_line, col_start..=col_end)` 单元格坐标（完整覆盖 CJK/Emoji 双宽字符，零高亮偏移）；非法正则优雅报错绝不崩溃；
+  - **独立 GPU 高亮图层**（`crates/ohmykitty-render/src/lib.rs`）：Pass 1 零额外 Draw Call 渲染四层独立高亮——用户 Marker → 普通搜索命中（半透明黄 `#F9E2AF`）→ 当前搜索命中（高对比亮橙 `#FAB387`）→ 自由划选区（蓝）→ 光标，关闭搜索时完好保留用户原有 Markers 并平滑恢复搜索前阅读位置，横竖屏旋转（`resize`）时自动重算匹配并保位；
+  - **稳定历史视口锁定与主屏新输出计数**：阅读历史（`display_offset > 0`）期间有新日志进入主屏时锁定阅读位置不跳底并精准累计 `unread_output_lines`，备用屏（Neovim / btop / htop）绝不误统计；
+  - **模块化搜索栏与新输出胶囊**：新增 `components/terminal/TerminalSearchBar.ets`（150ms 输入防抖、`Aa`/`.*` 切换、`12/86` 实时计数、`↑`/`↓` 跳转、按标签/窗格独立隔离状态）与 `components/terminal/NewOutputBadge.ets`（`↓ 还有 N 行新输出`，点击一键回底清零）。
+- **问题与改进**：
+  1. 全面验收覆盖 T08（海量回滚高速搜索）、T09（中文日志精准高亮）、T10（非法正则零崩溃）、T11/T12（翻历史不抢滚底 + 新输出胶囊一键回底清零）、T13（搜索期横竖屏切换恢复命中）、T14（跨标签/分屏搜索状态完全独立）、T18（Neovim 互不干扰）；
+  2. 新增 `ohmykitty-vt` 专项单元测试（13/13 全库通过）。
 
 ### Sprint 1B — 本地多行命令与 AI Prompt 编辑器 + HUKS 加密草稿箱（`DraftStore`）+ 发送目标锁定防误发
 - **使用技术**：

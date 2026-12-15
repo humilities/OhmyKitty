@@ -1,0 +1,222 @@
+//! Scrollback search engine with logical soft-wrap matching, regex/case-sensitivity,
+//! and exact CJK / Emoji / wide-character cell coordinate mapping.
+
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::Term;
+use regex_automata::meta::Regex;
+use regex_automata::util::syntax;
+
+const MAX_MATCHES: usize = 10_000;
+
+/// A highlighted match span on a visible screen row (`col_start..=col_end`, inclusive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchHighlightSpan {
+    pub row: usize,
+    pub col_start: usize,
+    pub col_end: usize,
+    pub is_current: bool,
+}
+
+/// Summary returned to UI after running or stepping through a scrollback search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchSummary {
+    pub total_matches: usize,
+    /// 1-based index of the current highlighted match (`0` when `total_matches == 0`).
+    pub current_index: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GridMatch {
+    /// Physical row spans `(grid_line, col_start, col_end_inclusive)`.
+    pub segments: Vec<(i32, usize, usize)>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SearchState {
+    pub active: bool,
+    pub query: String,
+    pub use_regex: bool,
+    pub case_sensitive: bool,
+    pub matches: Vec<GridMatch>,
+    pub current_idx: usize,
+    pub saved_display_offset: Option<usize>,
+    pub last_error: Option<String>,
+}
+
+impl SearchState {
+    pub fn summary(&self) -> SearchSummary {
+        SearchSummary {
+            total_matches: self.matches.len(),
+            current_index: if self.matches.is_empty() {
+                0
+            } else {
+                self.current_idx + 1
+            },
+            error: self.last_error.clone(),
+        }
+    }
+
+    pub fn visible_spans(&self, display_offset: i32, screen_rows: usize) -> Vec<SearchHighlightSpan> {
+        if !self.active || self.matches.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let rows_i32 = screen_rows as i32;
+        for (idx, m) in self.matches.iter().enumerate() {
+            let is_current = idx == self.current_idx;
+            for &(grid_line, col_start, col_end) in &m.segments {
+                let screen_row = grid_line + display_offset;
+                if screen_row >= 0 && screen_row < rows_i32 {
+                    out.push(SearchHighlightSpan {
+                        row: screen_row as usize,
+                        col_start,
+                        col_end,
+                        is_current,
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CellOrigin {
+    byte_off: usize,
+    grid_line: i32,
+    col: usize,
+    wide: bool,
+}
+
+/// Compile a regex or escaped literal pattern cleanly (never panics on invalid user regex).
+pub(crate) fn compile_matcher(
+    query: &str,
+    use_regex: bool,
+    case_sensitive: bool,
+) -> Result<Regex, String> {
+    let pattern = if use_regex {
+        query.to_string()
+    } else {
+        regex_syntax::escape(query)
+    };
+    Regex::builder()
+        .syntax(syntax::Config::new().case_insensitive(!case_sensitive))
+        .build(&pattern)
+        .map_err(|e| format!("Invalid regex: {e}"))
+}
+
+/// Scan the entire scrollback + active screen of `term`, merging `WRAPLINE`-connected rows
+/// into logical lines and mapping UTF-8 byte matches back to exact `(grid_line, col)` spans.
+pub(crate) fn scan_term_matches<T>(
+    term: &Term<T>,
+    matcher: &Regex,
+) -> Vec<GridMatch> {
+    let grid = term.grid();
+    let history_size = grid.history_size() as i32;
+    let screen_lines = grid.screen_lines() as i32;
+    let cols = grid.columns();
+    if cols == 0 || screen_lines <= 0 {
+        return Vec::new();
+    }
+
+    let mut matches: Vec<GridMatch> = Vec::new();
+    let mut logical_text = String::with_capacity(cols * 2);
+    let mut origins: Vec<CellOrigin> = Vec::with_capacity(cols * 2);
+
+    let mut line_i = -history_size;
+    while line_i < screen_lines && matches.len() < MAX_MATCHES {
+        logical_text.clear();
+        origins.clear();
+
+        // Collect one logical line across any soft-wrapped physical rows (`Flags::WRAPLINE`).
+        loop {
+            let row = &grid[Line(line_i)];
+            let wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE)
+                && (line_i + 1) < screen_lines;
+
+            let row_end = if wrapped {
+                cols
+            } else {
+                // Trim trailing blank cells on the final physical row of a logical line.
+                let mut end = cols;
+                while end > 0 {
+                    let cell = &row[Column(end - 1)];
+                    if !cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                        && (cell.c == ' ' || cell.c == '\0')
+                    {
+                        end -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                end
+            };
+
+            for col in 0..row_end {
+                let cell = &row[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let ch = if cell.c == '\0' { ' ' } else { cell.c };
+                let wide = cell.flags.contains(Flags::WIDE_CHAR);
+                origins.push(CellOrigin {
+                    byte_off: logical_text.len(),
+                    grid_line: line_i,
+                    col,
+                    wide,
+                });
+                logical_text.push(ch);
+            }
+
+            line_i += 1;
+            if !wrapped || line_i >= screen_lines {
+                break;
+            }
+        }
+
+        if logical_text.is_empty() {
+            continue;
+        }
+
+        for m in matcher.find_iter(&logical_text) {
+            if m.start() >= m.end() {
+                continue;
+            }
+            let start_idx = origins.partition_point(|o| o.byte_off < m.start());
+            if start_idx >= origins.len() {
+                continue;
+            }
+
+            let mut segments: Vec<(i32, usize, usize)> = Vec::new();
+            for o in &origins[start_idx..] {
+                if o.byte_off >= m.end() {
+                    break;
+                }
+                let cell_end_col = if o.wide {
+                    (o.col + 1).min(cols - 1)
+                } else {
+                    o.col
+                };
+                if let Some(last) = segments.last_mut() {
+                    if last.0 == o.grid_line && o.col <= last.2 + 1 {
+                        last.2 = last.2.max(cell_end_col);
+                        continue;
+                    }
+                }
+                segments.push((o.grid_line, o.col, cell_end_col));
+            }
+
+            if !segments.is_empty() {
+                matches.push(GridMatch { segments });
+                if matches.len() >= MAX_MATCHES {
+                    break;
+                }
+            }
+        }
+    }
+
+    matches
+}
