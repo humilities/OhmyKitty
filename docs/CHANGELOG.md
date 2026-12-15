@@ -1,0 +1,81 @@
+# OhmyKitty 工程演进日志与变更记录（CHANGELOG）
+
+本文档按时间倒序记录 OhmyKitty 每次功能迭代、技术选型、性能调优与真机 Bug 修复详情，方便追溯每一项改动的**实现技术**与**解决的问题**。
+
+---
+
+## 2026-12-15 · 真机实测打磨：Mosh SSP 修复、Neovim 深度适配、横屏优先
+
+### `466cd51` — Mosh 累积 SSP 差量同步修复 & 默认横屏启动
+- **使用技术**：RFC 7253 `AES-128-OCB3`（`ocb3` + `aes`）、纯 Rust Mosh SSP Protobuf（`TransportInstruction` / `ClientBuffers::UserMessage`）、HarmonyOS `window.Orientation.LANDSCAPE`
+- **问题与改进**：
+  - 修复 Mosh 模式下 `BS` / `Enter` / `Space` 等按键失效问题：原先发送按键时 `old_num` 误填为 `client_state_num - 1` 而不是服务端已确认的 `acked_client_num`，导致状态不连续被 `mosh-server` 丢弃；现改为标准 Mosh SSP **累积状态差量（`acked_client_num → client_state_num`）**，并在建连瞬间立即下发初始 `Resize`、收到服务端新帧时立即回传 ACK，移除误触发的本地假回显。
+  - 在 `module.json5` 与 `EntryAbility.ets` 中将启动默认方向设为**横屏优先（Landscape）**，打开即可获得 110+ 列宽屏终端体验，仍可通过 `T1` 顶栏 `Port` / `Land` 一键切换竖屏。
+
+### `910941a` — Neovim / LazyVim 触控鼠标、滚轮、VIM 快捷条 & 横屏 T1 居中
+- **使用技术**：Xterm SGR Mouse Protocol（`\x1b[<0;col;rowM/m` 左键单击/双击，`\x1b[<64/65;col;rowM` 滚轮上下）、`alacritty_terminal` `TermMode::MOUSE_MODE` & `TermMode::ALT_SCREEN`、ArkUI `Scroll` 自适应横屏弹窗
+- **问题与改进**：
+  - 在 `ohmykitty-vt` / `ohmykitty-engine` 暴露 `mouse_mode()` 与 `alt_screen()`；
+  - 远端运行 Neovim（LazyVim 默认 `mouse=a`）时，手指单击/双击直接转为 **SGR 鼠标左键点击/双击**（可直接点选/打开 `Explorer` 文件树与跳转代码光标，且不误触软键盘）；
+  - 手指上下滑动（含惯性甩滑）在鼠标模式下自动转为 **SGR 滚轮事件**（手指放在代码区滚代码、放在文件树滚目录）；在无鼠标的备用屏工具（`less`/`man`）中自动降级为方向键；
+  - 底部悬浮栏新增 **`VIM` 模式一键切换**，提供 LazyVim 专属快捷操作条（`ESC / Tree / Find / Grep / Save / Quit / SaveQ / Undo / Redo / Win / BufX / Top / End / RET`）；
+  - 横屏下 `T1` 控制面板改为居中收敛宽度 + 内部 `Scroll` 限高，彻底避免与底部悬浮栏重叠；修复 `Snip` 列表删除按钮 `✕` 被裁切的问题。
+
+### `fd75ad1` — 断开自动回本地终端、横竖屏切换、80 列预设 & 去白闪
+- **使用技术**：HarmonyOS `window.getLastWindow().setPreferredOrientation()`、ArkUI `Button({ stateEffect: false })` + 120ms 暗色过渡动画、NAPI `disconnected` 主机同步事件
+- **问题与改进**：
+  - 修复 SSH/Mosh 连接失败或远端 `exit` 后无法回到本地终端的 Bug：`TransportEvent::Closed` 时立即释放 `ssh_handle`/`net_rx`、打印本地 Starship 提示符并同步重置标签为 `local`（保留 `lastHost` 便于一键 `Reconn`）；
+  - 新增 `T1` 顶栏 `Land`/`Port` 一键横竖屏切换、`Style` 页 **`80c`** 一键竖屏 80 列字号适配（最低字号下限放宽至 `16px`），解决竖屏 `fastfetch` 宽度不足问题；
+  - 关闭深色分段按钮默认系统白色按压闪光（`stateEffect: false`），并修复顶栏 `✕` 与底栏 `▾` 因默认内边距显示为空方框的问题。
+
+---
+
+## 2026-12-14 · Kitty 高级协议、OMK-IR 自研编译语法、Mosh 引擎与分屏交互
+
+### `41dccf7` — 分屏下按手指落点独立滚动
+- **使用技术**：Rust `hit_test_pane` 像素到窗格反算、NAPI `scrollLinesAt(xPx, yPx, delta)`
+- **问题与改进**：修复分屏 1 输入时滑动分屏 2 却滚动了分屏 1 的问题；滚动与惯性甩滑均锚定到手指落点所在窗格，不抢夺输入焦点、不关闭键盘。
+
+### `df32407` — OMK-IR 编译型字节码 DSL + Kitty OSC 52/99/7770 + GPU Markers + Broadcast
+- **使用技术**：自研两阶段编译器 `crates/ohmykitty-vt/src/omk_lang.rs`（Lexer → 常量折叠 `let` + 宏内联 `macro/run/repeat` + 静态边界校验 → 扁平 `Vec<OmkOp>` 字节码 + 无栈 VM + 微秒级反汇编器）、`crates/ohmykitty-vt/src/osc_ext.rs`（流式 OSC 过滤解析）、GLES3 Pass 1 零额外 Draw Call GPU 高亮
+- **新增能力**：
+  - **OMK-IR 编译语法**（`omk demo` / `omk run` / `omk disasm` / `@ <stmt>`）：微秒级编译并编排多窗格主题、分屏、标记与命令；
+  - **OSC 52**：远端 `vim`/`tmux`/shell 复制自动写入鸿蒙系统剪贴板；
+  - **OSC 99**：远端构建完成触发 Kitty 桌面通知胶囊；
+  - **OSC 7770**：远端 Linux 脚本反控 OhmyKitty（切主题、开日志高亮、弹通知）；
+  - **GPU Markers**（`mark ERROR` / `mark clear`）：实时 GPU 语义高亮；
+  - **Broadcast**（`broadcast on|off`）：多窗格并行广播输入。
+
+### `a02ffa2` — 120 FPS 分屏拖动、惯性甩滑 & 分屏一键切焦点不退键盘
+- **使用技术**：GLES3 `gl.scissor` + `gl.viewport` 零重排拖动、ArkUI 标量状态分离、Kinetic Fling 指数衰减定时器、NAPI `focusPaneAt() -> bool`
+- **问题与改进**：
+  - 分屏拖动期间不再逐帧调用 `Term::resize()` 与重建 ArkTS `tabs` 数组，改为纯 GPU 裁剪满帧跟手，松手瞬间一次性重排；
+  - 垂直滚屏增加按行高 1:1 跟踪与松手惯性滑行；
+  - 点击未激活分屏时切换焦点并**保持键盘不退出**，仅点击已激活分屏才收起键盘。
+
+### `2118131` — 确定性分屏重绘 & 实用本地 Shell 工具箱
+- **使用技术**：`PaneState.local_transcript` 确定性重放、独立模块 `crates/ohmykitty-ohos/src/local_shell.rs`（纯 Rust TCP 探测 / DNS / 递归下降算术求值器 / Sakamoto 月历算法）
+- **问题与改进**：
+  - 彻底解决分屏拖动松手后提示符堆叠错乱的问题；
+  - 补齐 `ls`、`ll`、`pwd`、`cd`、`cat`、`echo`、`whoami`、`id`、`env`、`history`、`uptime`、`cal`、`ping`（免 root TCP 探测）、`dig`/`nslookup`、`ip`、`base64`、`uuid`、`calc` 等常用本地命令。
+
+### `f2dea0c` / `34e2028` / `bb286bb` / `ea0604c` / `1233606` — 交互体验精修
+- **智能 Tab 补全**：支持命令与二级参数/目录补全、最长公共前缀、青色候选列与重复 Tab 循环切换；
+- **键盘避让视口（`setBottomInset`）**：键盘弹起时无 EGL 闪烁收缩渲染高度至悬浮栏上方，打字时可随时上下滑动历史；
+- **蓝牙键盘 Kitty 快捷键**：`key_handler.rs` 支持 13 组 `Ctrl+Shift+...`（新建/切换/关闭标签、分屏、循环布局、缩放字号、滚屏）；
+- **内置 `fastfetch`**：纯 ASCII Catppuccin Kitty 吉祥物，自动适配宽屏并排 / 窄屏堆叠；
+- **彻底清屏**：`clear` / `^L` 发送 `\x1b[2J\x1b[3J\x1b[H` + 清空 Kitty 内联图片 + 回到底部；
+- **长按划选优化与 T1 面板视觉重构**：长按仅在真实非空白文字上触发；T1 面板重构为 4 区暗色玻璃分层结构（Header / Workspace / 5 段导航 / 内容卡片）。
+
+### `49d6f2b` — Route 2 & Route 3：纯 Rust Mosh 引擎、Kitty 分屏、GPU 自由划选复制、URL 双击直达
+- **使用技术**：`ocb3` + `aes` + `flate2`（纯 Rust Mosh 客户端）、GLES3 `render_grid_in_rect`、VT `SelectionRange`、HarmonyOS `UIAbilityContext.startAbility(viewData)`
+- **核心里程碑**：实现零 C 依赖纯 Rust Mosh 弱网漫游引擎、左右/上下多窗格分屏、长按拖拽 GPU 划选复制、双击 `http(s)://` 链接直达系统浏览器。
+
+### `fde32f1` / `2581ad7` — Milestone 4：Nerd Font Starship 提示符、SFTP 浏览器/编辑器、生物识别与品牌化
+- **使用技术**：内嵌 `JetBrainsMonoNerdFont-Regular.ttf`（SIL OFL）+ Powerline 圆角胶囊齐高贴合渲染、`russh-sftp v4.0`、`@kit.UserAuthenticationKit` 人脸/指纹锁、鸿蒙官方 `PasteButton` 安全控件、`kitty.conf` 导入器、512×512 Catppuccin 分层图标与平板适配。
+
+### `d4df0ac` / `3979da8` / `b500095` / `a5cf3db` — Milestone 3：同步 IME、性能优化、多标签、Kitty 协议与安全
+- **使用技术**：HarmonyOS API 12+ 同步 `onWillInsert`/`onWillDelete` + `SubmitEvent.keepEditableState()`、Release Thin LTO + ASCII `O(1)` 查表 + 连字缓存 + 零分配网格缓冲（4.5MB `.so`）、SSH TOFU `known_hosts` SHA-256 校验、本地端口转发 `-L`、后台 `requestSuspendDelay` 保活、5 套 Kitty 主题、Kitty Keyboard (`CSI u`)、Kitty Graphics (`APC` PNG/RGB/RGBA + GLES3 Pass 3)。
+
+### `5d18c93` / `b067fcb` / `f658b84` — Milestone 1 & 2：核心渲染引擎、真全屏、HUKS 密钥库与鸿蒙真机合龙
+- **使用技术**：Cargo Workspace 6-Crate 架构、`alacritty_terminal`、`rustybuzz` + `swash`、`glow` + OpenGL ES 3.0 Instanced Rendering、`russh`（`ring` 后端）、`ohrs`/`napi-ohos` + `OH_NativeXComponent` + EGL 1.4、HUKS 硬件级 AES-256-GCM 密钥库、Termux 风格沉浸全屏、边缘防误触悬浮胶囊 Dock、NDK 蓝牙键盘事件处理。
