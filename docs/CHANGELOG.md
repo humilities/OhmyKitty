@@ -4,6 +4,12 @@
 
 ---
 
+## 2026-12-16 · 确立双轨并列演进蓝图（Track A `ROADMAP_V4.md` × Track B `ROADMAP_UX_V4.md`）
+
+- **文档沉淀与双轨规划**（`docs/ROADMAP_UX_V4.md`、`docs/ROADMAP_V4.md`）：
+  - 在既有 **Track A · 底层安全与传输引擎线**（`docs/ROADMAP_V4.md`，`Sprint 5A ✅ / 5B / 5C`）基础上，新增并列 **Track B · 产品体验、工作流联动与鸿蒙生态线**（`docs/ROADMAP_UX_V4.md`，`UX-1` → `UX-5`），实现双向交叉索引与阶段协同；
+  - 锚定 5 个代码级体验缺口（多标签工作区异步恢复绑定、AI 通知精准点击跳转与队列、SFTP 草稿无碰撞归属键与草稿中心、文件级 Git Diff 与 AI 前后变更对比、多选流式文件传输中心）、3 大系统性风险（真机验证节奏、`Index.ets` 状态归属解耦、渐进式信息架构）与 20 项极端压力场景回归清单（**T19–T38**），明确先完成 **UX-1 稳定期** 再发 `v1.0.0` Release。
+
 ## 2026-12-16 · Sprint 5A 落地并真机装包（安全底盘全面加固 + 2FA/OTP 认证 + `known_hosts` 管理 + AI 会话脱离/结束 + Linux D-Bus Keyring 继承）
 
 ### Sprint 5A — 安全与传输底盘加固（`docs/ROADMAP_V4.md` S1–S6 全部落地）
