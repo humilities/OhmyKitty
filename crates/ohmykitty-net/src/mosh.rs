@@ -23,17 +23,16 @@ use ocb3::aead::{Aead, KeyInit, Payload};
 use ocb3::consts::U12;
 use ocb3::{Nonce, Ocb3};
 use russh::ChannelMsg;
-use russh::client::{self, AuthResult};
-use russh::keys::{PrivateKeyWithHashAlg, decode_secret_key, load_secret_key};
+use russh::client;
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::{
-    AuthMethod, ClientHandler, NetError, PortForwardInfo, SshConfig, SshSessionHandle,
-    TransportCommand, TransportEvent, exec_command_with, open_sftp_side_channel,
+    ClientHandler, NetError, PortForwardInfo, SshConfig, SshSessionHandle, TransportCommand,
+    TransportEvent, authenticate_session, exec_command_with, open_sftp_side_channel,
     sftp_create_file_with, sftp_delete_with, sftp_download_with, sftp_list_dir_with,
     sftp_mkdir_with, sftp_read_text_with, sftp_rename_with, sftp_upload_file_with,
-    sftp_upload_text_with,
+    sftp_upload_text_with, tcp_connect_with_timeout,
 };
 
 const MOSH_PROTOCOL_VERSION: u64 = 2;
@@ -448,10 +447,14 @@ pub fn spawn_mosh_session(
 ) -> SshSessionHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let host_key_decision = Arc::new(Mutex::new(None));
+    let auth_prompt_decision = Arc::new(Mutex::new(None));
     let decision_clone = host_key_decision.clone();
+    let auth_clone = auth_prompt_decision.clone();
 
     rt.spawn(async move {
-        if let Err(err) = run_mosh_session(cfg, cmd_rx, event_tx.clone(), decision_clone).await {
+        if let Err(err) =
+            run_mosh_session(cfg, cmd_rx, event_tx.clone(), decision_clone, auth_clone).await
+        {
             let _ = event_tx.send(TransportEvent::Closed(Some(err.to_string())));
         } else {
             let _ = event_tx.send(TransportEvent::Closed(None));
@@ -461,6 +464,7 @@ pub fn spawn_mosh_session(
     SshSessionHandle {
         cmd_tx,
         host_key_decision,
+        auth_prompt_decision,
     }
 }
 
@@ -468,68 +472,34 @@ async fn bootstrap_mosh_over_ssh(
     cfg: &SshConfig,
     event_tx: &Sender<TransportEvent>,
     decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
-) -> Result<(SocketAddr, MoshConnectInfo), NetError> {
+    auth_prompt_slot: Arc<Mutex<Option<oneshot::Sender<Option<Vec<String>>>>>>,
+) -> Result<(SocketAddr, MoshConnectInfo, Option<String>), NetError> {
     let client_cfg = Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(10)),
         ..Default::default()
     });
 
+    let verified_fp = Arc::new(Mutex::new(None));
     let handler = ClientHandler {
         host: cfg.host.clone(),
         port: cfg.port,
         known_fingerprint: cfg.known_fingerprint.clone(),
         event_tx: event_tx.clone(),
         decision_slot,
+        verified_fingerprint: verified_fp.clone(),
     };
 
-    let mut session = client::connect(client_cfg, (cfg.host.as_str(), cfg.port), handler)
+    let tcp = tcp_connect_with_timeout(&cfg.host, cfg.port)
+        .await
+        .map_err(|e| NetError::Connect(format!("Mosh SSH bootstrap connect failed: {e}")))?;
+
+    let mut session = client::connect_stream(client_cfg, tcp, handler)
         .await
         .map_err(|e| NetError::Connect(format!("Mosh SSH bootstrap failed: {e}")))?;
 
-    let auth_res = match &cfg.auth {
-        AuthMethod::Password(pass) => session
-            .authenticate_password(&cfg.username, pass)
-            .await
-            .map_err(|e| NetError::Auth(e.to_string()))?,
-        AuthMethod::PrivateKeyFile { path, passphrase } => {
-            let key = load_secret_key(path, passphrase.as_deref())
-                .map_err(|e| NetError::Auth(e.to_string()))?;
-            let hash_alg = session
-                .best_supported_rsa_hash()
-                .await
-                .ok()
-                .flatten()
-                .flatten();
-            session
-                .authenticate_publickey(
-                    &cfg.username,
-                    PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
-                )
-                .await
-                .map_err(|e| NetError::Auth(e.to_string()))?
-        }
-        AuthMethod::PrivateKeyPem { pem, passphrase } => {
-            let key = decode_secret_key(pem, passphrase.as_deref())
-                .map_err(|e| NetError::Auth(e.to_string()))?;
-            let hash_alg = session
-                .best_supported_rsa_hash()
-                .await
-                .ok()
-                .flatten()
-                .flatten();
-            session
-                .authenticate_publickey(
-                    &cfg.username,
-                    PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
-                )
-                .await
-                .map_err(|e| NetError::Auth(e.to_string()))?
-        }
-    };
+    authenticate_session(&mut session, cfg, event_tx, &auth_prompt_slot).await?;
 
-    if !matches!(auth_res, AuthResult::Success) {
-        return Err(NetError::Auth("Mosh SSH auth rejected".to_string()));
-    }
+    let verified = verified_fp.lock().await.clone();
 
     let mut channel = session
         .channel_open_session()
@@ -557,7 +527,7 @@ async fn bootstrap_mosh_over_ssh(
                         .map_err(|e| NetError::Connect(format!("DNS resolve failed: {e}")))?
                         .next()
                         .ok_or_else(|| NetError::Connect("no IP for mosh host".to_string()))?;
-                    return Ok((target, info));
+                    return Ok((target, info, verified));
                 }
             }
             Ok(Some(ChannelMsg::Eof)) | Ok(Some(ChannelMsg::Close)) | Ok(None) => break,
@@ -572,17 +542,22 @@ async fn bootstrap_mosh_over_ssh(
 }
 
 async fn run_mosh_session(
-    cfg: SshConfig,
+    mut cfg: SshConfig,
     mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
     event_tx: Sender<TransportEvent>,
     decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    auth_prompt_slot: Arc<Mutex<Option<oneshot::Sender<Option<Vec<String>>>>>>,
 ) -> Result<(), NetError> {
     let _ = event_tx.send(TransportEvent::Notice(format!(
         "[Mosh] Bootstrapping mosh-server on {}:{}...",
         cfg.host, cfg.port
     )));
 
-    let (server_addr, info) = bootstrap_mosh_over_ssh(&cfg, &event_tx, decision_slot).await?;
+    let (server_addr, info, verified_fp) =
+        bootstrap_mosh_over_ssh(&cfg, &event_tx, decision_slot, auth_prompt_slot).await?;
+    if cfg.known_fingerprint.is_none() {
+        cfg.known_fingerprint = verified_fp;
+    }
     let crypto = MoshCrypto::new(&info.key);
     let mut socket = UdpSocket::bind("0.0.0.0:0")
         .await

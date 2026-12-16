@@ -20,7 +20,7 @@ alacritty_terminal = "0.25"
 crossbeam-channel = "0.5"
 glow = "0.16"
 log = "0.4"
-russh = { version = "0.54", default-features = false, features = ["flate2", "ring", "rsa"] }
+russh = { version = "0.66", default-features = false, features = ["flate2", "ring", "rsa"] }
 rustybuzz = "0.20"
 swash = "0.2"
 thiserror = "2"

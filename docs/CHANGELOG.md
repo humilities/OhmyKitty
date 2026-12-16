@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-16 · Sprint 5A 落地并真机装包（安全底盘全面加固 + 2FA/OTP 认证 + `known_hosts` 管理 + AI 会话脱离/结束 + Linux D-Bus Keyring 继承）
+
+### Sprint 5A — 安全与传输底盘加固（`docs/ROADMAP_V4.md` S1–S6 全部落地）
+- **使用技术与核心升级**：
+  1. **升级 `russh 0.66.2` + `russh-sftp 4.0.0`（保持 `ring 0.17.14` 后端）**（`Cargo.toml`、`Cargo.lock`、`crates/ohmykitty-net/src/lib.rs`）：
+     - 彻底修复 `russh 0.54.5` 受 2026 年已披露 CVE（`CVE-2026-45542` / `CVE-2026-73430` / `RUSTSEC-2026-0495`）影响的安全隐患，解锁后量子混合密钥交换（PQ-KEX）并适配 `russh 0.66` 新版 `PublicKeyOrCertificate` 签名接口，彻底消除 `future-incompat` 编译告警；同时坚持 `ring` 后端，绕过 `aws-lc-rs` 在 Windows/OHOS 交叉编译下的 CMake/NASM 坑；
+  2. **核心协议栈强制零 `unsafe` 内存安全红线**（`crates/ohmykitty-vt/src/lib.rs`、`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-engine/src/lib.rs`）：
+     - 吸收 `mosh-rs` 工程范式，在 VT 状态机、SSH/Mosh/SFTP 网络协议栈与终端会话引擎三大核心 crate 显式启用 `#![forbid(unsafe_code)]`，将不可避免的 FFI 严格隔离在渲染与 NAPI 边界层；
+  3. **彻底根治跳板机 TOFU 绕过 & 新增 `known_hosts` 指纹管理器**（`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-net/src/mosh.rs`、`HostStore.ets`、`pages/Index.ets`）：
+     - ProxyJump（`-J`）跳板机建连改用完整交互式 `ClientHandler`（跳板机首连同样强制弹窗校验并持久化指纹），`SftpSideChannelHandler` 严禁在无已知指纹时静默返回 `Ok(true)`；Mosh 引导完成后将已校验的 SHA-256 指纹透传给侧信道 SFTP；
+     - 设置页新增 **「已信任主机指纹（`known_hosts`）」管理弹窗**，支持查看全部已保存主机与 SHA-256 指纹并按条撤销（解决服务器重装系统后旧指纹阻塞连接的运维痛点）；
+  4. **12s TCP 建连超时 & SFTP / Exec 全异步 `tokio::spawn` 防阻塞**（`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-net/src/mosh.rs`）：
+     - 为直连 SSH、ProxyJump 跳板机、SFTP 侧信道与 Mosh 引导统一封装 `tcp_connect_with_timeout(12s)` + `TCP_NODELAY`，弱网/黑洞 IP 不再挂死 60–120 秒；
+     - `run_ssh_loop` 中所有 SFTP 读写/上传/下载/目录管理与 `ExecCommand` 均改为通过共享 `Arc<Mutex<Option<Arc<SftpSession>>>>` 在独立 `tokio::spawn` 任务中并发执行，彻底解除传文件/扫 AI 对终端按键写入与 120 FPS 刷屏的阻塞；
+  5. **全链路 SSH `keyboard-interactive`（2FA / OTP / PAM）认证**（`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`pages/Index.ets`）：
+     - `authenticate_session()` 在公钥/密码认证后自动接管 `keyboard-interactive` 挑战：对单次 PAM 密码提示自动提交已填密码，对动态验证码/TOTP/堡垒机多步问答经 `TransportEvent::AuthPrompt` + NAPI `respondAuthPrompt` 弹出原生 **2FA / 动态验证码弹窗**（按远端 `echo` 标志自动切换明文/密文输入框）；
+  6. **AI 工作台会话退出/脱离闭环 & Linux 桌面 Keyring 自动继承**（`crates/ohmykitty-net/src/ai.rs`、`components/session/AiPanel.ets`、`pages/Index.ets`）：
+     - AI 工作台顶部新增 **`脱离 tmux`** 按钮（向终端发送 `Ctrl-b d` 仅让手机端退回普通 Shell，桌面端窗口与后台 AI 进程无损继续运行），每个 AI 会话卡片新增 **`结束` → `确认`（防误触二次确认）** 一键关闭会话；
+     - `build_launch_ai_session_command()` 在拉起 `agy` / `claude` / `codex` / `gemini` 前自动探测并导出 `XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"` 及 `DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"`，使 SSH/tmux 会话自动复用 Fedora 桌面已解锁的 GNOME Keyring / KDE Wallet 登录态；
+  7. **构建脚本与架构文档**（`docs/ROADMAP_V4.md`、`scripts/build-ohos.ps1`）：
+     - 沉淀 v4.0 路线图（涵盖 Sprint 5A 安全加固与 v1.1 的 Sprint 5B/5C 传输层规划），`build-ohos.ps1` 新增可选 `-UseRsproxy` 镜像加速参数。
+- **验证与实装**：全库 `cargo test` **28/28 通过**（0 警告、0 `future-incompat`），Release `arm64-v8a` `.so`（**`9.06 MB`**，较升级前反而缩减 ~330 KB）与签名 HAP（**`11.22 MB`**）零报错编译通过，已通过 `hdc install -r` 实装到 nova 12 Pro 真机（按要求暂未发布 GitHub Release）。
+
 ## 2026-12-16 · 真机三轮实测 4 项核心交互修复（tmux 侧信道静默切会话 + AI 扫描全兼容 `zsh` + 写 Prompt 取消返回 AI 页 + 自适应标签编号）
 
 ### 真机三轮反馈 4 项 Bug 修复

@@ -13,6 +13,7 @@ import {
   HostEnv,
   HostProfile,
   HostStore,
+  KnownHostEntry,
   LeaderKeyId,
   NvimPresetId,
   OrientationMode,
@@ -78,6 +79,18 @@ interface TabItem {
   protocol?: ProtocolType;
 }
 
+interface AuthPromptField {
+  text: string;
+  echo: boolean;
+}
+
+interface AuthPromptInfo {
+  host: string;
+  title: string;
+  body: string;
+  prompts: AuthPromptField[];
+}
+
 interface HostBridgeEvent {
   type: string;
   text?: string;
@@ -85,6 +98,8 @@ interface HostBridgeEvent {
   kind?: string;
   title?: string;
   body?: string;
+  host?: string;
+  prompts?: AuthPromptField[];
   mode?: string;
   ratio?: number;
   active?: boolean;
@@ -310,8 +325,12 @@ struct Index {
   // Biometric unlock gate for HUKS vault
   @State biometricLock: boolean = false;
 
-  // TOFU host key verification modal state
+  // TOFU host key verification & 2FA / OTP keyboard-interactive modal state
   @State pendingChallenge: HostKeyChallengeInfo | null = null;
+  @State pendingAuthPrompt: AuthPromptInfo | null = null;
+  @State authPromptValues: string[] = [];
+  @State knownHosts: KnownHostEntry[] = [];
+  @State showKnownHostsModal: boolean = false;
 
   @State tabs: TabItem[] = [{ id: 1, label: 'local' }];
   @State activeTabId: number = 1;
@@ -366,6 +385,7 @@ struct Index {
         this.hostStore = new HostStore(ctx);
         this.savedHosts = this.hostStore.list();
         this.snippets = this.hostStore.listSnippets();
+        this.knownHosts = this.hostStore.listKnownHosts();
         this.activeTheme = this.hostStore.getTheme();
         this.biometricLock = this.hostStore.getBiometricLock();
         this.customKittyConf = this.hostStore.getCustomKittyConf();
@@ -861,6 +881,17 @@ struct Index {
               this.updateActiveTabSplit(mode, ratio);
             } else if (ev.type === 'unread' && typeof ev.lines === 'number') {
               this.unreadOutputLines = ev.lines;
+            } else if (ev.type === 'auth_prompt' && Array.isArray(ev.prompts)) {
+              const fields: AuthPromptField[] = ev.prompts;
+              this.pendingAuthPrompt = {
+                host: ev.host ?? '',
+                title: ev.title ?? 'SSH 二次验证 (2FA / OTP)',
+                body: ev.body ?? '',
+                prompts: fields
+              };
+              this.authPromptValues = fields.map((): string => '');
+              this.showConnectBar = false;
+              this.hideKeyboard();
             } else if (ev.type === 'cwd' && typeof ev.path === 'string') {
               this.activeCwd = ev.path;
             } else if (ev.type === 'pane' && typeof ev.index === 'number') {
@@ -945,6 +976,7 @@ struct Index {
     this.pendingChallenge = null;
     if (trust && ch && this.hostStore) {
       this.hostStore.saveKnownFingerprint(ch.host, ch.port, ch.fingerprint);
+      this.knownHosts = this.hostStore.listKnownHosts();
     }
     ohmykitty.respondHostKey(trust);
   }
@@ -2196,6 +2228,7 @@ struct Index {
       this.showFontTestModal ||
       this.showDiagnosticsModal ||
       this.showServerMonitor ||
+      this.showKnownHostsModal ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -2220,6 +2253,7 @@ struct Index {
     this.showFontTestModal = false;
     this.showDiagnosticsModal = false;
     this.showServerMonitor = false;
+    this.showKnownHostsModal = false;
     this.showGitDiffModal = false;
     this.showFilteredLogs = false;
     this.showKittyConfModal = false;
@@ -2241,13 +2275,15 @@ struct Index {
       this.showFontTestModal ||
       this.showDiagnosticsModal ||
       this.showServerMonitor ||
+      this.showKnownHostsModal ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
       this.showOnboarding ||
       this.sftpPreviewPath.length > 0 ||
       this.pendingPasteText.length > 0 ||
-      this.pendingChallenge !== null
+      this.pendingChallenge !== null ||
+      this.pendingAuthPrompt !== null
     );
   }
 
@@ -4038,6 +4074,24 @@ struct Index {
                 }
                 .width('100%')
 
+                Button(`已信任主机指纹 known_hosts (${this.knownHosts.length})`, {
+                  type: ButtonType.Normal,
+                  stateEffect: false
+                })
+                  .width('100%')
+                  .height(28)
+                  .fontSize(10)
+                  .fontColor('#F9E2AF')
+                  .backgroundColor('#242019')
+                  .border({ width: 1, color: '#4A4028', radius: 7 })
+                  .onClick(() => {
+                    if (this.hostStore) {
+                      this.knownHosts = this.hostStore.listKnownHosts();
+                    }
+                    this.showConnectBar = false;
+                    this.showKnownHostsModal = true;
+                  })
+
                 Text(`当前设备形态：${this.layoutMetrics().label} (${Math.round(this.canvasWidthVp)}×${Math.round(this.canvasHeightVp)} vp)`)
                   .fontColor('#6C7086')
                   .fontSize(9)
@@ -4950,6 +5004,175 @@ struct Index {
             InputRouter.sendPaste(finalText, stripTrailing, broadcastAll);
           }
         })
+      }
+
+      // Trusted Host Fingerprints (known_hosts) Manager Modal (Sprint 5A)
+      if (this.showKnownHostsModal) {
+        Column({ space: 10 }) {
+          Row({ space: 8 }) {
+            Text(`已信任主机指纹 (${this.knownHosts.length})`)
+              .fontColor('#E2E8F8')
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .layoutWeight(1)
+            Button('✕', { type: ButtonType.Normal, stateEffect: false })
+              .width(28)
+              .height(28)
+              .padding(0)
+              .fontSize(12)
+              .fontColor('#9399B2')
+              .backgroundColor('#1C2032')
+              .border({ width: 1, color: '#2E344D', radius: 8 })
+              .onClick(() => {
+                this.showKnownHostsModal = false;
+              })
+          }
+          .width('100%')
+
+          if (this.knownHosts.length === 0) {
+            Text('暂无已保存的主机指纹。首次连接 SSH/Mosh 或跳板机确认 TOFU 后会自动记录在此。')
+              .fontColor('#7F849C')
+              .fontSize(11)
+              .padding({ top: 14, bottom: 14 })
+          } else {
+            Scroll() {
+              Column({ space: 6 }) {
+                ForEach(this.knownHosts, (kh: KnownHostEntry) => {
+                  Row({ space: 8 }) {
+                    Column({ space: 2 }) {
+                      Text(kh.hostKey)
+                        .fontColor('#89B4FA')
+                        .fontSize(12)
+                        .fontFamily('monospace')
+                        .fontWeight(FontWeight.Medium)
+                      Text(kh.fingerprint)
+                        .fontColor('#9399B2')
+                        .fontSize(9)
+                        .fontFamily('monospace')
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+
+                    Button('撤销', { type: ButtonType.Normal, stateEffect: false })
+                      .height(26)
+                      .padding({ left: 9, right: 9 })
+                      .fontSize(10)
+                      .fontColor('#F38BA8')
+                      .backgroundColor('#261A23')
+                      .border({ width: 1, color: '#4A2B3A', radius: 7 })
+                      .onClick(() => {
+                        if (this.hostStore) {
+                          this.knownHosts = this.hostStore.removeKnownHost(kh.hostKey);
+                          this.showToast(`已撤销 ${kh.hostKey} 指纹`);
+                        }
+                      })
+                  }
+                  .width('100%')
+                  .padding(9)
+                  .backgroundColor('#191C2B')
+                  .border({ width: 1, color: '#262B40', radius: 10 })
+                }, (kh: KnownHostEntry) => `${kh.hostKey}_${kh.fingerprint}`)
+              }
+            }
+            .constraintSize({ maxHeight: this.isLandscape ? 200 : 320 })
+          }
+        }
+        .width('92%')
+        .constraintSize({ maxWidth: 480 })
+        .margin({ top: this.isLandscape ? 16 : 64 })
+        .padding(15)
+        .backgroundColor('#F7131522')
+        .border({ width: 1, color: '#30354D', radius: 18 })
+        .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
+      }
+
+      // SSH keyboard-interactive (2FA / OTP) Authentication Modal (Sprint 5A)
+      if (this.pendingAuthPrompt !== null) {
+        Column({ space: 10 }) {
+          Text(this.pendingAuthPrompt.title.length > 0 ? this.pendingAuthPrompt.title : 'SSH 二次验证 (2FA / OTP)')
+            .fontColor('#F9E2AF')
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .width('100%')
+
+          if (this.pendingAuthPrompt.host.length > 0 || this.pendingAuthPrompt.body.length > 0) {
+            Text(
+              this.pendingAuthPrompt.body.length > 0
+                ? `${this.pendingAuthPrompt.host} · ${this.pendingAuthPrompt.body}`
+                : `主机：${this.pendingAuthPrompt.host}`
+            )
+              .fontColor('#A6ADC8')
+              .fontSize(11)
+              .width('100%')
+          }
+
+          ForEach(this.pendingAuthPrompt.prompts, (pf: AuthPromptField, idx: number) => {
+            Column({ space: 4 }) {
+              Text(pf.text || 'Verification code:')
+                .fontColor('#CDD6F4')
+                .fontSize(11)
+                .fontFamily('monospace')
+                .width('100%')
+              TextInput({ placeholder: '输入验证码 / 动态口令', text: this.authPromptValues[idx] ?? '' })
+                .type(pf.echo ? InputType.Normal : InputType.Password)
+                .width('100%')
+                .height(38)
+                .padding({ left: 10, right: 10, top: 0, bottom: 0 })
+                .fontSize(13)
+                .fontFamily('monospace')
+                .fontColor('#EDF1FF')
+                .placeholderColor('#636B87')
+                .backgroundColor('#0B0D15')
+                .border({ width: 1, color: '#2E344D', radius: 10 })
+                .onChange((v: string) => {
+                  const next = this.authPromptValues.slice();
+                  next[idx] = v;
+                  this.authPromptValues = next;
+                })
+            }
+            .width('100%')
+          }, (pf: AuthPromptField, idx: number) => `ap_${idx}_${pf.text}`)
+
+          Row({ space: 8 }) {
+            Button('取消', { type: ButtonType.Normal, stateEffect: false })
+              .layoutWeight(1)
+              .height(34)
+              .fontSize(12)
+              .fontColor('#CBD5EC')
+              .backgroundColor('#1C2032')
+              .border({ width: 1, color: '#2E344D', radius: 9 })
+              .onClick(() => {
+                this.pendingAuthPrompt = null;
+                this.authPromptValues = [];
+                ohmykitty.respondAuthPrompt(undefined);
+              })
+
+            Button('提交验证', { type: ButtonType.Normal, stateEffect: false })
+              .layoutWeight(1)
+              .height(34)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#0E1018')
+              .backgroundColor('#A6E3A1')
+              .borderRadius(9)
+              .onClick(() => {
+                const answers = this.authPromptValues.slice();
+                this.pendingAuthPrompt = null;
+                this.authPromptValues = [];
+                ohmykitty.respondAuthPrompt(answers);
+              })
+          }
+          .width('100%')
+        }
+        .width('92%')
+        .constraintSize({ maxWidth: 460 })
+        .margin({ top: this.isLandscape ? 16 : 72 })
+        .padding(15)
+        .backgroundColor('#F7131522')
+        .border({ width: 1, color: '#30354D', radius: 18 })
+        .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
       }
 
       // SSH TOFU Host Key Verification Security Modal

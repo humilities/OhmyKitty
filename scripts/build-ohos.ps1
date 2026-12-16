@@ -1,6 +1,7 @@
 param(
     [string]$OhosSdk = "D:\harmony\DevEco Studio\sdk\default\openharmony",
-    [switch]$DebugBuild
+    [switch]$DebugBuild,
+    [switch]$UseRsproxy
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,6 +27,14 @@ try {
     $args = @("build", "--arch", "arm64")
     if (-not $DebugBuild) {
         $args += "--release"
+    }
+    if ($UseRsproxy) {
+        $args += @(
+            "--",
+            "--config", 'source.crates-io.replace-with="rsproxy-sparse"',
+            "--config", 'source.rsproxy-sparse.registry="sparse+https://rsproxy.cn/index/"',
+            "--config", 'http.proxy=""'
+        )
     }
     Write-Host "Building ohmykitty-ohos ($(if ($DebugBuild) { 'debug' } else { 'release' })) with OHOS_NDK_HOME=$shortSdk ..."
     & ohrs @args

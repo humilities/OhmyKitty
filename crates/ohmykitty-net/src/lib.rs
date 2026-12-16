@@ -1,4 +1,6 @@
-//! Async remote transport layer (SSHv2 via `russh`; SFTP via `russh-sftp`; Mosh planned for v1.1).
+#![forbid(unsafe_code)]
+
+//! Async remote transport layer (SSHv2 via `russh`; SFTP via `russh-sftp`; Mosh UDP roaming).
 //!
 //! Includes TOFU SHA-256 `known_hosts` host-key verification, Local Port Forwarding (`-L`),
 //! and lazy SFTP subsystem directory listing / preview / download / upload.
@@ -12,8 +14,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
-use russh::client::{self, AuthResult};
-use russh::keys::{PrivateKeyWithHashAlg, decode_secret_key, load_secret_key, ssh_key};
+use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
+use russh::keys::{
+    PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key, load_secret_key, ssh_key,
+};
 use russh::{ChannelMsg, Disconnect};
 use russh_sftp::client::SftpSession;
 use thiserror::Error;
@@ -183,10 +187,20 @@ pub(crate) fn atomic_temp_path(remote_path: &str) -> String {
     }
 }
 
+/// Interactive 2FA / OTP (`keyboard-interactive`) challenge sent to the UI during SSH auth.
+#[derive(Debug, Clone)]
+pub struct AuthPromptChallenge {
+    pub host: String,
+    pub name: String,
+    pub instructions: String,
+    pub prompts: Vec<(String, bool)>,
+}
+
 /// Events emitted by the remote transport back to the terminal engine/UI.
 #[derive(Debug)]
 pub enum TransportEvent {
     HostKeyChallenge(HostKeyChallenge),
+    AuthPrompt(AuthPromptChallenge),
     Connected,
     Output(Vec<u8>),
     Notice(String),
@@ -271,6 +285,7 @@ pub enum TransportCommand {
 pub struct SshSessionHandle {
     cmd_tx: mpsc::UnboundedSender<TransportCommand>,
     host_key_decision: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    auth_prompt_decision: Arc<Mutex<Option<oneshot::Sender<Option<Vec<String>>>>>>,
 }
 
 impl SshSessionHandle {
@@ -466,24 +481,61 @@ impl SshSessionHandle {
         }
     }
 
+    pub fn respond_auth_prompt(&self, responses: Option<Vec<String>>) {
+        if let Ok(mut guard) = self.auth_prompt_decision.try_lock() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(responses);
+            }
+        }
+    }
+
     pub fn resume_foreground(&self) {
         let _ = self.cmd_tx.send(TransportCommand::ResumeForeground);
     }
 
     pub fn disconnect(&self) {
         self.approve_host_key(false);
+        self.respond_auth_prompt(None);
         let _ = self.cmd_tx.send(TransportCommand::Disconnect);
     }
 }
 
 pub use mosh::spawn_mosh_session;
 
-struct ClientHandler {
-    host: String,
-    port: u16,
-    known_fingerprint: Option<String>,
-    event_tx: Sender<TransportEvent>,
-    decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+pub(crate) fn extract_pubkey_fingerprint_and_type(
+    server_public_key: &PublicKeyOrCertificate,
+) -> (String, String) {
+    match server_public_key {
+        PublicKeyOrCertificate::PublicKey { key, .. } => (
+            key.fingerprint(ssh_key::HashAlg::Sha256).to_string(),
+            key.algorithm().as_str().to_string(),
+        ),
+        PublicKeyOrCertificate::Certificate(cert) => {
+            let pk = ssh_key::PublicKey::from(cert.public_key().clone());
+            (
+                pk.fingerprint(ssh_key::HashAlg::Sha256).to_string(),
+                format!("{}-cert", cert.algorithm().as_str()),
+            )
+        }
+    }
+}
+
+pub(crate) async fn tcp_connect_with_timeout(host: &str, port: u16) -> Result<TcpStream, String> {
+    let tcp = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| format!("TCP connect to {host}:{port} timed out after 12s"))?
+        .map_err(|e| format!("{e}"))?;
+    let _ = tcp.set_nodelay(true);
+    Ok(tcp)
+}
+
+pub(crate) struct ClientHandler {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) known_fingerprint: Option<String>,
+    pub(crate) event_tx: Sender<TransportEvent>,
+    pub(crate) decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    pub(crate) verified_fingerprint: Arc<Mutex<Option<String>>>,
 }
 
 impl client::Handler for ClientHandler {
@@ -491,15 +543,14 @@ impl client::Handler for ClientHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &ssh_key::PublicKey,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let fingerprint = server_public_key
-            .fingerprint(ssh_key::HashAlg::Sha256)
-            .to_string();
-        let key_type = server_public_key.algorithm().as_str().to_string();
+        let (fingerprint, key_type) = extract_pubkey_fingerprint_and_type(server_public_key);
 
         if let Some(expected) = &self.known_fingerprint {
             if expected == &fingerprint {
+                let mut vf = self.verified_fingerprint.lock().await;
+                *vf = Some(fingerprint);
                 return Ok(true);
             }
         }
@@ -515,12 +566,16 @@ impl client::Handler for ClientHandler {
                 host: self.host.clone(),
                 port: self.port,
                 key_type,
-                fingerprint,
+                fingerprint: fingerprint.clone(),
                 expected_fingerprint: self.known_fingerprint.clone(),
             }));
 
         match tokio::time::timeout(Duration::from_secs(120), rx).await {
-            Ok(Ok(true)) => Ok(true),
+            Ok(Ok(true)) => {
+                let mut vf = self.verified_fingerprint.lock().await;
+                *vf = Some(fingerprint);
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -534,10 +589,14 @@ pub fn spawn_ssh_session(
 ) -> SshSessionHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let host_key_decision = Arc::new(Mutex::new(None));
+    let auth_prompt_decision = Arc::new(Mutex::new(None));
     let decision_clone = host_key_decision.clone();
+    let auth_clone = auth_prompt_decision.clone();
 
     rt.spawn(async move {
-        if let Err(err) = run_ssh_loop(cfg, cmd_rx, event_tx.clone(), decision_clone).await {
+        if let Err(err) =
+            run_ssh_loop(cfg, cmd_rx, event_tx.clone(), decision_clone, auth_clone).await
+        {
             let _ = event_tx.send(TransportEvent::Closed(Some(err.to_string())));
         } else {
             let _ = event_tx.send(TransportEvent::Closed(None));
@@ -547,6 +606,7 @@ pub fn spawn_ssh_session(
     SshSessionHandle {
         cmd_tx,
         host_key_decision,
+        auth_prompt_decision,
     }
 }
 
@@ -725,7 +785,8 @@ pub(crate) async fn sftp_upload_text_with(
     })
 }
 
-/// Trust-known-host handler for background SFTP side-channel (used when active terminal is Mosh).
+/// Strictly verified known-host handler for background SFTP side-channel (Mosh UDP mode).
+/// NEVER blindly accepts unknown host keys: requires the TOFU-verified fingerprint from bootstrap.
 pub(crate) struct SftpSideChannelHandler {
     known_fingerprint: Option<String>,
 }
@@ -735,17 +796,13 @@ impl client::Handler for SftpSideChannelHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &ssh_key::PublicKey,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        if let Some(expected) = &self.known_fingerprint {
-            let fp = server_public_key
-                .fingerprint(ssh_key::HashAlg::Sha256)
-                .to_string();
-            Ok(&fp == expected)
-        } else {
-            // Host was already authenticated moments ago during Mosh SSH bootstrap
-            Ok(true)
-        }
+        let Some(expected) = &self.known_fingerprint else {
+            return Ok(false);
+        };
+        let (fp, _) = extract_pubkey_fingerprint_and_type(server_public_key);
+        Ok(&fp == expected)
     }
 }
 
@@ -815,10 +872,9 @@ pub(crate) async fn open_sftp_side_channel(
         keepalive_max: 6,
         ..Default::default()
     });
-    let tcp = TcpStream::connect((cfg.host.as_str(), cfg.port))
+    let tcp = tcp_connect_with_timeout(&cfg.host, cfg.port)
         .await
         .map_err(|e| format!("SFTP side-channel connect failed: {e}"))?;
-    let _ = tcp.set_nodelay(true);
     let handler = SftpSideChannelHandler {
         known_fingerprint: cfg.known_fingerprint.clone(),
     };
@@ -963,109 +1019,13 @@ pub(crate) async fn exec_command_with<H: client::Handler>(
     })
 }
 
-async fn run_ssh_loop(
-    cfg: SshConfig,
-    mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
-    event_tx: Sender<TransportEvent>,
-    decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+pub(crate) async fn authenticate_session<H: client::Handler>(
+    session: &mut client::Handle<H>,
+    cfg: &SshConfig,
+    event_tx: &Sender<TransportEvent>,
+    auth_prompt_slot: &Arc<Mutex<Option<oneshot::Sender<Option<Vec<String>>>>>>,
 ) -> Result<(), NetError> {
-    let client_cfg = Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(20)),
-        keepalive_max: 15,
-        ..Default::default()
-    });
-
-    let handler = ClientHandler {
-        host: cfg.host.clone(),
-        port: cfg.port,
-        known_fingerprint: cfg.known_fingerprint.clone(),
-        event_tx: event_tx.clone(),
-        decision_slot,
-    };
-
-    // Keep bastion jump session alive for the full lifetime of the tunneled target SSH session
-    let mut _jump_session_guard: Option<client::Handle<SftpSideChannelHandler>> = None;
-
-    let mut session = if let Some(jump_cfg) = cfg.jump_host.as_ref() {
-        let _ = event_tx.send(TransportEvent::Notice(format!(
-            "[ProxyJump] Tunneling via {}@{}:{} -> {}:{}...",
-            jump_cfg.username, jump_cfg.host, jump_cfg.port, cfg.host, cfg.port
-        )));
-        let jump_tcp = TcpStream::connect((jump_cfg.host.as_str(), jump_cfg.port))
-            .await
-            .map_err(|e| NetError::Connect(format!("jump host connect failed: {e}")))?;
-        let _ = jump_tcp.set_nodelay(true);
-        let jump_handler = SftpSideChannelHandler {
-            known_fingerprint: jump_cfg.known_fingerprint.clone(),
-        };
-        let mut jump_sess = client::connect_stream(client_cfg.clone(), jump_tcp, jump_handler)
-            .await
-            .map_err(|e| NetError::Connect(format!("jump host handshake failed: {e}")))?;
-        let jump_auth = match &jump_cfg.auth {
-            AuthMethod::Password(pass) => jump_sess
-                .authenticate_password(&jump_cfg.username, pass)
-                .await
-                .map_err(|e| NetError::Auth(format!("jump auth failed: {e}")))?,
-            AuthMethod::PrivateKeyFile { path, passphrase } => {
-                let key = load_secret_key(path, passphrase.as_deref())
-                    .map_err(|e| NetError::Auth(format!("jump key load failed: {e}")))?;
-                let hash_alg = jump_sess
-                    .best_supported_rsa_hash()
-                    .await
-                    .ok()
-                    .flatten()
-                    .flatten();
-                jump_sess
-                    .authenticate_publickey(
-                        &jump_cfg.username,
-                        PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
-                    )
-                    .await
-                    .map_err(|e| NetError::Auth(format!("jump key auth failed: {e}")))?
-            }
-            AuthMethod::PrivateKeyPem { pem, passphrase } => {
-                let key = decode_secret_key(pem, passphrase.as_deref())
-                    .map_err(|e| NetError::Auth(format!("jump PEM decode failed: {e}")))?;
-                let hash_alg = jump_sess
-                    .best_supported_rsa_hash()
-                    .await
-                    .ok()
-                    .flatten()
-                    .flatten();
-                jump_sess
-                    .authenticate_publickey(
-                        &jump_cfg.username,
-                        PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
-                    )
-                    .await
-                    .map_err(|e| NetError::Auth(format!("jump key auth failed: {e}")))?
-            }
-        };
-        if !matches!(jump_auth, AuthResult::Success) {
-            return Err(NetError::Auth("jump host rejected credentials".to_string()));
-        }
-        let tunnel_ch = jump_sess
-            .channel_open_direct_tcpip(cfg.host.clone(), cfg.port as u32, "127.0.0.1", 0)
-            .await
-            .map_err(|e| NetError::Connect(format!("jump direct-tcpip failed: {e}")))?;
-        let tunnel_stream = tunnel_ch.into_stream();
-        _jump_session_guard = Some(jump_sess);
-        client::connect_stream(client_cfg, tunnel_stream, handler)
-            .await
-            .map_err(|e| NetError::Connect(format!("target handshake via jump failed: {e}")))?
-    } else {
-        let addr = (cfg.host.as_str(), cfg.port);
-        let tcp = TcpStream::connect(addr)
-            .await
-            .map_err(|e| NetError::Connect(e.to_string()))?;
-        // Disable TCP Nagle's algorithm for instant interactive SSH keystroke delivery!
-        let _ = tcp.set_nodelay(true);
-        client::connect_stream(client_cfg, tcp, handler)
-            .await
-            .map_err(|e| NetError::Connect(e.to_string()))?
-    };
-
-    let auth_res = match &cfg.auth {
+    let mut auth_res = match &cfg.auth {
         AuthMethod::Password(pass) => session
             .authenticate_password(&cfg.username, pass)
             .await
@@ -1106,9 +1066,158 @@ async fn run_ssh_loop(
         }
     };
 
-    if !matches!(auth_res, AuthResult::Success) {
-        return Err(NetError::Auth("server rejected credentials".to_string()));
+    if matches!(auth_res, AuthResult::Success) {
+        return Ok(());
     }
+
+    // Attempt `keyboard-interactive` (handles PAM passwords AND 2FA/OTP bastion prompts!)
+    let mut kbd_resp = match session
+        .authenticate_keyboard_interactive_start(&cfg.username, None)
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return Err(NetError::Auth("server rejected credentials".to_string())),
+    };
+
+    let mut auto_used_password = false;
+    for _round in 0..6 {
+        match kbd_resp {
+            KeyboardInteractiveAuthResponse::Success => {
+                auth_res = AuthResult::Success;
+                break;
+            }
+            KeyboardInteractiveAuthResponse::Failure { .. } => {
+                return Err(NetError::Auth(
+                    "keyboard-interactive authentication rejected".to_string(),
+                ));
+            }
+            KeyboardInteractiveAuthResponse::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => {
+                let responses = if prompts.is_empty() {
+                    Vec::new()
+                } else if !auto_used_password
+                    && prompts.len() == 1
+                    && prompts[0].prompt.to_ascii_lowercase().contains("password")
+                    && matches!(&cfg.auth, AuthMethod::Password(p) if !p.is_empty())
+                {
+                    auto_used_password = true;
+                    if let AuthMethod::Password(p) = &cfg.auth {
+                        vec![p.clone()]
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    let ui_prompts: Vec<(String, bool)> = prompts
+                        .iter()
+                        .map(|p| (p.prompt.clone(), p.echo))
+                        .collect();
+                    let (tx, rx) = oneshot::channel();
+                    {
+                        let mut slot = auth_prompt_slot.lock().await;
+                        *slot = Some(tx);
+                    }
+                    let _ = event_tx.send(TransportEvent::AuthPrompt(AuthPromptChallenge {
+                        host: cfg.host.clone(),
+                        name,
+                        instructions,
+                        prompts: ui_prompts,
+                    }));
+                    match tokio::time::timeout(Duration::from_secs(120), rx).await {
+                        Ok(Ok(Some(answers))) => answers,
+                        _ => {
+                            return Err(NetError::Auth(
+                                "2FA / keyboard-interactive prompt cancelled or timed out"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                };
+                kbd_resp = session
+                    .authenticate_keyboard_interactive_respond(responses)
+                    .await
+                    .map_err(|e| NetError::Auth(format!("2FA respond failed: {e}")))?;
+            }
+        }
+    }
+
+    if matches!(auth_res, AuthResult::Success) {
+        Ok(())
+    } else {
+        Err(NetError::Auth("server rejected credentials".to_string()))
+    }
+}
+
+async fn run_ssh_loop(
+    cfg: SshConfig,
+    mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
+    event_tx: Sender<TransportEvent>,
+    decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    auth_prompt_slot: Arc<Mutex<Option<oneshot::Sender<Option<Vec<String>>>>>>,
+) -> Result<(), NetError> {
+    let client_cfg = Arc::new(client::Config {
+        keepalive_interval: Some(Duration::from_secs(20)),
+        keepalive_max: 15,
+        ..Default::default()
+    });
+
+    let target_verified_fp = Arc::new(Mutex::new(None));
+    let handler = ClientHandler {
+        host: cfg.host.clone(),
+        port: cfg.port,
+        known_fingerprint: cfg.known_fingerprint.clone(),
+        event_tx: event_tx.clone(),
+        decision_slot: decision_slot.clone(),
+        verified_fingerprint: target_verified_fp,
+    };
+
+    // Keep bastion jump session alive for the full lifetime of the tunneled target SSH session
+    let mut _jump_session_guard: Option<client::Handle<ClientHandler>> = None;
+
+    let mut session = if let Some(jump_cfg) = cfg.jump_host.as_ref() {
+        let _ = event_tx.send(TransportEvent::Notice(format!(
+            "[ProxyJump] Tunneling via {}@{}:{} -> {}:{}...",
+            jump_cfg.username, jump_cfg.host, jump_cfg.port, cfg.host, cfg.port
+        )));
+        let jump_tcp = tcp_connect_with_timeout(&jump_cfg.host, jump_cfg.port)
+            .await
+            .map_err(|e| NetError::Connect(format!("jump host connect failed: {e}")))?;
+        let jump_verified_fp = Arc::new(Mutex::new(None));
+        let jump_handler = ClientHandler {
+            host: jump_cfg.host.clone(),
+            port: jump_cfg.port,
+            known_fingerprint: jump_cfg.known_fingerprint.clone(),
+            event_tx: event_tx.clone(),
+            decision_slot: decision_slot.clone(),
+            verified_fingerprint: jump_verified_fp,
+        };
+        let mut jump_sess = client::connect_stream(client_cfg.clone(), jump_tcp, jump_handler)
+            .await
+            .map_err(|e| NetError::Connect(format!("jump host handshake failed: {e}")))?;
+        authenticate_session(&mut jump_sess, jump_cfg, &event_tx, &auth_prompt_slot)
+            .await
+            .map_err(|e| NetError::Auth(format!("jump {e}")))?;
+        let tunnel_ch = jump_sess
+            .channel_open_direct_tcpip(cfg.host.clone(), cfg.port as u32, "127.0.0.1", 0)
+            .await
+            .map_err(|e| NetError::Connect(format!("jump direct-tcpip failed: {e}")))?;
+        let tunnel_stream = tunnel_ch.into_stream();
+        _jump_session_guard = Some(jump_sess);
+        client::connect_stream(client_cfg, tunnel_stream, handler)
+            .await
+            .map_err(|e| NetError::Connect(format!("target handshake via jump failed: {e}")))?
+    } else {
+        let tcp = tcp_connect_with_timeout(&cfg.host, cfg.port)
+            .await
+            .map_err(NetError::Connect)?;
+        client::connect_stream(client_cfg, tcp, handler)
+            .await
+            .map_err(|e| NetError::Connect(e.to_string()))?
+    };
+
+    authenticate_session(&mut session, &cfg, &event_tx, &auth_prompt_slot).await?;
 
     let session = Arc::new(session);
     let sftp_slot: Arc<Mutex<Option<Arc<SftpSession>>>> = Arc::new(Mutex::new(None));

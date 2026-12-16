@@ -34,6 +34,11 @@ export interface CommandSnippet {
   command: string;
 }
 
+export interface KnownHostEntry {
+  hostKey: string;
+  fingerprint: string;
+}
+
 const PREF_NAME = 'ohmykitty_hosts_v1';
 const HOSTS_KEY = 'saved_hosts_json';
 const THEME_KEY = 'active_theme_name';
@@ -164,6 +169,28 @@ export class HostStore {
     map[`${host}:${port}`] = fingerprint;
     this.pref.putSync(KNOWN_HOSTS_KEY, JSON.stringify(map));
     this.pref.flush();
+  }
+
+  public listKnownHosts(): KnownHostEntry[] {
+    const map = this.loadKnownHostsMap();
+    const out: KnownHostEntry[] = [];
+    for (const key of Object.keys(map)) {
+      out.push({ hostKey: key, fingerprint: map[key] });
+    }
+    return out;
+  }
+
+  public removeKnownHost(hostKey: string): KnownHostEntry[] {
+    const map = this.loadKnownHostsMap();
+    const next: Record<string, string> = {};
+    for (const k of Object.keys(map)) {
+      if (k !== hostKey) {
+        next[k] = map[k];
+      }
+    }
+    this.pref.putSync(KNOWN_HOSTS_KEY, JSON.stringify(next));
+    this.pref.flush();
+    return this.listKnownHosts();
   }
 
   public listSnippets(): CommandSnippet[] {

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Terminal emulation state machine abstraction.
 //!
 //! MVP implements [`TerminalBackend`] via `alacritty_terminal`, with extension hooks

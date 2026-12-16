@@ -448,12 +448,14 @@ pub fn build_launch_ai_session_command(
     if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.push_str(&format!(" -c {}", shell_quote(dir)));
     }
-    // Run inside the user's login+interactive shell (`-lic`) so ~/.zshrc / ~/.bashrc / ~/.local/bin PATH is loaded;
-    // for Gemini / agy, prefer `agy` and gracefully fall back to `gemini`.
+    // Run inside the user's login+interactive shell (`-lic`) so ~/.zshrc / ~/.bashrc / ~/.local/bin PATH is loaded,
+    // AND inherit Linux desktop session D-Bus (`XDG_RUNTIME_DIR` + `DBUS_SESSION_BUS_ADDRESS`) so `agy` / CLI tools
+    // can seamlessly access Fedora's unlocked GNOME Keyring / KDE Wallet without re-prompting Google OAuth login!
+    let keyring_env = "export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; [ -S \"$XDG_RUNTIME_DIR/bus\" ] && [ -z \"$DBUS_SESSION_BUS_ADDRESS\" ] && export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"; ";
     let body = if allowed_cmd == "agy" || allowed_cmd == "gemini" {
-        "if command -v agy >/dev/null 2>&1; then agy; elif command -v gemini >/dev/null 2>&1; then gemini; else echo \"未找到 agy 或 gemini 命令\"; fi; exec ${SHELL:-bash} -l".to_string()
+        format!("{keyring_env}if command -v agy >/dev/null 2>&1; then agy; elif command -v gemini >/dev/null 2>&1; then gemini; else echo \"未找到 agy 或 gemini 命令\"; fi; exec ${{SHELL:-bash}} -l")
     } else {
-        format!("{allowed_cmd}; exec ${{SHELL:-bash}} -l")
+        format!("{keyring_env}{allowed_cmd}; exec ${{SHELL:-bash}} -l")
     };
     let launch_inner = format!("${{SHELL:-bash}} -lic {}", shell_quote(&body));
     cmd.push_str(&format!(" {}", shell_quote(&launch_inner)));

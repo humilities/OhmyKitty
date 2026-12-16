@@ -88,6 +88,7 @@ enum EngineMsg {
         jump_host: Option<Box<SshConfig>>,
     },
     ApproveHostKey(bool),
+    RespondAuthPrompt(Option<Vec<String>>),
     StartLocalForward {
         local_port: u16,
         remote_host: String,
@@ -2147,6 +2148,13 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
+                EngineMsg::RespondAuthPrompt(responses) => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            h.respond_auth_prompt(responses);
+                        }
+                    }
+                }
                 EngineMsg::StartLocalForward {
                     local_port,
                     remote_host,
@@ -3250,6 +3258,25 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                                             *guard = Some(ch);
                                         }
                                     }
+                                    TransportEvent::AuthPrompt(ap) => {
+                                        let mut prompts_json = String::new();
+                                        for (i, (text, echo)) in ap.prompts.iter().enumerate() {
+                                            if i > 0 {
+                                                prompts_json.push(',');
+                                            }
+                                            prompts_json.push_str(&format!(
+                                                "{{\"text\":\"{}\",\"echo\":{}}}",
+                                                json_escape(text),
+                                                echo
+                                            ));
+                                        }
+                                        push_host_event(format!(
+                                            "{{\"type\":\"auth_prompt\",\"host\":\"{}\",\"title\":\"{}\",\"body\":\"{}\",\"prompts\":[{prompts_json}]}}",
+                                            json_escape(&ap.host),
+                                            json_escape(&ap.name),
+                                            json_escape(&ap.instructions)
+                                        ));
+                                    }
                                     TransportEvent::Connected => {
                                         let was_reconn = pane.remote_ever_connected;
                                         let proto_id = if pane.remote_use_mosh { "mosh" } else { "ssh" };
@@ -4002,6 +4029,12 @@ pub fn stop_local_forward(id: u32) -> bool {
 #[napi]
 pub fn disconnect_ssh() {
     let _ = engine_tx().send(EngineMsg::DisconnectSsh);
+}
+
+/// Submit or cancel a `keyboard-interactive` (2FA / OTP) SSH authentication response.
+#[napi]
+pub fn respond_auth_prompt(responses: Option<Vec<String>>) {
+    let _ = engine_tx().send(EngineMsg::RespondAuthPrompt(responses));
 }
 
 /// Exit offline-hold state after disconnect and cleanly return the active pane to local shell.

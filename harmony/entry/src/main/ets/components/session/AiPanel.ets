@@ -70,6 +70,7 @@ export struct AiPanel {
   @State sessions: AiSessionItem[] = [];
   @State errorMsg: string = '';
   @State showHookGuide: boolean = false;
+  @State confirmKillSession: string = '';
 
   private readonly launchers: QuickLauncher[] = [
     { cmd: 'claude', label: 'Claude', color: '#FAB387' },
@@ -180,6 +181,36 @@ export struct AiPanel {
     }
   }
 
+  private detachTmuxClient(): void {
+    if (!this.isRemoteConnected) {
+      return;
+    }
+    // Send tmux detach prefix (`Ctrl-b d`) so ONLY the phone's tmux client detaches
+    // (never disconnects desktop clients), returning cleanly to plain Shell while AI stays alive!
+    ohmykitty.sendRawBytes([0x02, 0x64]);
+    this.onToast('已脱离 tmux 回到普通 Shell（AI 仍在后台运行）');
+  }
+
+  private killAiSession(sessionName: string): void {
+    if (this.confirmKillSession !== sessionName) {
+      this.confirmKillSession = sessionName;
+      return;
+    }
+    this.confirmKillSession = '';
+    try {
+      const raw = ohmykitty.tmuxKillSession(sessionName);
+      const res = JSON.parse(raw) as AiActionResponse;
+      if (res.ok) {
+        this.onToast(`已结束 AI 会话：${sessionName}`);
+        this.scanAiSessions();
+      } else {
+        this.errorMsg = res.error ?? '结束会话失败';
+      }
+    } catch (_) {
+      this.errorMsg = '结束会话异常';
+    }
+  }
+
   private statusLabel(st: AiSessionState): string {
     if (st === 'waiting_input') return '⏳ 等待输入';
     if (st === 'completed') return '✓ 疑似完成';
@@ -277,6 +308,15 @@ export struct AiPanel {
             .backgroundColor('#29241A')
             .border({ width: 1, color: '#52462E', radius: 8 })
             .onClick(() => this.onUploadImageToAi(this.activeCwd))
+
+          Button('脱离 tmux', { type: ButtonType.Normal, stateEffect: false })
+            .height(28)
+            .padding({ left: 8, right: 8 })
+            .fontSize(10)
+            .fontColor('#F38BA8')
+            .backgroundColor('#261A23')
+            .border({ width: 1, color: '#4A2B3A', radius: 8 })
+            .onClick(() => this.detachTmuxClient())
         }
       }
       .width('100%')
@@ -447,12 +487,24 @@ export struct AiPanel {
 
                     Button('Diff', { type: ButtonType.Normal, stateEffect: false })
                       .height(26)
-                      .padding({ left: 8, right: 8 })
+                      .padding({ left: 7, right: 7 })
                       .fontSize(10)
                       .fontColor('#F9E2AF')
                       .backgroundColor('#29241A')
                       .border({ width: 1, color: '#52462E', radius: 6 })
                       .onClick(() => this.onOpenGitDiff(item.cwd || this.activeCwd))
+
+                    Button(this.confirmKillSession === item.sessionName ? '确认' : '结束', {
+                      type: ButtonType.Normal,
+                      stateEffect: false
+                    })
+                      .height(26)
+                      .padding({ left: 7, right: 7 })
+                      .fontSize(10)
+                      .fontColor(this.confirmKillSession === item.sessionName ? '#11111B' : '#F38BA8')
+                      .backgroundColor(this.confirmKillSession === item.sessionName ? '#F38BA8' : '#261A23')
+                      .border({ width: 1, color: this.confirmKillSession === item.sessionName ? '#F38BA8' : '#4A2B3A', radius: 6 })
+                      .onClick(() => this.killAiSession(item.sessionName))
                   }
                   .width('100%')
                 }

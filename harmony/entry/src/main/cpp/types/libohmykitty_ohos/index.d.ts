@@ -99,6 +99,9 @@ export declare function pollHostKeyChallenge(): string
 /** Immediately refresh prompts & PTY dimensions across all panes in the active tab. */
 export declare function refreshSplitPanes(): void
 
+/** Submit or cancel a `keyboard-interactive` (2FA / OTP) SSH authentication response. */
+export declare function respondAuthPrompt(responses?: Array<string> | undefined | null): void
+
 export declare function respondHostKey(trusted: boolean): void
 
 /** Exit offline-hold state after disconnect and cleanly return the active pane to local shell. */
@@ -217,7 +220,8 @@ export declare function switchTab(tabId: number): void
 /**
   * Attach (or switch if already inside `$TMUX`) to a remote `tmux` session.
   * Applies desktop-window-size protection (`aggressive-resize on` + `window-size largest/latest`)
-  * over the side-channel before writing the attach command to the active PTY, and NEVER uses `-d`.
+  * over the side-channel, prefers side-channel `switch-client` when the phone is already attached
+  * (so we NEVER type shell commands into Codex/Claude/Neovim!), and NEVER uses `-d`.
   */
 export declare function tmuxAttachSession(name: string, readOnly: boolean, protectDesktopSize: boolean, windowIndex?: number | undefined | null): string
 
