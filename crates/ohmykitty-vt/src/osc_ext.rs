@@ -27,6 +27,143 @@ pub struct DetectedPath {
     pub col: Option<u32>,
 }
 
+/// Extended terminal entity detected on a tapped row (Sprint 4D).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DetectedEntity {
+    IpPort { ip: String, port: Option<u16> },
+    GitCommit(String),
+    ColorHex(String),
+    JsonSnippet(String),
+}
+
+/// Detect extended developer entities (`IP:Port`, `Git Commit SHA`, `#RRGGBB` color, or inline JSON)
+/// at character column `col` in a terminal row.
+pub fn detect_entity_at_col(row_str: &str, col: usize) -> Option<DetectedEntity> {
+    let chars: Vec<char> = row_str.chars().collect();
+    if chars.is_empty() || col >= chars.len() {
+        return None;
+    }
+
+    // 1. Check inline JSON object/array containing `col` on this row
+    if let Some(json_str) = extract_inline_json_at(&chars, col) {
+        return Some(DetectedEntity::JsonSnippet(json_str));
+    }
+
+    // 2. Locate whitespace-delimited token containing `col`
+    let mut idx = 0usize;
+    while idx < chars.len() {
+        while idx < chars.len() && chars[idx].is_whitespace() {
+            idx += 1;
+        }
+        let start = idx;
+        while idx < chars.len() && !chars[idx].is_whitespace() {
+            idx += 1;
+        }
+        if start <= col && col < idx {
+            let raw: String = chars[start..idx].iter().collect();
+            let tok = raw.trim_matches(|c: char| {
+                matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '<' | '>')
+            });
+            if tok.is_empty() {
+                return None;
+            }
+
+            // #RRGGBB color hex
+            if let Some(hex_body) = tok.strip_prefix('#') {
+                if (hex_body.len() == 6 || hex_body.len() == 8)
+                    && hex_body.chars().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Some(DetectedEntity::ColorHex(tok.to_uppercase()));
+                }
+            }
+
+            // IPv4 or IPv4:Port
+            let (ip_cand, port_opt) = match tok.rsplit_once(':') {
+                Some((h, p)) => match p.parse::<u16>() {
+                    Ok(port) if port > 0 => (h, Some(port)),
+                    _ => (tok, None),
+                },
+                None => (tok, None),
+            };
+            if is_valid_ipv4(ip_cand) {
+                return Some(DetectedEntity::IpPort {
+                    ip: ip_cand.to_string(),
+                    port: port_opt,
+                });
+            }
+
+            // Git Commit SHA (7..=40 lowercase hex chars, containing BOTH a digit and a-f to avoid plain words/numbers)
+            if (7..=40).contains(&tok.len())
+                && tok.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+                && tok.chars().any(|c| c.is_ascii_digit())
+                && tok.chars().any(|c| matches!(c, 'a'..='f'))
+            {
+                return Some(DetectedEntity::GitCommit(tok.to_string()));
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn is_valid_ipv4(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok())
+}
+
+fn extract_inline_json_at(chars: &[char], col: usize) -> Option<String> {
+    // Scan left for '{' or '[' and match balanced closing delimiter enclosing `col`
+    let mut left = col;
+    loop {
+        let open = chars[left];
+        if open == '{' || open == '[' {
+            let close = if open == '{' { '}' } else { ']' };
+            let mut depth = 0i32;
+            let mut in_str = false;
+            let mut escape = false;
+            for (i, &c) in chars.iter().enumerate().skip(left) {
+                if in_str {
+                    if escape {
+                        escape = false;
+                    } else if c == '\\' {
+                        escape = true;
+                    } else if c == '"' {
+                        in_str = false;
+                    }
+                    continue;
+                }
+                if c == '"' {
+                    in_str = true;
+                } else if c == open {
+                    depth += 1;
+                } else if c == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        if i >= col {
+                            let s: String = chars[left..=i].iter().collect();
+                            // Must look like actual JSON (contains ':' for objects or quotes for arrays)
+                            if (open == '{' && s.contains(':'))
+                                || (open == '[' && s.contains('"'))
+                            {
+                                return Some(s);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if left == 0 {
+            break;
+        }
+        left -= 1;
+    }
+    None
+}
+
 /// Detect if a URL points to a remote loopback dev server (`localhost:PORT`, `127.0.0.1:PORT`,
 /// `0.0.0.0:PORT`, or `[::1]:PORT`), returning `(port, path_and_query)` for 1-tap `-L` preview.
 pub fn parse_local_dev_url(url: &str) -> Option<(u16, String)> {
@@ -573,5 +710,28 @@ mod tests {
             Some((4321, "/".to_string()))
         );
         assert_eq!(parse_local_dev_url("https://github.com/humilities/OhmyKitty"), None);
+    }
+
+    #[test]
+    fn detects_ip_port_git_commit_color_hex_and_inline_json() {
+        assert_eq!(
+            detect_entity_at_col("Connected to 192.168.43.7:2222 ok", 16),
+            Some(DetectedEntity::IpPort {
+                ip: "192.168.43.7".to_string(),
+                port: Some(2222)
+            })
+        );
+        assert_eq!(
+            detect_entity_at_col("commit 02aa119 feat: sprint 4c", 9),
+            Some(DetectedEntity::GitCommit("02aa119".to_string()))
+        );
+        assert_eq!(
+            detect_entity_at_col("accent = #89b4fa;", 11),
+            Some(DetectedEntity::ColorHex("#89B4FA".to_string()))
+        );
+        assert_eq!(
+            detect_entity_at_col("RESP {\"ok\":true,\"count\":3} done", 12),
+            Some(DetectedEntity::JsonSnippet("{\"ok\":true,\"count\":3}".to_string()))
+        );
     }
 }

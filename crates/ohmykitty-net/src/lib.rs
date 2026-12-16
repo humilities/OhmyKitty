@@ -4,6 +4,7 @@
 //! and lazy SFTP subsystem directory listing / preview / download / upload.
 
 pub mod ai;
+pub mod monitor;
 pub mod mosh;
 pub mod tmux;
 
@@ -87,6 +88,8 @@ pub struct SshConfig {
     pub rows: u32,
     /// Previously trusted `SHA256:...` host key fingerprint from `known_hosts` (if any).
     pub known_fingerprint: Option<String>,
+    /// Optional bastion / jump host (`ProxyJump -J`) to tunnel through before connecting to `host:port`.
+    pub jump_host: Option<Box<SshConfig>>,
 }
 
 /// Host key verification challenge sent to the UI when connecting to an unknown or changed host.
@@ -980,15 +983,87 @@ async fn run_ssh_loop(
         decision_slot,
     };
 
-    let addr = (cfg.host.as_str(), cfg.port);
-    let tcp = TcpStream::connect(addr)
-        .await
-        .map_err(|e| NetError::Connect(e.to_string()))?;
-    // Disable TCP Nagle's algorithm for instant interactive SSH keystroke delivery!
-    let _ = tcp.set_nodelay(true);
-    let mut session = client::connect_stream(client_cfg, tcp, handler)
-        .await
-        .map_err(|e| NetError::Connect(e.to_string()))?;
+    // Keep bastion jump session alive for the full lifetime of the tunneled target SSH session
+    let mut _jump_session_guard: Option<client::Handle<SftpSideChannelHandler>> = None;
+
+    let mut session = if let Some(jump_cfg) = cfg.jump_host.as_ref() {
+        let _ = event_tx.send(TransportEvent::Notice(format!(
+            "[ProxyJump] Tunneling via {}@{}:{} -> {}:{}...",
+            jump_cfg.username, jump_cfg.host, jump_cfg.port, cfg.host, cfg.port
+        )));
+        let jump_tcp = TcpStream::connect((jump_cfg.host.as_str(), jump_cfg.port))
+            .await
+            .map_err(|e| NetError::Connect(format!("jump host connect failed: {e}")))?;
+        let _ = jump_tcp.set_nodelay(true);
+        let jump_handler = SftpSideChannelHandler {
+            known_fingerprint: jump_cfg.known_fingerprint.clone(),
+        };
+        let mut jump_sess = client::connect_stream(client_cfg.clone(), jump_tcp, jump_handler)
+            .await
+            .map_err(|e| NetError::Connect(format!("jump host handshake failed: {e}")))?;
+        let jump_auth = match &jump_cfg.auth {
+            AuthMethod::Password(pass) => jump_sess
+                .authenticate_password(&jump_cfg.username, pass)
+                .await
+                .map_err(|e| NetError::Auth(format!("jump auth failed: {e}")))?,
+            AuthMethod::PrivateKeyFile { path, passphrase } => {
+                let key = load_secret_key(path, passphrase.as_deref())
+                    .map_err(|e| NetError::Auth(format!("jump key load failed: {e}")))?;
+                let hash_alg = jump_sess
+                    .best_supported_rsa_hash()
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten();
+                jump_sess
+                    .authenticate_publickey(
+                        &jump_cfg.username,
+                        PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
+                    )
+                    .await
+                    .map_err(|e| NetError::Auth(format!("jump key auth failed: {e}")))?
+            }
+            AuthMethod::PrivateKeyPem { pem, passphrase } => {
+                let key = decode_secret_key(pem, passphrase.as_deref())
+                    .map_err(|e| NetError::Auth(format!("jump PEM decode failed: {e}")))?;
+                let hash_alg = jump_sess
+                    .best_supported_rsa_hash()
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten();
+                jump_sess
+                    .authenticate_publickey(
+                        &jump_cfg.username,
+                        PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
+                    )
+                    .await
+                    .map_err(|e| NetError::Auth(format!("jump key auth failed: {e}")))?
+            }
+        };
+        if !matches!(jump_auth, AuthResult::Success) {
+            return Err(NetError::Auth("jump host rejected credentials".to_string()));
+        }
+        let tunnel_ch = jump_sess
+            .channel_open_direct_tcpip(cfg.host.clone(), cfg.port as u32, "127.0.0.1", 0)
+            .await
+            .map_err(|e| NetError::Connect(format!("jump direct-tcpip failed: {e}")))?;
+        let tunnel_stream = tunnel_ch.into_stream();
+        _jump_session_guard = Some(jump_sess);
+        client::connect_stream(client_cfg, tunnel_stream, handler)
+            .await
+            .map_err(|e| NetError::Connect(format!("target handshake via jump failed: {e}")))?
+    } else {
+        let addr = (cfg.host.as_str(), cfg.port);
+        let tcp = TcpStream::connect(addr)
+            .await
+            .map_err(|e| NetError::Connect(e.to_string()))?;
+        // Disable TCP Nagle's algorithm for instant interactive SSH keystroke delivery!
+        let _ = tcp.set_nodelay(true);
+        client::connect_stream(client_cfg, tcp, handler)
+            .await
+            .map_err(|e| NetError::Connect(e.to_string()))?
+    };
 
     let auth_res = match &cfg.auth {
         AuthMethod::Password(pass) => session

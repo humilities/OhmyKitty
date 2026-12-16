@@ -113,6 +113,15 @@ export struct CommandPalette {
       payload: 'open_forward'
     });
     items.push({
+      id: 'act_monitor',
+      category: '运维',
+      title: '查看服务器状态监控（CPU / RAM / GPU）',
+      subtitle: '轻量只读采集远端负载、内存、磁盘与显存',
+      accent: '#94E2D5',
+      kind: 'action',
+      payload: 'open_server_monitor'
+    });
+    items.push({
       id: 'act_split_h',
       category: '分屏',
       title: '左右分屏（Horizontal Split）',

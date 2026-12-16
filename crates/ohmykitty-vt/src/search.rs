@@ -220,3 +220,67 @@ pub(crate) fn scan_term_matches<T>(
 
     matches
 }
+
+/// Extract up to `max_lines` matching logical lines (newest-last) for Log Filter View (Sprint 4D).
+pub(crate) fn extract_matching_lines<T>(
+    term: &Term<T>,
+    query: &str,
+    use_regex: bool,
+    case_sensitive: bool,
+    max_lines: usize,
+) -> Result<Vec<String>, String> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let matcher = compile_matcher(query, use_regex, case_sensitive)?;
+    let grid = term.grid();
+    let cols = grid.columns();
+    let screen_lines = grid.screen_lines() as i32;
+    let history_size = grid.history_size() as i32;
+    if cols == 0 || screen_lines <= 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut matched: Vec<String> = Vec::new();
+    let mut line_i = -history_size;
+    while line_i < screen_lines {
+        let mut logical_text = String::new();
+        loop {
+            let row = &grid[Line(line_i)];
+            let mut last_non_space = 0usize;
+            for col in 0..cols {
+                let cell = &row[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                if cell.c != ' ' && cell.c != '\0' {
+                    last_non_space = col + 1;
+                }
+            }
+            let wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+            let limit = if wrapped { cols } else { last_non_space };
+            for col in 0..limit {
+                let cell = &row[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let ch = if cell.c == '\0' { ' ' } else { cell.c };
+                logical_text.push(ch);
+            }
+            line_i += 1;
+            if !wrapped || line_i >= screen_lines {
+                break;
+            }
+        }
+        let trimmed = logical_text.trim_end();
+        if !trimmed.is_empty() && matcher.is_match(trimmed) {
+            matched.push(trimmed.to_string());
+        }
+    }
+
+    if matched.len() > max_lines {
+        let skip = matched.len() - max_lines;
+        matched.drain(0..skip);
+    }
+    Ok(matched)
+}

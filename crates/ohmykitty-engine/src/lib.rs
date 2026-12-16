@@ -3,15 +3,15 @@
 pub use ohmykitty_net::{
     AuthMethod, ExecOutput, HostKeyChallenge, PortForwardInfo, SftpDirListing, SftpEntry,
     SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent, ai,
-    classify_disconnect_reason, spawn_mosh_session, spawn_ssh_session, tmux,
+    classify_disconnect_reason, monitor, spawn_mosh_session, spawn_ssh_session, tmux,
 };
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
 pub use ohmykitty_vt::{
-    AlacrittyBackend, ColorPalette, CompileError, DetectedPath, GridSnapshot, InlineImage,
-    KeyModifiers, OmkOp, OmkProgram, OscExtensionEvent, Rgb, SearchHighlightSpan, SearchSummary,
-    SelectionRange, TerminalBackend, TerminalSize, compile_omk, detect_path_at_col,
-    encode_key_csi_u, encode_paste_bytes, encode_special_key, parse_local_dev_url,
-    resolve_remote_path,
+    AlacrittyBackend, ColorPalette, CompileError, DetectedEntity, DetectedPath, GridSnapshot,
+    InlineImage, KeyModifiers, OmkOp, OmkProgram, OscExtensionEvent, Rgb, SearchHighlightSpan,
+    SearchSummary, SelectionRange, TerminalBackend, TerminalSize, compile_omk,
+    detect_entity_at_col, detect_path_at_col, encode_key_csi_u, encode_paste_bytes,
+    encode_special_key, parse_local_dev_url, resolve_remote_path,
 };
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -96,6 +96,17 @@ impl SessionEngine {
 
     pub fn search_state_info(&self) -> (bool, String, bool, bool, SearchSummary) {
         self.vt.search_state_info()
+    }
+
+    pub fn search_matching_lines(
+        &self,
+        query: &str,
+        use_regex: bool,
+        case_sensitive: bool,
+        max_lines: usize,
+    ) -> Result<Vec<String>, String> {
+        self.vt
+            .search_matching_lines(query, use_regex, case_sensitive, max_lines)
     }
 
     pub fn unread_output_lines(&self) -> usize {

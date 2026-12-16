@@ -13,6 +13,8 @@ export struct TerminalSearchBar {
 
   onSearch: (query: string, useRegex: boolean, caseSensitive: boolean) => void = () => {};
   onStep: (forward: boolean) => void = () => {};
+  onJumpLatestError: () => void = () => {};
+  onOpenFilterView: (query: string, useRegex: boolean, caseSensitive: boolean) => void = () => {};
   onClose: () => void = () => {};
 
   aboutToAppear(): void {
@@ -139,6 +141,28 @@ export struct TerminalSearchBar {
           .onClick(() => {
             const nextRegex = !this.useRegex;
             this.onSearch(this.localQuery, nextRegex, this.caseSensitive);
+          })
+
+        Button('最近错误', { type: ButtonType.Normal, stateEffect: false })
+          .height(22)
+          .padding({ left: 7, right: 7 })
+          .fontSize(10)
+          .fontColor('#F38BA8')
+          .backgroundColor('#2B1A22')
+          .border({ width: 1, color: '#5A2D3D', radius: 6 })
+          .onClick(() => this.onJumpLatestError())
+
+        Button('过滤', { type: ButtonType.Normal, stateEffect: false })
+          .height(22)
+          .padding({ left: 7, right: 7 })
+          .fontSize(10)
+          .fontColor(this.localQuery.length > 0 ? '#94E2D5' : '#6C7086')
+          .backgroundColor('#182428')
+          .border({ width: 1, color: this.localQuery.length > 0 ? '#325259' : '#2A2C3E', radius: 6 })
+          .onClick(() => {
+            if (this.localQuery.trim().length > 0) {
+              this.onOpenFilterView(this.localQuery, this.useRegex, this.caseSensitive);
+            }
           })
 
         if (this.errorText.length > 0) {

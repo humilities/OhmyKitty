@@ -38,6 +38,8 @@ import { GitDiffModal } from '../components/session/GitDiffModal';
 import { HostManagerPanel } from '../components/session/HostManagerPanel';
 import { CommandPalette, PaletteAction } from '../components/session/CommandPalette';
 import { PortForwardPanel } from '../components/session/PortForwardPanel';
+import { ServerMonitorModal } from '../components/session/ServerMonitorModal';
+import { SnippetsPanel } from '../components/session/SnippetsPanel';
 import { FileBrowser } from '../components/sftp/FileBrowser';
 import { FileEditor, SftpDocKind } from '../components/sftp/FileEditor';
 import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
@@ -97,13 +99,23 @@ interface HostBridgeEvent {
 }
 
 interface DetectedTargetResponse {
-  kind: 'url' | 'dev_url' | 'path';
+  kind: 'url' | 'dev_url' | 'path' | 'ip_port' | 'git_commit' | 'color_hex' | 'json';
   url?: string;
+  ip?: string;
   port?: number;
   path?: string;
   resolvedPath?: string;
   line?: number;
   col?: number;
+  sha?: string;
+  hex?: string;
+  raw?: string;
+}
+
+interface SearchFilterResponse {
+  ok: boolean;
+  lines?: string[];
+  error?: string;
 }
 
 interface SftpOpResponse {
@@ -275,11 +287,13 @@ struct Index {
   @State activeCwd: string = '';
   @State pendingPathTarget: DetectedTargetResponse | null = null;
   @State pendingDevUrl: DetectedTargetResponse | null = null;
+  @State pendingEntityTarget: DetectedTargetResponse | null = null;
+  @State lastSelectedText: string = '';
+  @State showServerMonitor: boolean = false;
+  @State showFilteredLogs: boolean = false;
+  @State filteredLogLines: string[] = [];
+  @State filteredLogQuery: string = '';
   @State showOnboarding: boolean = false;
-
-  // Snippet form state
-  @State newSnippetLabel: string = '';
-  @State newSnippetCmd: string = '';
 
   // Custom kitty.conf importer modal state
   @State showKittyConfModal: boolean = false;
@@ -1251,6 +1265,59 @@ struct Index {
     ohmykitty.closeSearch();
   }
 
+  private jumpToLatestError(): void {
+    const errRegex = '(error|panic|fatal|exception|failed|traceback)';
+    this.runScrollbackSearch(errRegex, true, false);
+    if (this.searchTotal === 0) {
+      this.showToast('回滚缓冲中未检测到错误日志');
+    } else {
+      this.showToast(`已定位最新错误（共 ${this.searchTotal} 处）`);
+    }
+  }
+
+  private openFilteredLogView(query: string, useRegex: boolean, caseSensitive: boolean): void {
+    try {
+      const raw = ohmykitty.searchFilterLines(query, useRegex, caseSensitive);
+      const res = JSON.parse(raw) as SearchFilterResponse;
+      if (!res.ok) {
+        this.showToast(res.error ?? '过滤日志失败');
+        return;
+      }
+      this.filteredLogLines = Array.isArray(res.lines) ? res.lines : [];
+      this.filteredLogQuery = query;
+      this.showFilteredLogs = true;
+      this.hideKeyboard();
+    } catch (_) {
+      this.showToast('过滤日志异常');
+    }
+  }
+
+  private openServerMonitor(): void {
+    if (this.activeConnState !== 'connected') {
+      this.showToast('请先连接 SSH 或 Mosh 主机后再查看服务器状态');
+      return;
+    }
+    this.showConnectBar = false;
+    this.showCommandPalette = false;
+    this.hideKeyboard();
+    this.showServerMonitor = true;
+  }
+
+  private prettyJson(raw: string): string {
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2);
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  private sendSelectedToOtherPane(text: string): void {
+    const targetPane = this.activePaneIdx === 0 ? 1 : 0;
+    const ok = InputRouter.sendEditorContent(this.activeTabId, targetPane, text, false, true);
+    this.lastSelectedText = '';
+    this.showToast(ok ? `已发送到窗格 #${targetPane + 1}` : '目标窗格不可用');
+  }
+
   private onCreateTab(): void {
     this.stopKeyRepeat();
     this.clearTempModifiers();
@@ -1673,6 +1740,12 @@ struct Index {
       return;
     }
     if (act.kind === 'snippet') {
+      if (/\{\{\s*[a-zA-Z0-9_\u4e00-\u9fa5-]+(?:=[^}]*)?\s*\}\}/.test(act.payload)) {
+        this.drawerTab = 'snippets';
+        this.showConnectBar = true;
+        this.showToast('请在「片段」页填写参数后执行');
+        return;
+      }
       ohmykitty.sendInput(act.payload);
       this.showToast(`已执行：${act.title}`);
       return;
@@ -1702,6 +1775,9 @@ struct Index {
         this.drawerTab = 'forward';
         this.showConnectBar = true;
         this.fwdRefreshSeq += 1;
+        break;
+      case 'open_server_monitor':
+        this.openServerMonitor();
         break;
       case 'open_editor':
         this.openCommandEditor('', 'prompt');
@@ -2081,6 +2157,48 @@ struct Index {
     }, 320);
   }
 
+  private async dispatchSshOrMoshConnect(profile: HostProfile, secret: string): Promise<void> {
+    const knownFp = this.hostStore ? this.hostStore.getKnownFingerprint(profile.host, profile.port) : '';
+    const useMosh = profile.protocol === 'mosh';
+    if (!useMosh && profile.jumpHostId) {
+      const jump = this.savedHosts.find((h) => h.id === profile.jumpHostId);
+      if (jump) {
+        const jumpSecret = jump.encryptedSecret.length > 0
+          ? await KeyVault.decryptSecret(jump.encryptedSecret)
+          : '';
+        const jumpFp = this.hostStore ? this.hostStore.getKnownFingerprint(jump.host, jump.port) : '';
+        ohmykitty.connectSshViaJump(
+          profile.host,
+          profile.port,
+          profile.username,
+          secret,
+          profile.authType === 'key',
+          knownFp || undefined,
+          jump.host,
+          jump.port,
+          jump.username,
+          jumpSecret,
+          jump.authType === 'key',
+          jumpFp || undefined
+        );
+        return;
+      }
+    }
+    if (profile.authType === 'key') {
+      if (useMosh) {
+        ohmykitty.connectMoshWithKey(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+      } else {
+        ohmykitty.connectSshWithKey(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+      }
+    } else {
+      if (useMosh) {
+        ohmykitty.connectMosh(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+      } else {
+        ohmykitty.connectSsh(profile.host, profile.port, profile.username, secret, knownFp || undefined);
+      }
+    }
+  }
+
   private async connectSavedHost(profile: HostProfile): Promise<void> {
     if (this.biometricLock) {
       this.statusNotice = 'Verifying Face / Fingerprint...';
@@ -2093,22 +2211,11 @@ struct Index {
 
     this.statusNotice = 'Unlocking HUKS vault...';
     try {
-      const secret = await KeyVault.decryptSecret(profile.encryptedSecret);
-      const knownFp = this.hostStore ? this.hostStore.getKnownFingerprint(profile.host, profile.port) : '';
+      const secret = profile.encryptedSecret.length > 0
+        ? await KeyVault.decryptSecret(profile.encryptedSecret)
+        : '';
       const useMosh = profile.protocol === 'mosh';
-      if (profile.authType === 'key') {
-        if (useMosh) {
-          ohmykitty.connectMoshWithKey(profile.host, profile.port, profile.username, secret, knownFp || undefined);
-        } else {
-          ohmykitty.connectSshWithKey(profile.host, profile.port, profile.username, secret, knownFp || undefined);
-        }
-      } else {
-        if (useMosh) {
-          ohmykitty.connectMosh(profile.host, profile.port, profile.username, secret, knownFp || undefined);
-        } else {
-          ohmykitty.connectSsh(profile.host, profile.port, profile.username, secret, knownFp || undefined);
-        }
-      }
+      await this.dispatchSshOrMoshConnect(profile, secret);
       const env: HostEnv = profile.env ?? 'default';
       this.userManualDisconnect = false;
       this.stopReconnectTimer();
@@ -2142,20 +2249,12 @@ struct Index {
       await this.connectSavedHost(profile);
       return;
     }
-    const knownFp = this.hostStore ? this.hostStore.getKnownFingerprint(profile.host, profile.port) : '';
     const useMosh = profile.protocol === 'mosh';
-    if (profile.authType === 'key') {
-      if (useMosh) {
-        ohmykitty.connectMoshWithKey(profile.host, profile.port, profile.username, rawSecretOverride, knownFp || undefined);
-      } else {
-        ohmykitty.connectSshWithKey(profile.host, profile.port, profile.username, rawSecretOverride, knownFp || undefined);
-      }
-    } else {
-      if (useMosh) {
-        ohmykitty.connectMosh(profile.host, profile.port, profile.username, rawSecretOverride, knownFp || undefined);
-      } else {
-        ohmykitty.connectSsh(profile.host, profile.port, profile.username, rawSecretOverride, knownFp || undefined);
-      }
+    try {
+      await this.dispatchSshOrMoshConnect(profile, rawSecretOverride);
+    } catch (err) {
+      this.statusNotice = `连接初始化失败: ${JSON.stringify(err)}`;
+      return;
     }
     const env: HostEnv = profile.env ?? 'default';
     this.userManualDisconnect = false;
@@ -2173,6 +2272,18 @@ struct Index {
     if (this.hostStore) {
       this.savedHosts = this.hostStore.remove(id);
       this.showToast('已删除主机配置');
+    }
+  }
+
+  private toggleHostPin(id: string): void {
+    if (this.hostStore) {
+      this.savedHosts = this.hostStore.toggleHostPin(id);
+    }
+  }
+
+  private importHostsFromConfig(profiles: HostProfile[]): void {
+    if (this.hostStore) {
+      this.savedHosts = this.hostStore.upsertMany(profiles);
     }
   }
 
@@ -2275,7 +2386,8 @@ struct Index {
                     const selected = ohmykitty.finishSelection();
                     this.isSelecting = false;
                     if (selected.length > 0) {
-                      this.copyTextToClipboard(selected, `Copied ${selected.length} chars`);
+                      this.lastSelectedText = selected;
+                      this.copyTextToClipboard(selected, `已复制 ${selected.length} 字符（可点下方操作栏）`);
                     }
                   }
                 }),
@@ -2296,7 +2408,8 @@ struct Index {
                     const selected = ohmykitty.finishSelection();
                     this.isSelecting = false;
                     if (selected.length > 0) {
-                      this.copyTextToClipboard(selected, `Copied ${selected.length} chars`);
+                      this.lastSelectedText = selected;
+                      this.copyTextToClipboard(selected, `已复制 ${selected.length} 字符（可点下方操作栏）`);
                     }
                   }
                 })
@@ -2323,6 +2436,16 @@ struct Index {
                       }
                       if (target.kind === 'path' && target.path) {
                         this.pendingPathTarget = target;
+                        this.hideKeyboard();
+                        return;
+                      }
+                      if (
+                        target.kind === 'ip_port' ||
+                        target.kind === 'git_commit' ||
+                        target.kind === 'color_hex' ||
+                        target.kind === 'json'
+                      ) {
+                        this.pendingEntityTarget = target;
                         this.hideKeyboard();
                         return;
                       }
@@ -2590,6 +2713,12 @@ struct Index {
           },
           onStep: (forward: boolean) => {
             this.stepScrollbackSearch(forward);
+          },
+          onJumpLatestError: () => {
+            this.jumpToLatestError();
+          },
+          onOpenFilterView: (q: string, rx: boolean, cs: boolean) => {
+            this.openFilteredLogView(q, rx, cs);
           },
           onClose: () => {
             this.dismissSearchBar();
@@ -2887,6 +3016,18 @@ struct Index {
                   this.drawerTab = 'sftp';
                   this.loadSftpDir(this.activeCwd);
                 })
+            }
+
+            if (this.activeConnState === 'connected') {
+              Button('📊', { type: ButtonType.Normal, stateEffect: false })
+                .height(26)
+                .width(28)
+                .padding(0)
+                .fontSize(12)
+                .fontColor('#94E2D5')
+                .backgroundColor('#18292E')
+                .border({ width: 1, color: '#2F555D', radius: 7 })
+                .onClick(() => this.openServerMonitor())
             }
 
             if (this.activeTab()?.lastHost) {
@@ -3206,6 +3347,8 @@ struct Index {
                 this.handleSaveHostProfile(profile, connectNow, rawSecretOverride);
               },
               onDeleteHost: (id: string) => this.deleteHost(id),
+              onTogglePin: (id: string) => this.toggleHostPin(id),
+              onImportHosts: (profiles: HostProfile[]) => this.importHostsFromConfig(profiles),
               onStatusMessage: (msg: string) => {
                 this.statusNotice = msg;
               }
@@ -3317,106 +3460,30 @@ struct Index {
             })
           }
 
-          // TAB 3: SNIPPETS
+          // TAB 4: SNIPPETS (Sprint 4D: Parameterized Templates {{var=default}})
           if (this.drawerTab === 'snippets') {
-            Column({ space: 8 }) {
-              Scroll() {
-                Column({ space: 6 }) {
-                  ForEach(this.snippets, (s: CommandSnippet) => {
-                    Row({ space: 8 }) {
-                      Column({ space: 2 }) {
-                        Text(s.label)
-                          .fontColor('#E2E8F8')
-                          .fontSize(12)
-                          .fontWeight(FontWeight.Medium)
-                        Text(s.command.trim())
-                          .fontColor('#7F849C')
-                          .fontSize(11)
-                          .fontFamily('monospace')
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      }
-                      .alignItems(HorizontalAlign.Start)
-                      .layoutWeight(1)
-
-                      Button($r('app.string.snip_run'), { type: ButtonType.Normal })
-                        .height(26)
-                        .padding({ left: 10, right: 10 })
-                        .fontSize(11)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor('#11111B')
-                        .backgroundColor('#89B4FA')
-                        .borderRadius(7)
-                        .onClick(() => {
-                          ohmykitty.sendInput(s.command);
-                          this.showConnectBar = false;
-                        })
-
-                      Button('✕', { type: ButtonType.Normal, stateEffect: false })
-                        .height(26)
-                        .width(26)
-                        .padding(0)
-                        .fontSize(11)
-                        .fontColor('#9399B2')
-                        .backgroundColor('#161724')
-                        .border({ width: 1, color: '#2A2C3E', radius: 7 })
-                        .onClick(() => {
-                          if (this.hostStore) {
-                            this.snippets = this.hostStore.removeSnippet(s.id);
-                          }
-                        })
-                    }
-                    .width('100%')
-                    .padding(8)
-                    .backgroundColor('#161724')
-                    .border({ width: 1, color: '#26283A', radius: 8 })
-                  })
+            SnippetsPanel({
+              snippets: this.snippets,
+              onRunCommand: (cmd: string, appendEnter: boolean) => {
+                const payload = appendEnter ? (cmd.endsWith('\r') ? cmd : `${cmd}\r`) : cmd.replace(/[\r\n]+$/g, '');
+                ohmykitty.sendInput(payload);
+                this.showConnectBar = false;
+              },
+              onAddSnippet: (label: string, cmd: string) => {
+                if (this.hostStore) {
+                  this.snippets = this.hostStore.addSnippet(label, cmd);
+                  this.showToast('已保存命令片段');
                 }
+              },
+              onRemoveSnippet: (id: string) => {
+                if (this.hostStore) {
+                  this.snippets = this.hostStore.removeSnippet(id);
+                }
+              },
+              onStatusMessage: (msg: string) => {
+                this.statusNotice = msg;
               }
-              .constraintSize({ maxHeight: 160 })
-
-              Row({ space: 6 }) {
-                TextInput({ placeholder: '名称', text: this.newSnippetLabel })
-                  .layoutWeight(1)
-                  .height(34)
-                  .fontSize(12)
-                  .fontColor('#E2E8F8')
-                  .placeholderColor('#6C7086')
-                  .backgroundColor('#161724')
-                  .border({ width: 1, color: '#2A2C3E', radius: 8 })
-                  .onChange((v) => { this.newSnippetLabel = v; })
-
-                TextInput({ placeholder: '命令内容', text: this.newSnippetCmd })
-                  .layoutWeight(2)
-                  .height(34)
-                  .fontSize(12)
-                  .fontColor('#E2E8F8')
-                  .placeholderColor('#6C7086')
-                  .backgroundColor('#161724')
-                  .border({ width: 1, color: '#2A2C3E', radius: 8 })
-                  .onChange((v) => { this.newSnippetCmd = v; })
-
-                Button($r('app.string.snip_add'), { type: ButtonType.Normal })
-                  .height(34)
-                  .padding({ left: 10, right: 10 })
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#11111B')
-                  .backgroundColor('#89B4FA')
-                  .borderRadius(8)
-                  .onClick(() => {
-                    if (this.newSnippetCmd.trim().length > 0 && this.hostStore) {
-                      this.snippets = this.hostStore.addSnippet(this.newSnippetLabel, this.newSnippetCmd);
-                      this.newSnippetLabel = '';
-                      this.newSnippetCmd = '';
-                    }
-                  })
-              }
-            }
-            .width('100%')
-            .padding(10)
-            .backgroundColor('#1B1C2A')
-            .border({ width: 1, color: '#282A3D', radius: 12 })
+            })
           }
 
           // TAB 5: SSH/MOSH LOCAL PORT FORWARDING (-L) WITH ACTIVE TUNNEL LIST & STOP (Sprint 4B)
@@ -3943,6 +4010,387 @@ struct Index {
             this.showCommandPalette = false;
           }
         })
+      }
+
+      // Long-Press Selection Floating Action Bar (Sprint 4D)
+      if (this.lastSelectedText.length > 0 && !this.showConnectBar && !this.showCommandEditor) {
+        Row({ space: 6 }) {
+          Button('🔍 搜索选中', { type: ButtonType.Normal, stateEffect: false })
+            .height(28)
+            .padding({ left: 9, right: 9 })
+            .fontSize(10)
+            .fontColor('#11111B')
+            .backgroundColor('#F9E2AF')
+            .borderRadius(8)
+            .onClick(() => {
+              const firstLine = this.lastSelectedText.split(/\r?\n/)[0].trim();
+              this.lastSelectedText = '';
+              this.searchBarVisible = true;
+              this.runScrollbackSearch(firstLine, false, false);
+            })
+
+          Button('✨ 发往 AI 框', { type: ButtonType.Normal, stateEffect: false })
+            .height(28)
+            .padding({ left: 9, right: 9 })
+            .fontSize(10)
+            .fontColor('#11111B')
+            .backgroundColor('#CBA6F7')
+            .borderRadius(8)
+            .onClick(() => {
+              const sel = this.lastSelectedText;
+              this.lastSelectedText = '';
+              this.openCommandEditor(`请分析以下终端输出：\n\`\`\`\n${sel}\n\`\`\`\n`, 'prompt');
+            })
+
+          if (this.splitMode !== 'none') {
+            Button('⇄ 发他窗格', { type: ButtonType.Normal, stateEffect: false })
+              .height(28)
+              .padding({ left: 9, right: 9 })
+              .fontSize(10)
+              .fontColor('#11111B')
+              .backgroundColor('#94E2D5')
+              .borderRadius(8)
+              .onClick(() => this.sendSelectedToOtherPane(this.lastSelectedText))
+          }
+
+          Button('✕', { type: ButtonType.Normal, stateEffect: false })
+            .width(26)
+            .height(28)
+            .padding(0)
+            .fontSize(11)
+            .fontColor('#9399B2')
+            .backgroundColor('#242638')
+            .borderRadius(8)
+            .onClick(() => {
+              this.lastSelectedText = '';
+            })
+        }
+        .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+        .backgroundColor('#F2161724')
+        .border({ width: 1, color: '#CBA6F7', radius: 12 })
+        .shadow({ radius: 18, color: '#88000000', offsetX: 0, offsetY: 6 })
+        .position({ x: '50%', y: '100%' })
+        .markAnchor({ x: '50%', y: 46 + this.dockBottomMarginVp() + 48 })
+      }
+
+      // Remote Server Monitor Modal (Sprint 4D)
+      if (this.showServerMonitor) {
+        ServerMonitorModal({
+          isLandscape: this.isLandscape,
+          hostLabel: this.activeTabLabel(),
+          onClose: () => {
+            this.showServerMonitor = false;
+          }
+        })
+          .margin({ top: this.isLandscape ? 16 : 64 })
+      }
+
+      // Scrollback Filtered Log Lines Modal (Sprint 4D)
+      if (this.showFilteredLogs) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            Text(`日志过滤视图 · 匹配 ${this.filteredLogLines.length} 行`)
+              .fontColor('#94E2D5')
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .layoutWeight(1)
+            Button('复制全部', { type: ButtonType.Normal, stateEffect: false })
+              .height(26)
+              .padding({ left: 9, right: 9 })
+              .fontSize(10)
+              .fontColor('#11111B')
+              .backgroundColor('#A6E3A1')
+              .borderRadius(7)
+              .onClick(() => {
+                if (this.filteredLogLines.length > 0) {
+                  this.copyTextToClipboard(
+                    this.filteredLogLines.join('\n'),
+                    `已复制 ${this.filteredLogLines.length} 行过滤日志`
+                  );
+                }
+              })
+            Button('发 AI 分析', { type: ButtonType.Normal, stateEffect: false })
+              .height(26)
+              .padding({ left: 9, right: 9 })
+              .fontSize(10)
+              .fontColor('#11111B')
+              .backgroundColor('#CBA6F7')
+              .borderRadius(7)
+              .onClick(() => {
+                const snippet = this.filteredLogLines.slice(-40).join('\n');
+                this.showFilteredLogs = false;
+                this.openCommandEditor(`以下是过滤关键词 "${this.filteredLogQuery}" 后的日志，请帮我排查问题：\n\`\`\`\n${snippet}\n\`\`\`\n`, 'prompt');
+              })
+            Button('✕', { type: ButtonType.Normal, stateEffect: false })
+              .width(26)
+              .height(26)
+              .padding(0)
+              .fontSize(11)
+              .fontColor('#9399B2')
+              .backgroundColor('#242638')
+              .borderRadius(7)
+              .onClick(() => {
+                this.showFilteredLogs = false;
+              })
+          }
+          .width('100%')
+
+          if (this.filteredLogLines.length === 0) {
+            Text('未匹配到任何日志行')
+              .fontColor('#7F849C')
+              .fontSize(11)
+              .padding({ top: 16, bottom: 16 })
+          } else {
+            Scroll() {
+              Column({ space: 4 }) {
+                ForEach(this.filteredLogLines, (line: string, idx: number) => {
+                  Text(line)
+                    .width('100%')
+                    .fontColor('#E2E8F8')
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+                    .backgroundColor(idx % 2 === 0 ? '#11121B' : '#161724')
+                    .borderRadius(5)
+                }, (line: string, idx: number) => `flog_${idx}_${line.length}`)
+              }
+            }
+            .constraintSize({ maxHeight: this.isLandscape ? 210 : 360 })
+          }
+        }
+        .width('92%')
+        .constraintSize({ maxWidth: 560 })
+        .margin({ top: this.isLandscape ? 16 : 64 })
+        .padding(12)
+        .backgroundColor('#FA141520')
+        .border({ width: 1.2, color: '#94E2D5', radius: 14 })
+        .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
+      }
+
+      // Extended Entity Action Card (IP:Port / Git Commit SHA / #RRGGBB Color / Inline JSON) (Sprint 4D)
+      if (this.pendingEntityTarget !== null) {
+        Column({ space: 10 }) {
+          Row({ space: 6 }) {
+            Text(
+              this.pendingEntityTarget.kind === 'ip_port'
+                ? '🌐 检测到 IP / 端口'
+                : (this.pendingEntityTarget.kind === 'git_commit'
+                  ? '🔀 检测到 Git Commit'
+                  : (this.pendingEntityTarget.kind === 'color_hex'
+                    ? '🎨 检测到色值预览'
+                    : '🧩 检测到内联 JSON'))
+            )
+              .fontColor('#89B4FA')
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .layoutWeight(1)
+            Button('✕', { type: ButtonType.Normal, stateEffect: false })
+              .width(24)
+              .height(24)
+              .padding(0)
+              .fontSize(11)
+              .fontColor('#9399B2')
+              .backgroundColor('#242638')
+              .borderRadius(6)
+              .onClick(() => {
+                this.pendingEntityTarget = null;
+              })
+          }
+          .width('100%')
+
+          if (this.pendingEntityTarget.kind === 'color_hex') {
+            Row({ space: 10 }) {
+              Row()
+                .width(44)
+                .height(44)
+                .borderRadius(10)
+                .backgroundColor(this.pendingEntityTarget.hex ?? '#FFFFFF')
+                .border({ width: 1.5, color: '#45475A' })
+              Column({ space: 3 }) {
+                Text(this.pendingEntityTarget.hex ?? '')
+                  .fontColor('#E2E8F8')
+                  .fontSize(15)
+                  .fontFamily('monospace')
+                  .fontWeight(FontWeight.Bold)
+                Text('实景色块预览')
+                  .fontColor('#7F849C')
+                  .fontSize(10)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+            }
+            .width('100%')
+            .padding(8)
+            .backgroundColor('#11121B')
+            .border({ width: 1, color: '#282A3D', radius: 9 })
+
+            Button('复制色值', { type: ButtonType.Normal, stateEffect: false })
+              .width('100%')
+              .height(32)
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#11111B')
+              .backgroundColor('#89B4FA')
+              .borderRadius(8)
+              .onClick(() => {
+                const hex = this.pendingEntityTarget?.hex ?? '';
+                this.pendingEntityTarget = null;
+                this.copyTextToClipboard(hex, `已复制色值 ${hex}`);
+              })
+          } else if (this.pendingEntityTarget.kind === 'json') {
+            Scroll() {
+              Text(this.prettyJson(this.pendingEntityTarget.raw ?? ''))
+                .width('100%')
+                .fontColor('#A6E3A1')
+                .fontSize(10)
+                .fontFamily('monospace')
+            }
+            .constraintSize({ maxHeight: this.isLandscape ? 160 : 260 })
+            .width('100%')
+            .padding(9)
+            .backgroundColor('#11121B')
+            .border({ width: 1, color: '#282A3D', radius: 9 })
+
+            Row({ space: 8 }) {
+              Button('复制格式化 JSON', { type: ButtonType.Normal, stateEffect: false })
+                .layoutWeight(1)
+                .height(32)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#11111B')
+                .backgroundColor('#A6E3A1')
+                .borderRadius(8)
+                .onClick(() => {
+                  const formatted = this.prettyJson(this.pendingEntityTarget?.raw ?? '');
+                  this.pendingEntityTarget = null;
+                  this.copyTextToClipboard(formatted, '已复制格式化 JSON');
+                })
+              Button('发往 AI 解析', { type: ButtonType.Normal, stateEffect: false })
+                .layoutWeight(1)
+                .height(32)
+                .fontSize(11)
+                .fontColor('#11111B')
+                .backgroundColor('#CBA6F7')
+                .borderRadius(8)
+                .onClick(() => {
+                  const formatted = this.prettyJson(this.pendingEntityTarget?.raw ?? '');
+                  this.pendingEntityTarget = null;
+                  this.openCommandEditor(`请解析这段 JSON 数据：\n\`\`\`json\n${formatted}\n\`\`\`\n`, 'prompt');
+                })
+            }
+            .width('100%')
+          } else if (this.pendingEntityTarget.kind === 'git_commit') {
+            Text(this.pendingEntityTarget.sha ?? '')
+              .width('100%')
+              .fontColor('#F9E2AF')
+              .fontSize(13)
+              .fontFamily('monospace')
+              .padding(9)
+              .backgroundColor('#11121B')
+              .border({ width: 1, color: '#282A3D', radius: 8 })
+
+            Row({ space: 6 }) {
+              Button('运行 git show', { type: ButtonType.Normal, stateEffect: false })
+                .layoutWeight(1)
+                .height(32)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#11111B')
+                .backgroundColor('#F9E2AF')
+                .borderRadius(8)
+                .onClick(() => {
+                  const sha = this.pendingEntityTarget?.sha ?? '';
+                  this.pendingEntityTarget = null;
+                  if (sha) {
+                    ohmykitty.sendInput(`git show --stat ${sha}\r`);
+                  }
+                })
+              Button('复制 SHA', { type: ButtonType.Normal, stateEffect: false })
+                .layoutWeight(1)
+                .height(32)
+                .fontSize(11)
+                .fontColor('#CDD6F4')
+                .backgroundColor('#242638')
+                .borderRadius(8)
+                .onClick(() => {
+                  const sha = this.pendingEntityTarget?.sha ?? '';
+                  this.pendingEntityTarget = null;
+                  this.copyTextToClipboard(sha, `已复制 Commit ${sha}`);
+                })
+            }
+            .width('100%')
+          } else if (this.pendingEntityTarget.kind === 'ip_port') {
+            Text(
+              (this.pendingEntityTarget.port ?? 0) > 0
+                ? `${this.pendingEntityTarget.ip}:${this.pendingEntityTarget.port}`
+                : (this.pendingEntityTarget.ip ?? '')
+            )
+              .width('100%')
+              .fontColor('#94E2D5')
+              .fontSize(13)
+              .fontFamily('monospace')
+              .padding(9)
+              .backgroundColor('#11121B')
+              .border({ width: 1, color: '#282A3D', radius: 8 })
+
+            Row({ space: 6 }) {
+              Button('复制地址', { type: ButtonType.Normal, stateEffect: false })
+                .layoutWeight(1)
+                .height(32)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#11111B')
+                .backgroundColor('#89B4FA')
+                .borderRadius(8)
+                .onClick(() => {
+                  const ip = this.pendingEntityTarget?.ip ?? '';
+                  const port = this.pendingEntityTarget?.port ?? 0;
+                  const full = port > 0 ? `${ip}:${port}` : ip;
+                  this.pendingEntityTarget = null;
+                  this.copyTextToClipboard(full, `已复制 ${full}`);
+                })
+              if ((this.pendingEntityTarget.port ?? 0) > 0) {
+                Button('转发到本地', { type: ButtonType.Normal, stateEffect: false })
+                  .layoutWeight(1)
+                  .height(32)
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#11111B')
+                  .backgroundColor('#94E2D5')
+                  .borderRadius(8)
+                  .onClick(() => {
+                    const ip = this.pendingEntityTarget?.ip ?? '127.0.0.1';
+                    const port = this.pendingEntityTarget?.port ?? 0;
+                    this.pendingEntityTarget = null;
+                    if (port > 0 && this.activeConnState === 'connected') {
+                      const raw = ohmykitty.startLocalForward(port, ip, port);
+                      try {
+                        const res = JSON.parse(raw) as ForwardStartResult;
+                        if (res.ok && res.localPort) {
+                          this.fwdRefreshSeq += 1;
+                          this.showToast(`已转发 127.0.0.1:${res.localPort} → ${ip}:${port}`);
+                        } else {
+                          this.showToast(res.error ?? '转发失败');
+                        }
+                      } catch (_) {
+                        this.showToast('转发失败');
+                      }
+                    } else {
+                      this.showToast('请先连接远端 SSH 主机');
+                    }
+                  })
+              }
+            }
+            .width('100%')
+          }
+        }
+        .width('90%')
+        .constraintSize({ maxWidth: 460 })
+        .margin({ top: this.isLandscape ? 30 : 86 })
+        .padding(12)
+        .backgroundColor('#FA181825')
+        .border({ width: 1.5, color: '#89B4FA', radius: 13 })
+        .shadow({ radius: 22, color: '#AA000000', offsetX: 0, offsetY: 8 })
       }
 
       // Remote localhost:PORT Dev Server 1-Tap Preview Card (Sprint 4B)

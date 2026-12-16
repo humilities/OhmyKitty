@@ -37,6 +37,9 @@ export declare function connectMoshWithKey(host: string, port: number, username:
 
 export declare function connectSsh(host: string, port: number, username: string, password: string, knownFingerprint?: string | undefined | null): void
 
+/** Connect via an SSH bastion / JumpHost (`ProxyJump -J`) to an internal target server. */
+export declare function connectSshViaJump(host: string, port: number, username: string, secret: string, useKey: boolean, knownFingerprint: string | undefined | null, jumpHost: string, jumpPort: number, jumpUsername: string, jumpSecret: string, jumpUseKey: boolean, jumpKnownFingerprint?: string | undefined | null): void
+
 export declare function connectSshWithKey(host: string, port: number, username: string, privateKeyPem: string, knownFingerprint?: string | undefined | null): void
 
 export declare function copyVisibleText(): string
@@ -112,6 +115,9 @@ export declare function scrollLinesAt(xPx: number, yPx: number, delta: number): 
 /** Snap the active pane back to live bottom and reset its unread new-output counter. */
 export declare function scrollToBottom(): void
 
+/** Extract up to 120 matching scrollback lines for filtered log reading mode (Sprint 4D). */
+export declare function searchFilterLines(query: string, useRegex: boolean, caseSensitive: boolean): string
+
 /** Search the active pane's full scrollback buffer (literal/regex, case-sensitive, soft-wrap aware). */
 export declare function searchScrollback(query: string, useRegex: boolean, caseSensitive: boolean): string
 
@@ -136,6 +142,9 @@ export declare function sendMouseTap(xPx: number, yPx: number, doubleClick: bool
 export declare function sendPaste(text: string, broadcastAll: boolean): void
 
 export declare function sendRawBytes(bytes: Array<number>): void
+
+/** Inspect remote server CPU/RAM/Disk/GPU/Uptime telemetry over SSH/Mosh exec side-channel (Sprint 4D). */
+export declare function serverInspectStats(): string
 
 /**
   * Reserve bottom pixels (soft keyboard + floating dock) so the active prompt and

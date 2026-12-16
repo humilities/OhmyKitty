@@ -26,8 +26,9 @@ use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, ExecOutput, FontCollection,
     HostKeyChallenge, OmkOp, OscExtensionEvent, PortForwardInfo, SelectionRange, SessionEngine,
     SftpDirListing, SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent,
-    ai, classify_disconnect_reason, compile_omk, detect_path_at_col, encode_paste_bytes,
-    parse_local_dev_url, resolve_remote_path, spawn_mosh_session, spawn_ssh_session, tmux,
+    ai, classify_disconnect_reason, compile_omk, detect_entity_at_col, detect_path_at_col,
+    encode_paste_bytes, monitor, parse_local_dev_url, resolve_remote_path, spawn_mosh_session,
+    spawn_ssh_session, tmux, DetectedEntity,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -84,6 +85,7 @@ enum EngineMsg {
         auth: AuthMethod,
         known_fingerprint: Option<String>,
         use_mosh: bool,
+        jump_host: Option<Box<SshConfig>>,
     },
     ApproveHostKey(bool),
     StartLocalForward {
@@ -122,6 +124,12 @@ enum EngineMsg {
     },
     SearchClose,
     GetPaneSearchState(Sender<String>),
+    SearchFilterLines {
+        query: String,
+        use_regex: bool,
+        case_sensitive: bool,
+        reply: Sender<String>,
+    },
     ScrollLinesAt {
         x_px: f32,
         y_px: f32,
@@ -558,6 +566,27 @@ impl PaneState {
                 line_num,
                 col_num
             );
+        }
+        if let Some(ent) = detect_entity_at_col(&row_str, col) {
+            return match ent {
+                DetectedEntity::IpPort { ip, port } => format!(
+                    "{{\"kind\":\"ip_port\",\"ip\":\"{}\",\"port\":{}}}",
+                    json_escape(&ip),
+                    port.unwrap_or(0)
+                ),
+                DetectedEntity::GitCommit(sha) => format!(
+                    "{{\"kind\":\"git_commit\",\"value\":\"{}\"}}",
+                    json_escape(&sha)
+                ),
+                DetectedEntity::ColorHex(hex) => format!(
+                    "{{\"kind\":\"color_hex\",\"value\":\"{}\"}}",
+                    json_escape(&hex)
+                ),
+                DetectedEntity::JsonSnippet(raw_json) => format!(
+                    "{{\"kind\":\"json\",\"value\":\"{}\"}}",
+                    json_escape(&raw_json)
+                ),
+            };
         }
         String::new()
     }
@@ -2030,6 +2059,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     auth,
                     known_fingerprint,
                     use_mosh,
+                    jump_host,
                 } => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         let tab_id = tab.id;
@@ -2069,6 +2099,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             cols: pane.last_cols as u32,
                             rows: pane.last_rows as u32,
                             known_fingerprint,
+                            jump_host,
                         };
                         let (tx, nrx) = unbounded();
                         pane.ssh_handle = Some(if use_mosh {
@@ -2525,6 +2556,40 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         )
                     } else {
                         "{\"active\":false,\"query\":\"\",\"useRegex\":false,\"caseSensitive\":false,\"total\":0,\"current\":0,\"error\":\"\"}".to_string()
+                    };
+                    let _ = reply.send(json);
+                }
+                EngineMsg::SearchFilterLines {
+                    query,
+                    use_regex,
+                    case_sensitive,
+                    reply,
+                } => {
+                    let json = if let Some(tab) = tabs.get(active_idx) {
+                        match tab.active_pane_ref().engine.search_matching_lines(
+                            &query,
+                            use_regex,
+                            case_sensitive,
+                            120,
+                        ) {
+                            Ok(lines) => {
+                                let mut arr = String::new();
+                                for (i, l) in lines.iter().enumerate() {
+                                    if i > 0 {
+                                        arr.push(',');
+                                    }
+                                    arr.push('"');
+                                    arr.push_str(&json_escape(l));
+                                    arr.push('"');
+                                }
+                                format!("{{\"ok\":true,\"lines\":[{arr}]}}")
+                            }
+                            Err(e) => {
+                                format!("{{\"ok\":false,\"lines\":[],\"error\":\"{}\"}}", json_escape(&e))
+                            }
+                        }
+                    } else {
+                        "{\"ok\":true,\"lines\":[]}".to_string()
                     };
                     let _ = reply.send(json);
                 }
@@ -3589,6 +3654,7 @@ pub fn connect_ssh(
         auth: AuthMethod::Password(password),
         known_fingerprint: known_fingerprint.filter(|s| !s.is_empty()),
         use_mosh: false,
+        jump_host: None,
     });
 }
 
@@ -3610,6 +3676,61 @@ pub fn connect_ssh_with_key(
         },
         known_fingerprint: known_fingerprint.filter(|s| !s.is_empty()),
         use_mosh: false,
+        jump_host: None,
+    });
+}
+
+/// Connect via an SSH bastion / JumpHost (`ProxyJump -J`) to an internal target server.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn connect_ssh_via_jump(
+    host: String,
+    port: u32,
+    username: String,
+    secret: String,
+    use_key: bool,
+    known_fingerprint: Option<String>,
+    jump_host: String,
+    jump_port: u32,
+    jump_username: String,
+    jump_secret: String,
+    jump_use_key: bool,
+    jump_known_fingerprint: Option<String>,
+) {
+    let target_auth = if use_key {
+        AuthMethod::PrivateKeyPem {
+            pem: secret,
+            passphrase: None,
+        }
+    } else {
+        AuthMethod::Password(secret)
+    };
+    let jump_auth = if jump_use_key {
+        AuthMethod::PrivateKeyPem {
+            pem: jump_secret,
+            passphrase: None,
+        }
+    } else {
+        AuthMethod::Password(jump_secret)
+    };
+    let jump_cfg = Box::new(SshConfig {
+        host: jump_host,
+        port: jump_port as u16,
+        username: jump_username,
+        auth: jump_auth,
+        cols: 80,
+        rows: 24,
+        known_fingerprint: jump_known_fingerprint.filter(|s| !s.is_empty()),
+        jump_host: None,
+    });
+    let _ = engine_tx().send(EngineMsg::ConnectRemote {
+        host,
+        port: port as u16,
+        username,
+        auth: target_auth,
+        known_fingerprint: known_fingerprint.filter(|s| !s.is_empty()),
+        use_mosh: false,
+        jump_host: Some(jump_cfg),
     });
 }
 
@@ -3629,6 +3750,7 @@ pub fn connect_mosh(
         auth: AuthMethod::Password(password),
         known_fingerprint: known_fingerprint.filter(|s| !s.is_empty()),
         use_mosh: true,
+        jump_host: None,
     });
 }
 
@@ -3651,6 +3773,7 @@ pub fn connect_mosh_with_key(
         },
         known_fingerprint: known_fingerprint.filter(|s| !s.is_empty()),
         use_mosh: true,
+        jump_host: None,
     });
 }
 
@@ -4577,6 +4700,57 @@ pub fn git_inspect_diff(cwd: Option<String>) -> String {
                 json_escape(&snap.stat_summary),
                 json_escape(&snap.diff_text),
                 snap.truncated
+            )
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}
+
+/// Extract up to 120 matching scrollback lines for filtered log reading mode (Sprint 4D).
+#[napi]
+pub fn search_filter_lines(query: String, use_regex: bool, case_sensitive: bool) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SearchFilterLines {
+        query,
+        use_regex,
+        case_sensitive,
+        reply: tx,
+    });
+    rx.recv_timeout(Duration::from_millis(1200))
+        .unwrap_or_else(|_| "{\"ok\":false,\"lines\":[],\"error\":\"Filter timed out\"}".to_string())
+}
+
+/// Inspect remote server CPU/RAM/Disk/GPU/Uptime telemetry over SSH/Mosh exec side-channel (Sprint 4D).
+#[napi]
+pub fn server_inspect_stats() -> String {
+    match exec_remote_sync(monitor::build_server_stats_command().to_string(), 8) {
+        Ok(out) => {
+            let s = monitor::parse_server_stats_output(&out.stdout);
+            let mut gpus_json = String::new();
+            for (i, g) in s.gpus.iter().enumerate() {
+                if i > 0 {
+                    gpus_json.push(',');
+                }
+                gpus_json.push_str(&format!(
+                    "{{\"name\":\"{}\",\"util\":{},\"memUsedMb\":{},\"memTotalMb\":{},\"tempC\":{}}}",
+                    json_escape(&g.name),
+                    g.util_percent,
+                    g.mem_used_mb,
+                    g.mem_total_mb,
+                    g.temp_c
+                ));
+            }
+            format!(
+                "{{\"ok\":true,\"hostname\":\"{}\",\"uptime\":\"{}\",\"loadAvg\":\"{}\",\"cpuCores\":{},\"memUsedMb\":{},\"memTotalMb\":{},\"diskUsed\":\"{}\",\"diskTotal\":\"{}\",\"diskPercent\":{},\"gpus\":[{gpus_json}]}}",
+                json_escape(&s.hostname),
+                json_escape(&s.uptime_pretty),
+                json_escape(&s.load_avg),
+                s.cpu_cores,
+                s.mem_used_mb,
+                s.mem_total_mb,
+                json_escape(&s.disk_used),
+                json_escape(&s.disk_total),
+                s.disk_percent
             )
         }
         Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),

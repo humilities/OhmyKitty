@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-16 · Sprint 4D 落地并真机装包（智能交互与深度运维包：ProxyJump `-J` + 服务器状态监控 + 参数化 Snippets + 扩展实体识别 + 日志过滤跳错 + `~/.ssh/config` 导入）
+
+### Sprint 4D — 智能交互升级、跳板机与深度运维闭环
+- **使用技术**：
+  - **纯 Rust `ProxyJump (-J)` 跳板机隧道引擎**（`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`HostStore.ets`、`HostManagerPanel.ets`、`Index.ets`）：在 `SshConfig` 中扩展 `jump_host: Option<Box<SshConfig>>`，先与跳板机建立认证 SSH 会话并打开 `channel_open_direct_tcpip` 直连内网目标端口，再用 `russh::client::connect_stream` 在嵌套隧道流上完成目标机二次 SSH 握手（全程保持外层跳板会话存活），零外部二进制依赖；前端支持主机**分组 / 置顶（★） / 实时筛选**、表单一键绑定已保存主机作为 `-J` 跳板机，并新增 **`services/SshConfigImporter.ets`** 批量解析粘贴的 OpenSSH `~/.ssh/config`（自动解析 `Host / HostName / Port / User / IdentityFile / ProxyJump` 并关联 `jumpHostId`）；
+  - **轻量只读服务器状态监控卡片**（`crates/ohmykitty-net/src/monitor.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`components/session/ServerMonitorModal.ets`）：经 SSH/Mosh `exec` 侧通道单次往返采集主机名、运行时长、Load Average、CPU 核心数、内存使用率、根磁盘占用与 `nvidia-smi` GPU 利用率/显存/温度（无 NVIDIA GPU 时诚实省略 GPU 区），通过 T1 标题栏 `📊` 或 `⚡` 命令面板呼出；
+  - **参数化运维片段工作台**（`components/session/SnippetsPanel.ets`、`HostStore.ets`）：从 `Index.ets` 抽离并重写片段页，支持 `{{参数}}` 与 `{{参数=默认值}}` 模板语法（内置 `docker logs --tail {{lines=200}} {{container}}`、`grep -rn "{{keyword}}" {{path=.}}` 示例），点击 `填参` 弹出实时预览填参表单，支持**发送执行 ↵** 或**仅填入终端**；
+  - **划词浮动操作栏 & 扩展实体识别引擎**（`crates/ohmykitty-vt/src/osc_ext.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`pages/Index.ets`）：
+    - 长按拖选复制结束后在工具栏上方弹出**划词快捷栏**：一键 **`🔍 搜索选中` / `✨ 发往 AI 框` / `⇄ 发他窗格`**（分屏模式）；
+    - `detect_entity_at_col()` 扩展识别终端中的 **`IP:Port`**（支持复制或一键建 `-L` 本地转发）、**`Git Commit SHA`**（支持一键 `git show --stat` 或复制）、**`#RRGGBB` 色值**（实景色块预览 + 复制）与**内联 `JSON`**（自动 2 空格美化排版 + 复制 / 发往 AI 解析）；
+  - **滚动日志一键跳至最近错误 & 过滤日志视图**（`crates/ohmykitty-vt/src/search.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`TerminalSearchBar.ets`、`Index.ets`）：新增 `extract_matching_lines` / `searchFilterLines` NAPI，搜索栏新增 **`最近错误`**（正则匹配 `error|panic|fatal|exception|failed|traceback` 并定位最新命中）与 **`过滤`**（提取所有匹配逻辑行进入纯净日志阅读卡片，支持一键复制全部或直发 AI 排障）。
+- **验证与实装**：全库 `cargo test` **28/28 全部通过**（新增 `monitor` 与 `entity` 专项单测），Release `arm64-v8a` `.so` 与签名 HAP 编译通过，并已通过 `hdc install -r` 成功实装并启动于真机（Huawei nova 12 Pro · HarmonyOS 7.0.0.111 · `26K0224319000629`）。
+
 ## 2026-12-16 · Sprint 4C 落地（输入与 AI 进阶体验包：4 套场景键盘 + Neovim 多预设 + 局部光标触控板 + 远端 Git Diff 审查 + 选图上传给 AI）
 
 ### Sprint 4C — 移动端编码与 AI 协同交互全面进化

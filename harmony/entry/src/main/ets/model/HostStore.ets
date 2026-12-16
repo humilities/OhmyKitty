@@ -20,6 +20,9 @@ export interface HostProfile {
   authType: AuthType;
   protocol?: ProtocolType;
   env?: HostEnv;
+  group?: string;
+  pinned?: boolean;
+  jumpHostId?: string;
   tmuxMode?: TmuxConnectMode;
   tmuxSession?: string;
   encryptedSecret: string;
@@ -55,6 +58,8 @@ const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's4', label: 'docker ps', command: 'docker ps\r' },
   { id: 's5', label: 'git status', command: 'git status\r' },
   { id: 's6', label: 'df -h', command: 'df -h\r' },
+  { id: 's7', label: '查容器日志', command: 'docker logs --tail {{lines=200}} {{container}}\r' },
+  { id: 's8', label: '全文搜索代码', command: 'grep -rn "{{keyword}}" {{path=.}}\r' },
 ];
 
 export class HostStore {
@@ -93,6 +98,33 @@ export class HostStore {
 
   public remove(id: string): HostProfile[] {
     const hosts = this.list().filter((h) => h.id !== id);
+    this.saveAll(hosts);
+    return hosts;
+  }
+
+  public toggleHostPin(id: string): HostProfile[] {
+    const hosts = this.list();
+    for (let i = 0; i < hosts.length; i++) {
+      if (hosts[i].id === id) {
+        hosts[i].pinned = !hosts[i].pinned;
+        break;
+      }
+    }
+    this.saveAll(hosts);
+    return hosts;
+  }
+
+  public upsertMany(profiles: HostProfile[]): HostProfile[] {
+    let hosts = this.list();
+    for (let i = profiles.length - 1; i >= 0; i--) {
+      const p = profiles[i];
+      const idx = hosts.findIndex((h) => h.id === p.id || (h.name === p.name && h.host === p.host));
+      if (idx >= 0) {
+        hosts[idx] = p;
+      } else {
+        hosts.unshift(p);
+      }
+    }
     this.saveAll(hosts);
     return hosts;
   }

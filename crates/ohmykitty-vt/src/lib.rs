@@ -19,8 +19,8 @@ pub use kitty_graphics::{InlineImage, KittyGraphicsParser};
 pub use kitty_keyboard::{KeyModifiers, encode_key_csi_u, encode_special_key};
 pub use omk_lang::{CompileError, OmkOp, OmkProgram, compile_omk};
 pub use osc_ext::{
-    DetectedPath, OscExtensionEvent, OscExtensionParser, detect_path_at_col, parse_local_dev_url,
-    resolve_remote_path,
+    DetectedEntity, DetectedPath, OscExtensionEvent, OscExtensionParser, detect_entity_at_col,
+    detect_path_at_col, parse_local_dev_url, resolve_remote_path,
 };
 pub use search::{SearchHighlightSpan, SearchSummary};
 
@@ -432,6 +432,15 @@ pub trait TerminalBackend: Send {
     /// Snapshot current per-pane search state (`active, query, use_regex, case_sensitive, summary`).
     fn search_state_info(&self) -> (bool, String, bool, bool, SearchSummary);
 
+    /// Extract up to `max_lines` matching logical lines for filtered log reading mode.
+    fn search_matching_lines(
+        &self,
+        query: &str,
+        use_regex: bool,
+        case_sensitive: bool,
+        max_lines: usize,
+    ) -> Result<Vec<String>, String>;
+
     /// Number of new main-screen lines appended while the user is scrolled up viewing history (`0` on alt-screen or at bottom).
     fn unread_output_lines(&self) -> usize;
 
@@ -793,6 +802,16 @@ impl TerminalBackend for AlacrittyBackend {
             self.search.case_sensitive,
             self.search.summary(),
         )
+    }
+
+    fn search_matching_lines(
+        &self,
+        query: &str,
+        use_regex: bool,
+        case_sensitive: bool,
+        max_lines: usize,
+    ) -> Result<Vec<String>, String> {
+        search::extract_matching_lines(&self.term, query, use_regex, case_sensitive, max_lines)
     }
 
     fn unread_output_lines(&self) -> usize {
