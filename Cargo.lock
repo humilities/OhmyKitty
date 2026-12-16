@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "ohmykitty-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "crossbeam-channel",
  "glow",
@@ -1898,7 +1898,7 @@ dependencies = [
 
 [[package]]
 name = "ohmykitty-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "ohmykitty-net"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes 0.8.4",
  "base64",
@@ -1926,7 +1926,7 @@ dependencies = [
 
 [[package]]
 name = "ohmykitty-ohos"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "crossbeam-channel",
@@ -1943,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "ohmykitty-render"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "glow",
@@ -1956,7 +1956,7 @@ dependencies = [
 
 [[package]]
 name = "ohmykitty-vt"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "alacritty_terminal",
  "base64",

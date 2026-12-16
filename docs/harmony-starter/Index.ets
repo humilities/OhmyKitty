@@ -544,7 +544,7 @@ struct Index {
         } else if (this.recoveryTabs.length > 0) {
           this.showRecoverySheet = true;
         }
-        if (!this.showHomeDashboard && !this.showRecoverySheet && !this.hostStore.hasSeenOnboarding() && this.savedHosts.length === 0) {
+        if (!this.hostStore.hasSeenOnboarding()) {
           this.showOnboarding = true;
         }
         if (this.activeTheme === 'custom' && this.customKittyConf.length > 0) {
@@ -2995,6 +2995,12 @@ struct Index {
         } else {
           this.showToast('当前为本地终端，连接 SSH/Mosh 后可查看后量子加密详情');
         }
+        break;
+      case 'open_feature_guide':
+        this.showHomeDashboard = false;
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showOnboarding = true;
         break;
       case 'open_git_diff':
         this.openGitDiffReview(this.activeCwd);
@@ -5585,6 +5591,22 @@ struct Index {
                     this.showKnownHostsModal = true;
                   })
 
+                Button('OhmyKitty v1.0 功能说明（同终端 man ohmykitty）', {
+                  type: ButtonType.Normal,
+                  stateEffect: false
+                })
+                  .width('100%')
+                  .height(28)
+                  .fontSize(10)
+                  .fontColor('#D6B8FF')
+                  .backgroundColor('#221B36')
+                  .border({ width: 1, color: '#45356B', radius: 7 })
+                  .onClick(() => {
+                    this.captureT1ReturnIfOpen('style');
+                    this.showConnectBar = false;
+                    this.showOnboarding = true;
+                  })
+
                 Text(`当前设备形态：${this.layoutMetrics().label} (${Math.round(this.canvasWidthVp)}×${Math.round(this.canvasHeightVp)} vp)`)
                   .fontColor('#6C7086')
                   .fontSize(9)
@@ -5622,12 +5644,14 @@ struct Index {
         .shadow({ radius: 34, color: '#CC000000', offsetX: 0, offsetY: 12 })
       }
 
-      // First-Launch Onboarding & Beginner FAQ Guide (Sprint 2B)
+      // First-Launch Interactive v1.0 Feature Guide (Mirrors `man ohmykitty`)
       if (this.showOnboarding && !this.showConnectBar) {
         OnboardingSheet({
           isLandscape: this.isLandscape,
           onAddFirstHost: () => {
             this.showOnboarding = false;
+            this.showHomeDashboard = false;
+            this.modalReturnDrawerTab = '';
             if (this.hostStore) {
               this.hostStore.markOnboardingSeen();
             }
@@ -5635,8 +5659,19 @@ struct Index {
             this.showAddForm = true;
             this.showConnectBar = true;
           },
+          onRunManManual: () => {
+            this.showOnboarding = false;
+            this.showHomeDashboard = false;
+            this.modalReturnDrawerTab = '';
+            if (this.hostStore) {
+              this.hostStore.markOnboardingSeen();
+            }
+            ohmykitty.sendInput('man ohmykitty\r');
+          },
           onRunDemo: () => {
             this.showOnboarding = false;
+            this.showHomeDashboard = false;
+            this.modalReturnDrawerTab = '';
             if (this.hostStore) {
               this.hostStore.markOnboardingSeen();
             }
@@ -5647,6 +5682,7 @@ struct Index {
             if (this.hostStore) {
               this.hostStore.markOnboardingSeen();
             }
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -5750,7 +5786,7 @@ struct Index {
       }
 
       // UX-2: 3-Second "Continue Work" Mobile Home Dashboard
-      if (this.showHomeDashboard && !this.showCommandPalette && !this.showProjectForm && !this.showDraftCenter && !this.showAiAlertCenter) {
+      if (this.showHomeDashboard && !this.showOnboarding && !this.showCommandPalette && !this.showProjectForm && !this.showDraftCenter && !this.showAiAlertCenter) {
         HomeDashboard({
           projects: this.projects,
           hosts: this.savedHosts,

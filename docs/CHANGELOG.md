@@ -4,6 +4,17 @@
 
 ---
 
+## 2026-12-16 · v1.0.0 正式发布（首启交互式功能说明 + 内置 Shell `man` 完整手册体系）
+
+### v1.0.0 里程碑封板
+- **使用技术与核心升级**：
+  1. **内置本地 Shell `man` 手册引擎**（`crates/ohmykitty-ohos/src/local_shell.rs`、`crates/ohmykitty-ohos/src/lib.rs`）：
+     - 在纯 Rust 沙盒本地 Shell 中新增完整 Unix 风格 `man` 命令与 TAB 补全：支持 `man ohmykitty`（全量总览）以及 8 套专题手册（`man ssh` / `man mosh` / `man ai` / `man sftp` / `man tmux` / `man omk` / `man keys` / `man harmony`），彩色 ANSI 排版并自动读取 `ENGINE_VERSION`（`v1.0.0`）；欢迎横幅与 `help` 命令同步提示 `man ohmykitty`；
+  2. **首启交互式 5 分区功能说明弹窗**（`components/session/OnboardingSheet.ets`、`model/HostStore.ets`、`components/session/CommandPalette.ets`、`pages/Index.ets`）：
+     - 升级为 Obsidian Glass 5 标签交互式引导（`终端与交互 / SSH & Mosh / AI 与 tmux / SFTP 与鸿蒙 / FAQ`），与 `man ohmykitty` 内容完全对齐，底部提供 **「终端看 man」**（一键直出 `man ohmykitty`）、**「添加主机」** 与 **「开始使用」**；
+     - 随时可在 **T1 → 设置 → OhmyKitty v1.0 功能说明** 或 **`⌘` 全局搜索** 再次查阅（支持完整 T1 返回栈）；
+  3. **版本号正式升至 `v1.0.0`**（`Cargo.toml`、`harmony/AppScope/app.json5`）：全 Workspace 6 个 Crate 与鸿蒙工程统一对齐 `1.0.0`，通过 `cargo test` 32/32、Release `arm64-v8a` `.so`、签名 HAP 真机装包，并发布 GitHub Release **`v1.0.0`**。
+
 ## 2026-12-16 · 旗舰 Obsidian Glass UI 全面美化 & T1 抽屉全量返回栈根治
 
 ### 界面美学重构 & 导航一致性修复（真机截图反馈闭环）

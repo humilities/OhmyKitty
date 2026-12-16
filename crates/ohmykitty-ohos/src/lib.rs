@@ -909,12 +909,22 @@ impl PaneState {
                     self.engine.feed_output(out.as_bytes());
                 }
                 "help" => {
-                    let body = "\x1b[38;2;137;180;250mFiles:\x1b[0m  ls | ll | pwd | cd | cat | echo\r\n\
+                    let body = "\x1b[38;2;203;166;247mDocs:\x1b[0m   man ohmykitty | man ssh | man mosh | man ai | man sftp | man tmux | man omk | man keys | man harmony\r\n\
+                                \x1b[38;2;137;180;250mFiles:\x1b[0m  ls | ll | pwd | cd | cat | echo\r\n\
                                 \x1b[38;2;148;226;213mNet:\x1b[0m    ping | dig | nslookup | ip\r\n\
                                 \x1b[38;2;249;226;175mTools:\x1b[0m  calc | base64 | uuid | cal | date | env | history | whoami | uptime\r\n\
-                                \x1b[38;2;203;166;247mKitty:\x1b[0m  fastfetch | theme | split | font | tab | mark | broadcast | @ | omk | kitty | img\r\n\
+                                \x1b[38;2;166;227;161mKitty:\x1b[0m  fastfetch | theme | split | font | tab | mark | broadcast | @ | omk | kitty | img\r\n\
                                 \x1b[38;2;166;173;200mRepo:\x1b[0m   https://github.com/humilities/OhmyKitty\r\n";
                     self.record_local_output(&trimmed, body);
+                    let out = format!(
+                        "\r\n{body}\r\n{}",
+                        format_starship_prompt(self.last_cols, self.label_id)
+                    );
+                    self.engine.feed_output(out.as_bytes());
+                }
+                "man" => {
+                    let body = local_shell::cmd_man(rest, ENGINE_VERSION);
+                    self.record_local_output(&trimmed, &body);
                     let out = format!(
                         "\r\n{body}\r\n{}",
                         format_starship_prompt(self.last_cols, self.label_id)
@@ -1822,7 +1832,8 @@ fn format_welcome_header(cols: usize, label_id: u32) -> String {
     header.push_str(
         " \x1b[38;2;243;139;168m● \x1b[38;2;250;179;135m● \x1b[38;2;249;226;175m● \
          \x1b[38;2;166;227;161m● \x1b[38;2;148;226;213m● \x1b[38;2;137;180;250m● \
-         \x1b[38;2;203;166;247m● \x1b[38;2;245;194;231m●\x1b[0m\r\n\r\n",
+         \x1b[38;2;203;166;247m● \x1b[38;2;245;194;231m●\x1b[0m  \
+         \x1b[38;2;127;132;156m输入 \x1b[38;2;148;226;213mman ohmykitty\x1b[38;2;127;132;156m 查看手册\x1b[0m\r\n\r\n",
     );
     header
 }

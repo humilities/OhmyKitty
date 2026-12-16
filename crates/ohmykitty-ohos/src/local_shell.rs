@@ -36,6 +36,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "kitty",
     "ll",
     "ls",
+    "man",
     "mark",
     "neofetch",
     "nslookup",
@@ -52,8 +53,8 @@ pub const ALL_COMMANDS: &[&str] = &[
 ];
 
 pub const ARG_COMMANDS: &[&str] = &[
-    "@", "base64", "broadcast", "calc", "cat", "cd", "dig", "echo", "font", "kitty", "ls", "mark",
-    "nslookup", "omk", "ping", "split", "tab", "theme",
+    "@", "base64", "broadcast", "calc", "cat", "cd", "dig", "echo", "font", "kitty", "ls", "man",
+    "mark", "nslookup", "omk", "ping", "split", "tab", "theme",
 ];
 
 /// Return candidate completions for the second token of `cmd`.
@@ -66,6 +67,17 @@ pub fn subcommand_candidates(cmd: &str, arg_prefix: &str, cwd: &Path) -> Vec<Str
         "kitty" => &["shortcuts", "themes", "version", "img"],
         "base64" => &["enc", "dec"],
         "mark" => &["ERROR", "WARN", "INFO", "OK", "clear"],
+        "man" => &[
+            "ohmykitty",
+            "ssh",
+            "mosh",
+            "ai",
+            "sftp",
+            "tmux",
+            "omk",
+            "keys",
+            "harmony",
+        ],
         "broadcast" => &["on", "off"],
         "omk" => &["demo", "run", "disasm", "syntax"],
         "@" => &[
@@ -563,4 +575,147 @@ fn parse_primary(chars: &[char], pos: &mut usize) -> Result<f64, &'static str> {
     }
     let num_str: String = chars[start..*pos].iter().collect();
     num_str.parse::<f64>().map_err(|_| "invalid number")
+}
+
+/// Built-in Unix-style `man` documentation engine for OhmyKitty v1.0.0.
+/// Mirrors the complete First-Launch Feature Guide inside the local shell.
+pub fn cmd_man(raw_args: &str, version: &str) -> String {
+    let tokens: Vec<&str> = raw_args.split_whitespace().collect();
+    let topic = match tokens.as_slice() {
+        [] => "ohmykitty",
+        [sec, name, ..] if sec.chars().all(|c| c.is_ascii_digit()) => name,
+        [name, ..] => name,
+    };
+
+    let h = "\x1b[1;38;2;203;166;247m"; // violet section header
+    let b = "\x1b[1;38;2;137;180;250m"; // blue command/title
+    let t = "\x1b[38;2;148;226;213m"; // teal accent
+    let g = "\x1b[38;2;166;227;161m"; // green accent
+    let y = "\x1b[38;2;249;226;175m"; // yellow note
+    let d = "\x1b[38;2;147;153;178m"; // muted gray
+    let r = "\x1b[0m";
+
+    match topic.to_ascii_lowercase().as_str() {
+        "ohmykitty" | "kitty" | "intro" | "guide" => format!(
+            "{b}OHMYKITTY(1){r}              {d}OhmyKitty v{version} 用户手册{r}              {b}OHMYKITTY(1){r}\r\n\
+             \r\n\
+             {h}NAME{r}\r\n\
+             \x20\x20ohmykitty — 鸿蒙原生 GPU 远程开发工作台（SSHv2 · Mosh · AI CLI · SFTP · tmux）\r\n\
+             \r\n\
+             {h}SYNOPSIS{r}\r\n\
+             \x20\x20{t}man ohmykitty{r} | {t}man ssh{r} | {t}man mosh{r} | {t}man ai{r} | {t}man sftp{r} | {t}man tmux{r} | {t}man omk{r} | {t}man keys{r} | {t}man harmony{r}\r\n\
+             \r\n\
+             {h}1. 核心界面与 3 秒续工作{r}\r\n\
+             \x20\x20• {g}首页（HomeDashboard）{r}：一键继续上次多标签工作区、切换项目工作区与最近远端文件。\r\n\
+             \x20\x20• {g}T1 控制台{r}：点底栏 {b}T1{r} 打开 7 大模块（主机/AI/tmux/文件/片段/转发/设置），任何子页面返回均回到原标签。\r\n\
+             \x20\x20• {g}⌘ 全局搜索{r}：单框检索项目、活跃会话、主机、文件、草稿、AI 消息、设置与主题。\r\n\
+             \x20\x20• {g}✎ 多行编辑器 & ⊹ 触控板{r}：写长中文命令/AI Prompt 自动 HUKS 加密存草稿；四向滑动微调光标。\r\n\
+             \x20\x20• {g}命令分块 & Carbon 快照{r}：Warp 风格输出卡片折叠复制；一键脱敏（隐去 IP/Token）分享终端快照。\r\n\
+             \r\n\
+             {h}2. 安全传输与隧道网络（详见 man ssh / man mosh）{r}\r\n\
+             \x20\x20• {g}纯 Rust SSHv2（russh 0.66）{r}：后量子混合密钥交换 {t}mlkem768x25519{r}、2FA/OTP、{t}known_hosts{r} TOFU 管理。\r\n\
+             \x20\x20• {g}多跳跳板 & 全功能隧道{r}：支持最多 5 跳递归 ProxyJump、{t}-L{r} 本地转发、{t}-R{r} 反向映射、{t}-D{r} SOCKS5 动态代理。\r\n\
+             \x20\x20• {g}Mosh 弱网漫游{r}：AES-128-OCB3 加密、高延迟自适应本地预测回显、UDP 被拦 3 秒自动提示切回 SSH。\r\n\
+             \r\n\
+             {h}3. 移动 AI 编程 & tmux 工作台（详见 man ai / man tmux）{r}\r\n\
+             \x20\x20• {g}AI 会话发现{r}：自动扫描远端 tmux 中的 Claude / Codex / Gemini(agy) / OpenCode / Aider，支持桌面尺寸保护。\r\n\
+             \x20\x20• {g}审查与接力{r}：文件级 Git Diff 审查（含基准快照对比）、Prompt 模板库、原生 Markdown 阅读模式、传图给 AI。\r\n\
+             \x20\x20• {g}精准提醒{r}：OSC 99 系统通知排队与点击直达原窗格，支持锁屏隐正文与单主机静音。\r\n\
+             \r\n\
+             {h}4. SFTP 流式文件与鸿蒙生态（详见 man sftp / man harmony）{r}\r\n\
+             \x20\x20• {g}64 KB 分块异步传输中心{r}：10 文件多选上传、速率/ETA、断点续传、文件冲突 Diff 与原子保存。\r\n\
+             \x20\x20• {g}鸿蒙原生体验{r}：2×2/2×4 桌面服务卡片、系统分享菜单接收、通知栏进度条、折叠屏悬停触控、口令加密换机迁移。\r\n\
+             \r\n\
+             {h}SEE ALSO{r}\r\n\
+             \x20\x20{y}help{r} (命令速查) · {y}fastfetch{r} (系统信息) · {y}man ssh{r} · {y}man ai{r} · {y}man sftp{r} · {y}man keys{r}\r\n"
+        ),
+        "ssh" => format!(
+            "{b}SSH(1){r}                    {d}OhmyKitty v{version} 加密传输手册{r}                    {b}SSH(1){r}\r\n\
+             \r\n\
+             {h}核心能力{r}\r\n\
+             \x20\x20• 引擎：纯 Rust {t}russh 0.66.2{r}（零 unsafe 代码），默认协商后量子 {t}mlkem768x25519-sha256{r} + ChaCha20/AES-GCM。\r\n\
+             \x20\x20• 认证：密码、PEM 私钥（HUKS 硬件级加密存储）、生物识别解锁、{g}keyboard-interactive (2FA/OTP){r}。\r\n\
+             \x20\x20• 指纹校验：每台主机及每一跳跳板机均走 SHA-256 TOFU 校验；可在「设置 → 已信任主机指纹」随时查看或撤销。\r\n\
+             \x20\x20• 多跳 ProxyJump：在主机编辑中绑定跳板机，支持 {t}A → B → C → Target{r} 最多 5 跳递归建连。\r\n\
+             \x20\x20• 端口转发（T1 → 转发）：\r\n\
+             \x20\x20\x20\x20- {b}-L 本地{r}：映射远端端口到手机 127.0.0.1，支持一键浏览器预览（终端双击 localhost:PORT 也可直开）。\r\n\
+             \x20\x20\x20\x20- {b}-R 反向{r}：将本机服务暴露到远端监听端口（SSH 模式）。\r\n\
+             \x20\x20\x20\x20- {b}-D SOCKS5{r}：纯 Rust RFC 1928 动态代理（支持 IPv4/域名/IPv6，SSH 与 Mosh 侧信道均可用）。\r\n\
+             \x20\x20• 查看协商算法：连接后点 T1 顶栏绿色 {g}PQ{r} 徽章。\r\n"
+        ),
+        "mosh" => format!(
+            "{b}MOSH(1){r}                   {d}OhmyKitty v{version} 弱网漫游手册{r}                   {b}MOSH(1){r}\r\n\
+             \r\n\
+             {h}核心能力{r}\r\n\
+             \x20\x20• 协议：SSH 引导启动远端 {t}mosh-server{r} 后切换至纯 Rust UDP/SSP（{t}AES-128-OCB3{r} 认证加密）。\r\n\
+             \x20\x20• 网络漫游：Wi-Fi ↔ 5G 切换、熄屏唤醒自动重建 UDP Socket，会话与 Neovim 光标不断线。\r\n\
+             \x20\x20• 自适应预测回显：实时追踪平滑 RTT，当 {y}RTT ≥ 80ms{r} 自动本地淡灰下划线即时回显，远端回包后无痕校正。\r\n\
+             \x20\x20• 防火墙 3 秒降级：若校园/企业网拦截 UDP 60000–61000，3 秒无首包自动弹出横幅一键无缝切回 SSH。\r\n\
+             \x20\x20• 侧信道增强：Mosh 模式下 SFTP、tmux、AI 扫描、-L 转发与 -D SOCKS5 均自动走独立 SSH 侧信道。\r\n"
+        ),
+        "ai" => format!(
+            "{b}AI(1){r}                   {d}OhmyKitty v{version} AI 编程工作台手册{r}                   {b}AI(1){r}\r\n\
+             \r\n\
+             {h}核心能力（T1 → AI）{r}\r\n\
+             \x20\x20• 会话发现：自动探测远端 tmux 中的 {t}Claude Code / Codex / Gemini (agy) / OpenCode / Aider{r}。\r\n\
+             \x20\x20• 桌面 Keyring 继承：启动 {t}agy{r} 前自动注入桌面 {t}XDG_RUNTIME_DIR{r} 与 {t}DBUS_SESSION_BUS_ADDRESS{r}，免重复登录。\r\n\
+             \x20\x20• 安全脱离：点 {b}脱离 tmux{r} 发送 Ctrl-b d 仅让手机退回 Shell，远端与电脑端 AI 进程无损继续。\r\n\
+             \x20\x20• 文件级 Git 审查：分组查看 Staged/Unstaged/Untracked，单文件 96KB 按需加载、行号跳转 SFTP、📸 基准对比。\r\n\
+             \x20\x20• Prompt 模板库 & 阅读模式：支持 {{var=default}} 填参并附带 Git/选中/终端上下文；原生排版阅读长回复与复制代码块。\r\n\
+             \x20\x20• 传图给 AI：相册选图自动传至 {t}.ohmykitty_uploads/{r} 并在多行编辑器预填 {g}@路径{r}。\r\n\
+             \x20\x20• OSC 99 精准提醒：在 Hook 中输出 {y}printf '\\033]99;;Task completed\\033\\\\'{r} 触发鸿蒙通知直达原窗格。\r\n"
+        ),
+        "sftp" => format!(
+            "{b}SFTP(1){r}                  {d}OhmyKitty v{version} 流式文件手册{r}                  {b}SFTP(1){r}\r\n\
+             \r\n\
+             {h}核心能力（T1 → 文件）{r}\r\n\
+             \x20\x20• 64 KB 分块异步流式引擎：上传/下载在独立 Tokio 任务分块流式读写，边传大文件边 120 FPS 敲终端。\r\n\
+             \x20\x20• 传输中心：支持 10 文件多选上传、实时速率/ETA、暂停取消、字节偏移断点续传与通知栏实时进度条。\r\n\
+             \x20\x20• 冲突安全编辑器：FNV-1a 内容哈希检测远端外部修改，支持行级红绿 Diff 对比、原子临时文件写入、查找与替换。\r\n\
+             \x20\x20• 双向联动：自动跟随 OSC 7 终端目录，提供可点击路径面包屑、★ 目录收藏夹、在此开终端与系统原生文档预览（PDF/DOCX/图片）。\r\n"
+        ),
+        "tmux" => format!(
+            "{b}TMUX(1){r}                  {d}OhmyKitty v{version} tmux 协同手册{r}                  {b}TMUX(1){r}\r\n\
+             \r\n\
+             {h}核心能力（T1 → tmux）{r}\r\n\
+             \x20\x20• 桌面尺寸保护（默认开启）：自动启用 {t}aggressive-resize on{r} 与 {t}window-size latest{r}，手机接入绝不挤窄电脑大屏。\r\n\
+             \x20\x20• 只读旁观（-r）：安全围观电脑端构建或 AI 输出，防止误触按键。\r\n\
+             \x20\x20• 主机自动接入：在主机配置中可设置连接后自动接入或询问目标 tmux 会话。\r\n"
+        ),
+        "omk" => format!(
+            "{b}OMK(1){r}                  {d}OhmyKitty v{version} OMK-IR 脚本手册{r}                 {b}OMK(1){r}\r\n\
+             \r\n\
+             {h}本地与远端编排语法{r}\r\n\
+             \x20\x20• 本地即时执行：{t}@ theme dracula; split h 0.45; mark ERROR{r}\r\n\
+             \x20\x20• 编译运行/反汇编：{t}omk demo{r} | {t}omk run <script>{r} | {t}omk disasm <script>{r}\r\n\
+             \x20\x20• 远端 SSH/Mosh 反向触发（OSC 7770）：\r\n\
+             \x20\x20\x20\x20{y}printf '\\x1b]7770;theme tokyo-night; mark WARN\\x1b\\\\'{r}\r\n\
+             \x20\x20• 支持指令：let | macro/run/repeat | theme | split | font | mark | broadcast | send | notify | copy\r\n"
+        ),
+        "keys" => format!(
+            "{b}KEYS(1){r}                 {d}OhmyKitty v{version} 手势与快捷键手册{r}                {b}KEYS(1){r}\r\n\
+             \r\n\
+             {h}触控与移动端交互{r}\r\n\
+             \x20\x20• 单击终端：唤起/收起系统键盘；双指捏合：缩放终端字号；上下滑动：平滑滚动历史缓冲。\r\n\
+             \x20\x20• 长按文字：自由划词复制/搜/发 AI；双击实体：自动识别 URL、localhost 预览、报错 path:line、IP、Git SHA、颜色与 JSON。\r\n\
+             \x20\x20• 悬浮底栏：支持左手/居中/右手贴边，点 {b}SH/CODE/VIM/AI{r} 切换 4 套场景键位；Ctrl 单击一次、双击锁定。\r\n\
+             \x20\x20• 折叠屏悬停模式：设置页或 ⌘ 开启「悬停触控模式」，上半屏终端 + 下半屏精准触控板。\r\n\
+             \r\n\
+             {h}外接蓝牙键盘（Kitty 协议 · Ctrl+Shift+...）{r}\r\n\
+             \x20\x20{b}T / W{r} 新建/关闭标签 · {b}← / →{r} 切换标签 · {b}Enter / L{r} 分屏/切布局 · {b}+ / -{r} 调字号\r\n"
+        ),
+        "harmony" => format!(
+            "{b}HARMONY(1){r}               {d}OhmyKitty v{version} 鸿蒙生态手册{r}               {b}HARMONY(1){r}\r\n\
+             \r\n\
+             {h}鸿蒙原生差异化能力{r}\r\n\
+             \x20\x20• 桌面服务卡片：长按桌面图标添加 2×2 / 2×4 卡片，一键「续工作 / AI 台 / 首页」。\r\n\
+             \x20\x20• 系统分享菜单：从图库、文件管理、浏览器、微信「分享 → OhmyKitty」，直传远端目录或填入 AI Prompt。\r\n\
+             \x20\x20• 通知栏进度与点击直达：SFTP 传输实时显示百分比；点击 AI 通知冷/热启动精准跳回原标签窗格。\r\n\
+             \x20\x20• 换机备份与脱敏诊断：T1 → 设置 →「换机备份 / 脱敏诊断」导出剥离私钥的加密备份或脱敏诊断报告。\r\n"
+        ),
+        other => format!(
+            "\x1b[38;2;243;139;168mman:\x1b[0m No manual entry for '{other}'\r\n\
+             {d}可用手册：{r}{t}man ohmykitty{r} | {t}man ssh{r} | {t}man mosh{r} | {t}man ai{r} | {t}man sftp{r} | {t}man tmux{r} | {t}man omk{r} | {t}man keys{r} | {t}man harmony\r\n"
+        ),
+    }
 }

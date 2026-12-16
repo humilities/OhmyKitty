@@ -184,6 +184,15 @@ export struct CommandPalette {
       payload: 'show_crypto_info'
     });
     items.push({
+      id: 'act_feature_guide',
+      category: '手册',
+      title: '打开 OhmyKitty v1.0 功能说明（同 man ohmykitty）',
+      subtitle: '交互式查看全量功能、快捷键、AI 工作台与鸿蒙生态指南',
+      accent: '#CBA6F7',
+      kind: 'action',
+      payload: 'open_feature_guide'
+    });
+    items.push({
       id: 'act_prompt',
       category: '输入',
       title: '打开多行命令 / AI Prompt 编辑器',

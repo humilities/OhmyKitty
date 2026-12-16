@@ -1,6 +1,6 @@
 # OhmyKitty Pre-Release 性能基准与 T01–T38 真机回归验证报告
 
-> **阶段**：v1.0.0-rc5（Track A `Sprint 5A–5C` × Track B `UX-1–UX-5` 双轨全部收官 · 待真机回归验收后发 Release Tag）  
+> **阶段**：**v1.0.0 正式发布版**（Track A `Sprint 5A–5C` × Track B `UX-1–UX-5` + 首启功能说明 + 内置 `man` 手册体系全部完成并实装真机）  
 > **日期**：2026-12-16  
 > **真机测试环境**：Huawei nova 12 Pro (`ADA-AL00`) · `OpenHarmony-7.0.0.111` · `arm64-v8a` · HDC `26K0224319000629`
 
