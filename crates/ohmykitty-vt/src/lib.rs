@@ -443,6 +443,9 @@ pub trait TerminalBackend: Send {
         max_lines: usize,
     ) -> Result<Vec<String>, String>;
 
+    /// Extract up to `max_lines` recent logical (soft-wrap rejoined) lines from scrollback + screen.
+    fn recent_logical_lines(&self, max_lines: usize) -> Vec<String>;
+
     /// Number of new main-screen lines appended while the user is scrolled up viewing history (`0` on alt-screen or at bottom).
     fn unread_output_lines(&self) -> usize;
 
@@ -814,6 +817,10 @@ impl TerminalBackend for AlacrittyBackend {
         max_lines: usize,
     ) -> Result<Vec<String>, String> {
         search::extract_matching_lines(&self.term, query, use_regex, case_sensitive, max_lines)
+    }
+
+    fn recent_logical_lines(&self, max_lines: usize) -> Vec<String> {
+        search::extract_recent_lines(&self.term, max_lines)
     }
 
     fn unread_output_lines(&self) -> usize {

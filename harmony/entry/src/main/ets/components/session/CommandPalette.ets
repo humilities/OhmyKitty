@@ -166,6 +166,33 @@ export struct CommandPalette {
       payload: 'open_editor'
     });
     items.push({
+      id: 'act_prompt_lib',
+      category: 'AI',
+      title: '打开 AI Prompt 模板库（支持变量与上下文预览）',
+      subtitle: '代码审查 / 排错 / 写测试 / Commit，自动附加 Git 与终端输出',
+      accent: '#CBA6F7',
+      kind: 'action',
+      payload: 'open_prompt_library'
+    });
+    items.push({
+      id: 'act_reading_mode',
+      category: '阅读',
+      title: '打开 AI 原生 Markdown 阅读模式',
+      subtitle: '独立排版、代码块单独复制、表格横滚与字号缩放',
+      accent: '#94E2D5',
+      kind: 'action',
+      payload: 'open_reading_mode'
+    });
+    items.push({
+      id: 'act_timeline',
+      category: '项目',
+      title: '查看项目任务时间线（Task Timeline）',
+      subtitle: '按时间回溯连接、AI 任务、Prompt、文件编辑与 Git 审查记录',
+      accent: '#F9E2AF',
+      kind: 'action',
+      payload: 'open_timeline'
+    });
+    items.push({
       id: 'act_git_diff',
       category: 'AI / Git',
       title: '查看远端 Git Diff（审查代码改动）',

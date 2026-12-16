@@ -58,7 +58,8 @@ export class AiNotifier {
     title: string,
     body: string,
     context?: common.UIAbilityContext,
-    target?: AiNotificationTarget
+    target?: AiNotificationTarget,
+    hideBodyOnLockScreen: boolean = false
   ): Promise<void> {
     if (kind === 'info') {
       return;
@@ -69,13 +70,17 @@ export class AiNotifier {
         return;
       }
       const id = AiNotifier.nextId++;
-      const hostPrefix = target && target.hostName.length > 0 ? `[${target.hostName}] ` : '';
-      const labelTitle = title.trim().length > 0
-        ? `${hostPrefix}${title.trim()}`
-        : `${hostPrefix}${kind === 'waiting_input' ? 'AI 等待输入确认' : 'AI 任务已完成'}`;
-      const textBody = body.trim().length > 0
-        ? body.trim()
-        : (kind === 'waiting_input' ? '点击通知立即回到对应会话回复确认。' : '远端任务已返回完成信号，点击查看结果。');
+      const hostPrefix = (!hideBodyOnLockScreen && target && target.hostName.length > 0) ? `[${target.hostName}] ` : '';
+      const labelTitle = hideBodyOnLockScreen
+        ? (kind === 'waiting_input' ? 'OhmyKitty · AI 等待确认' : 'OhmyKitty · AI 任务更新')
+        : (title.trim().length > 0
+            ? `${hostPrefix}${title.trim()}`
+            : `${hostPrefix}${kind === 'waiting_input' ? 'AI 等待输入确认' : 'AI 任务已完成'}`);
+      const textBody = hideBodyOnLockScreen
+        ? '已开启隐私保护，点击解锁进入 OhmyKitty 查看详情。'
+        : (body.trim().length > 0
+            ? body.trim()
+            : (kind === 'waiting_input' ? '点击通知立即回到对应会话回复确认。' : '远端任务已返回完成信号，点击查看结果。'));
 
       const req: notificationManager.NotificationRequest = {
         id: id,

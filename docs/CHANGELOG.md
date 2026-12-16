@@ -4,6 +4,26 @@
 
 ---
 
+## 2026-12-16 · UX-3 落地并真机装包（文件级 Git Diff 审查 + AI 基准快照对比 + Prompt 模板库 + 原生 Markdown 阅读模式 + 任务时间线 + 隐私通知过滤）
+
+### Track B · UX-3（AI 编程体验 2.0 & 文件级 Git Review 全链路落地）
+- **使用技术与核心升级**：
+  1. **Rust 按需单文件 Git Diff 与软换行逻辑行提取**（`crates/ohmykitty-vt/src/search.rs`、`crates/ohmykitty-engine/src/lib.rs`、`crates/ohmykitty-net/src/ai.rs`、`crates/ohmykitty-ohos/src/lib.rs`）：
+     - `build_git_diff_command()` 与 `parse_git_diff_output()` 升级解析 `git status --porcelain` + `git diff --numstat` + `git diff --cached --numstat`，输出按 `staged / unstaged / untracked` 分组的精确文件级 `+added / -deleted` 清单；新增 **`gitInspectFileDiff(cwd, path, staged, untracked)`** NAPI 按需拉取单文件 96 KB 独立限额 Diff（含未追踪新文件预览），彻底消除整库 90 KB 截断瓶颈；
+     - 在 `ohmykitty-vt` 零 `unsafe` 环境下新增 `extract_recent_lines()` 并暴露 **`getRecentScreenText(maxLines)`** NAPI，把终端软换行自动重新拼接为纯净 UTF-8 逻辑行，直接支撑阅读模式与 Prompt 上下文附带；
+  2. **文件级 Git Review 工作台 & AI 基准快照对比**（`components/session/GitDiffModal.ets`）：
+     - 总览页按「未暂存 / 已暂存 / 未追踪」可折叠展示全部改动文件、`+N -M` 行数统计、`✓ 已阅` 进度与 **`📸 记基准` / `基准对比`**（精准高亮自基准快照以来 AI 新改动的文件）；
+     - 单文件详情页支持真实新旧双行号、**`↑ / ↓ 块`（Hunk）跳转**、**自动换行/横向滚动切换**、**点击新行号直达 SFTP 编辑器对应行**、点击任意代码块 **`问 AI 此块` / `复制`** 与 **`✓ 标已阅`**；
+  3. **Prompt 模板库（支持变量与附加上下文预览）**（`model/PromptTemplateStore.ets`、`components/session/PromptLibraryModal.ets`）：
+     - 内置 6 套高频开发模板（代码审查 / 分析当前报错 / 补充单元测试 / 生成 Commit / 排查性能 / 更新文档）并支持自定义增删；支持 `{{变量=默认值}}` 填参、勾选实时附加「Git 状态 / 选中文本 / 最近 40 行终端输出」，发送前完整预览，支持「填入 AI 编辑框」或「直接发送 ↵」；
+  4. **原生 AI Markdown 阅读模式**（`components/session/ReadingModeModal.ets`）：
+     - 从 Rust 拉取纯净终端逻辑行并原生解析标题、带语言标签与独立 **`复制代码`** 按钮的横滚代码块、横滚 Markdown 表格、引用块、列表与可自由划词的段落，支持 **`A- / A+`** 字号缩放、复制全文与一键引用追问 AI；
+  5. **AI Mission Control 升级、隐私通知过滤 & 项目任务时间线**（`components/session/AiPanel.ets`、`components/session/AiAlertCenterModal.ets`、`components/session/TaskTimelineModal.ets`、`model/HostStore.ets`、`model/ProjectStore.ets`、`services/AiNotifier.ets`）：
+     - `AiPanel` 顶栏新增 **`模板库 / 阅读模式 / 时间线 / 消息`** 快达与实时状态汇总胶囊（`⏳ 等待 / ⚡ 运行 / ✓ 完成`）；
+     - `AiAlertCenterModal` 与 `AiNotifier` 落地 **提醒过滤（全部 / 仅等待确认 / 仅任务完成）**、**锁屏隐藏通知正文**隐私开关与**按主机静音**；
+     - 新增最多 80 条轻量元数据活动日志与 **`TaskTimelineModal`**（按主机/项目筛选，方便跨天回溯）。
+- **验证与实装**：全库 `cargo test` **29/29 通过**（新增文件级 Git Diff 单测），Release `arm64-v8a` `.so` + `hvigorw.bat assembleHap` **0 Error（12.43s）**，已通过 `hdc install -r` 实装至 Huawei nova 12 Pro 真机（暂未打 Release Tag）。
+
 ## 2026-12-16 · UX-2 落地并真机装包（3 秒续工作首页 + `Project Workspace` 项目工作区引擎 + 统一全局搜索 2.0）
 
 ### Track B · UX-2（首页、项目工作区与全局搜索全链路闭环）

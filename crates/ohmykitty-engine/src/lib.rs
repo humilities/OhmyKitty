@@ -111,6 +111,10 @@ impl SessionEngine {
             .search_matching_lines(query, use_regex, case_sensitive, max_lines)
     }
 
+    pub fn recent_logical_lines(&self, max_lines: usize) -> Vec<String> {
+        self.vt.recent_logical_lines(max_lines)
+    }
+
     pub fn unread_output_lines(&self) -> usize {
         self.vt.unread_output_lines()
     }

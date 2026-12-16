@@ -1,17 +1,24 @@
+import { AiNotifyFilterMode } from '../../model/HostStore';
 import { AiAlertItem } from '../../services/AiNotifier';
 import { formatRelativeTime } from '../../model/WorkspaceState';
 
 /**
- * UX-1: AI Notification Queue & History Center Modal (Obsidian Glass).
- * Retains multiple concurrent AI alerts with unread state, source transparency,
- * and one-tap jump straight to the originating tab/session or reply editor.
+ * UX-1 + UX-3: AI Notification Queue, History & Privacy Policy Center (Obsidian Glass).
+ * Retains multiple concurrent AI alerts with unread state, filter mode (all / waiting / completed),
+ * lock-screen body privacy switch, per-host mute, and one-tap jump straight to the target session.
  */
 @Component
 export struct AiAlertCenterModal {
   @Prop alerts: AiAlertItem[] = [];
+  @Prop notifyFilter: AiNotifyFilterMode = 'all';
+  @Prop hideBodyOnLockScreen: boolean = false;
+  @Prop mutedHosts: string[] = [];
   @Prop isLandscape: boolean = false;
 
   onJumpAlert: (item: AiAlertItem, openPrompt: boolean) => void = () => {};
+  onChangeFilter: (mode: AiNotifyFilterMode) => void = () => {};
+  onToggleHideBody: (hide: boolean) => void = () => {};
+  onToggleMuteHost: (hostName: string) => void = () => {};
   onMarkAllRead: () => void = () => {};
   onClearAll: () => void = () => {};
   onClose: () => void = () => {};
@@ -72,6 +79,39 @@ export struct AiAlertCenterModal {
           .backgroundColor('#1C2032')
           .border({ width: 1, color: '#2E344D', radius: 8 })
           .onClick(() => this.onClose())
+      }
+      .width('100%')
+
+      // UX-3 Notification Filter & Privacy Controls
+      Row({ space: 5 }) {
+        ForEach([
+          ['all', '全部提醒'],
+          ['waiting_only', '仅等待确认'],
+          ['completed_only', '仅任务完成']
+        ], (pair: string[]) => {
+          Button(pair[1], { type: ButtonType.Normal, stateEffect: false })
+            .height(24)
+            .padding({ left: 8, right: 8 })
+            .fontSize(9)
+            .fontColor(this.notifyFilter === pair[0] ? '#11111B' : '#BAC2DE')
+            .backgroundColor(this.notifyFilter === pair[0] ? '#89B4FA' : '#191C2B')
+            .border({ width: 1, color: this.notifyFilter === pair[0] ? '#89B4FA' : '#2A3047', radius: 6 })
+            .onClick(() => this.onChangeFilter(pair[0] as AiNotifyFilterMode))
+        }, (pair: string[]) => pair[0])
+
+        Blank()
+
+        Button(this.hideBodyOnLockScreen ? '🔒 锁屏隐正文' : '🔓 显正文', {
+          type: ButtonType.Normal,
+          stateEffect: false
+        })
+          .height(24)
+          .padding({ left: 8, right: 8 })
+          .fontSize(9)
+          .fontColor(this.hideBodyOnLockScreen ? '#A6E3A1' : '#9EA7C4')
+          .backgroundColor(this.hideBodyOnLockScreen ? '#172920' : '#191C2B')
+          .border({ width: 1, color: this.hideBodyOnLockScreen ? '#2B4E3B' : '#2A3047', radius: 6 })
+          .onClick(() => this.onToggleHideBody(!this.hideBodyOnLockScreen))
       }
       .width('100%')
 
@@ -173,6 +213,21 @@ export struct AiAlertCenterModal {
                     .backgroundColor('#23283D')
                     .border({ width: 1, color: '#343B59', radius: 6 })
                     .onClick(() => this.onJumpAlert(item, false))
+
+                  if (item.hostName.length > 0) {
+                    Blank()
+                    Button(this.mutedHosts.includes(item.hostName) ? '取消静音' : '静音此机', {
+                      type: ButtonType.Normal,
+                      stateEffect: false
+                    })
+                      .height(24)
+                      .padding({ left: 7, right: 7 })
+                      .fontSize(9)
+                      .fontColor(this.mutedHosts.includes(item.hostName) ? '#F9E2AF' : '#7A829E')
+                      .backgroundColor('#161826')
+                      .border({ width: 1, color: '#2A3047', radius: 6 })
+                      .onClick(() => this.onToggleMuteHost(item.hostName))
+                  }
                 }
                 .width('100%')
               }

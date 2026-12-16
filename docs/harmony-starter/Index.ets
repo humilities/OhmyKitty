@@ -8,6 +8,7 @@ import { filePreview } from '@kit.PreviewKit';
 import ohmykitty from 'libohmykitty_ohos.so';
 import { BiometricAuth } from '../model/BiometricAuth';
 import {
+  AiNotifyFilterMode,
   AppLanguageMode,
   CommandSnippet,
   HostEnv,
@@ -24,8 +25,11 @@ import {
   ProjectEntryAction,
   ProjectStore,
   ProjectWorkspace,
-  RecentFileRecord
+  RecentFileRecord,
+  TimelineEvent,
+  TimelineEventKind
 } from '../model/ProjectStore';
+import { PromptTemplate, PromptTemplateStore } from '../model/PromptTemplateStore';
 import { KeyVault } from '../model/KeyVault';
 import { CtrlMode, InputRouter } from '../services/InputRouter';
 import { DraftMeta, DraftMetaInput, DraftStorageMode, DraftStore } from '../services/DraftStore';
@@ -46,6 +50,9 @@ import { AiAlertBanner } from '../components/session/AiAlertBanner';
 import { AiAlertCenterModal } from '../components/session/AiAlertCenterModal';
 import { DraftCenterModal } from '../components/session/DraftCenterModal';
 import { GitDiffModal } from '../components/session/GitDiffModal';
+import { PromptLibraryModal } from '../components/session/PromptLibraryModal';
+import { ReadingModeModal } from '../components/session/ReadingModeModal';
+import { TaskTimelineModal } from '../components/session/TaskTimelineModal';
 import { HostManagerPanel } from '../components/session/HostManagerPanel';
 import { CommandPalette, PaletteAction, SearchTabEntry } from '../components/session/CommandPalette';
 import { HomeActiveTabSummary, HomeDashboard } from '../components/session/HomeDashboard';
@@ -267,6 +274,16 @@ struct Index {
   @State recentFiles: RecentFileRecord[] = [];
   @State showProjectForm: boolean = false;
   @State editingProject: ProjectWorkspace | null = null;
+  @State promptTemplates: PromptTemplate[] = [];
+  @State timelineEvents: TimelineEvent[] = [];
+  @State showPromptLibrary: boolean = false;
+  @State showReadingMode: boolean = false;
+  @State showTimelineModal: boolean = false;
+  @State aiNotifyFilter: AiNotifyFilterMode = 'all';
+  @State aiNotifyHideBody: boolean = false;
+  @State aiMutedHosts: string[] = [];
+  @State gitBaselineMapJson: string = '';
+  @State gitBaselineRecordedAt: number = 0;
   @State appLanguage: AppLanguageMode = 'system';
 
   // Input Safety (Paste Preview), Broadcast & Orientation Preferences (Sprint 1A)
@@ -400,6 +417,7 @@ struct Index {
   private toastTimer: number = -1;
   private hostStore?: HostStore;
   private projectStore?: ProjectStore;
+  private promptTplStore?: PromptTemplateStore;
   private draftStore?: DraftStore;
   private workspaceStore?: WorkspaceStore;
   private hostContext?: common.UIAbilityContext;
@@ -444,6 +462,12 @@ struct Index {
         this.projectStore = new ProjectStore(ctx);
         this.projects = this.projectStore.listProjects();
         this.recentFiles = this.projectStore.listRecentFiles();
+        this.timelineEvents = this.projectStore.listTimeline();
+        this.promptTplStore = new PromptTemplateStore(ctx);
+        this.promptTemplates = this.promptTplStore.listTemplates();
+        this.aiNotifyFilter = this.hostStore.getAiNotifyFilter();
+        this.aiNotifyHideBody = this.hostStore.getAiNotifyHideBody();
+        this.aiMutedHosts = this.hostStore.getMutedAiHosts();
         this.launchPageMode = this.hostStore.getLaunchPage();
         this.workspaceStore = new WorkspaceStore(ctx);
         const savedWs = this.workspaceStore.load();
@@ -1261,16 +1285,40 @@ struct Index {
     this.activeAiAlert = item;
 
     if (this.aiNotifyEnabled) {
-      const target: AiNotificationTarget = {
-        alertId: item.id,
-        tabId: tabId,
-        paneIdx: paneIdx,
-        hostId: hostId,
-        hostName: hostName,
-        kind: kind
-      };
-      AiNotifier.publish(kind, title, body, this.hostContext, target);
+      const isMuted = hostName.length > 0 && this.aiMutedHosts.includes(hostName);
+      const passesFilter =
+        this.aiNotifyFilter === 'all' ||
+        (this.aiNotifyFilter === 'waiting_only' && kind === 'waiting_input') ||
+        (this.aiNotifyFilter === 'completed_only' && kind === 'completed');
+      if (!isMuted && passesFilter) {
+        const target: AiNotificationTarget = {
+          alertId: item.id,
+          tabId: tabId,
+          paneIdx: paneIdx,
+          hostId: hostId,
+          hostName: hostName,
+          kind: kind
+        };
+        AiNotifier.publish(kind, title, body, this.hostContext, target, this.aiNotifyHideBody);
+      }
     }
+    this.logTimeline('ai_alert', `${title || (kind === 'waiting_input' ? 'AI 等待输入' : 'AI 任务完成')}`, body);
+  }
+
+  private logTimeline(kind: TimelineEventKind, summary: string, detail: string = ''): void {
+    if (!this.projectStore) {
+      return;
+    }
+    const active = this.activeTab();
+    const hostName = active?.lastHost?.name ?? active?.label ?? 'local';
+    const matchingProj = this.projects.find((p: ProjectWorkspace) => p.hostId === active?.lastHost?.id);
+    this.timelineEvents = this.projectStore.appendTimeline(
+      kind,
+      hostName,
+      matchingProj ? matchingProj.name : '',
+      summary,
+      detail
+    );
   }
 
   private markAiAlertRead(alertId: number): void {
@@ -2613,6 +2661,24 @@ struct Index {
       case 'open_editor':
         this.openCommandEditor('', 'prompt');
         break;
+      case 'open_prompt_library':
+        this.showHomeDashboard = false;
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showPromptLibrary = true;
+        break;
+      case 'open_reading_mode':
+        this.showHomeDashboard = false;
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showReadingMode = true;
+        break;
+      case 'open_timeline':
+        this.showHomeDashboard = false;
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showTimelineModal = true;
+        break;
       case 'open_git_diff':
         this.openGitDiffReview(this.activeCwd);
         break;
@@ -2966,6 +3032,9 @@ struct Index {
       this.showAiAlertCenter ||
       this.showDraftCenter ||
       this.showProjectForm ||
+      this.showPromptLibrary ||
+      this.showReadingMode ||
+      this.showTimelineModal ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -2995,6 +3064,9 @@ struct Index {
     this.showDraftCenter = false;
     this.showProjectForm = false;
     this.editingProject = null;
+    this.showPromptLibrary = false;
+    this.showReadingMode = false;
+    this.showTimelineModal = false;
     this.showGitDiffModal = false;
     this.showFilteredLogs = false;
     this.showKittyConfModal = false;
@@ -3021,6 +3093,9 @@ struct Index {
       this.showAiAlertCenter ||
       this.showDraftCenter ||
       this.showProjectForm ||
+      this.showPromptLibrary ||
+      this.showReadingMode ||
+      this.showTimelineModal ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -3159,6 +3234,7 @@ struct Index {
       this.updateTabById(tid, `${useMosh ? 'mosh:' : ''}${profile.username}@${profile.host}`, profile, env);
       this.updateTabConnection(tid, 'connecting', '', '', useMosh ? 'mosh' : 'ssh');
       this.syncRemoteKeepAlive();
+      this.logTimeline('connect', `连接 ${profile.name}`, `${useMosh ? 'MOSH' : 'SSH'} · ${profile.username}@${profile.host}`);
       this.statusNotice = '';
       this.showConnectBar = false;
       this.hideKeyboard();
@@ -4386,11 +4462,33 @@ struct Index {
               activeCwd: this.activeCwd,
               protectDesktopSize: this.tmuxProtectDesktop,
               notificationsEnabled: this.aiNotifyEnabled,
+              unreadAlertCount: this.unreadAiAlertCount(),
               refreshTrigger: this.aiRefreshSeq,
               onToggleNotifications: (enabled: boolean) => {
                 this.toggleAiNotifications(enabled);
               },
+              onOpenPromptLibrary: () => {
+                this.showConnectBar = false;
+                this.hideKeyboard();
+                this.showPromptLibrary = true;
+              },
+              onOpenReadingMode: () => {
+                this.showConnectBar = false;
+                this.hideKeyboard();
+                this.showReadingMode = true;
+              },
+              onOpenTimeline: () => {
+                this.showConnectBar = false;
+                this.hideKeyboard();
+                this.showTimelineModal = true;
+              },
+              onOpenAlertCenter: () => {
+                this.showConnectBar = false;
+                this.hideKeyboard();
+                this.showAiAlertCenter = true;
+              },
               onEnteredSession: (label: string, readOnly: boolean, openPromptAfter: boolean) => {
+                this.logTimeline('ai_launch', readOnly ? `旁观 ${label}` : `进入 ${label}`, this.activeCwd);
                 this.showConnectBar = false;
                 this.showToast(
                   readOnly ? `只读旁观 ${label}` : `已进入 ${label}`
@@ -5130,8 +5228,24 @@ struct Index {
           targetCwd: this.gitDiffCwd,
           isLandscape: this.isLandscape,
           canvasHeightVp: this.canvasHeightVp,
+          baselineMapJson: this.gitBaselineMapJson,
+          baselineRecordedAt: this.gitBaselineRecordedAt,
+          onSaveBaseline: (mapJson: string) => {
+            this.gitBaselineMapJson = mapJson;
+            this.gitBaselineRecordedAt = Date.now();
+            this.logTimeline('git_review', '记录 Git 变更基准快照', this.gitDiffCwd || this.activeCwd);
+            this.showToast('已记录当前 Git 状态为基准快照');
+          },
+          onOpenFileAtLine: (fullPath: string, lineNo: number) => {
+            this.showGitDiffModal = false;
+            this.openRemotePathInSftp(fullPath, lineNo);
+          },
+          onCopyText: (text: string, label: string) => {
+            this.copyTextToClipboard(text, label);
+          },
           onAskAiReview: (promptText: string) => {
             this.showGitDiffModal = false;
+            this.logTimeline('git_review', '发送 Git Diff 审查给 AI', this.gitDiffCwd || this.activeCwd);
             this.openCommandEditor(promptText, 'prompt');
           },
           onClose: () => {
@@ -6038,13 +6152,36 @@ struct Index {
         })
       }
 
-      // UX-1: AI Message Center Modal (Multi-alert Queue & History)
+      // UX-1 + UX-3: AI Message Center Modal (Multi-alert Queue, Filter & Lock-screen Privacy)
       if (this.showAiAlertCenter) {
         AiAlertCenterModal({
           alerts: this.aiAlertList,
+          notifyFilter: this.aiNotifyFilter,
+          hideBodyOnLockScreen: this.aiNotifyHideBody,
+          mutedHosts: this.aiMutedHosts,
           isLandscape: this.isLandscape,
           onJumpAlert: (item: AiAlertItem, openPrompt: boolean) => {
             this.jumpToAiAlert(item, openPrompt);
+          },
+          onChangeFilter: (mode: AiNotifyFilterMode) => {
+            this.aiNotifyFilter = mode;
+            if (this.hostStore) {
+              this.hostStore.setAiNotifyFilter(mode);
+            }
+          },
+          onToggleHideBody: (hide: boolean) => {
+            this.aiNotifyHideBody = hide;
+            if (this.hostStore) {
+              this.hostStore.setAiNotifyHideBody(hide);
+            }
+            this.showToast(hide ? '已开启锁屏隐藏 AI 通知正文' : '已关闭锁屏隐藏通知正文');
+          },
+          onToggleMuteHost: (hostName: string) => {
+            if (this.hostStore) {
+              this.aiMutedHosts = this.hostStore.toggleMuteAiHost(hostName);
+              const muted = this.aiMutedHosts.includes(hostName);
+              this.showToast(muted ? `已静音 ${hostName} 的系统通知` : `已恢复 ${hostName} 的系统通知`);
+            }
           },
           onMarkAllRead: () => {
             this.markAllAiAlertsRead();
@@ -6055,6 +6192,86 @@ struct Index {
           },
           onClose: () => {
             this.showAiAlertCenter = false;
+          }
+        })
+      }
+
+      // UX-3: Prompt Template Library Modal
+      if (this.showPromptLibrary) {
+        PromptLibraryModal({
+          templates: this.promptTemplates,
+          isRemoteConnected: this.activeConnState === 'connected',
+          activeCwd: this.activeCwd,
+          selectedTerminalText: this.lastSelectedText,
+          isLandscape: this.isLandscape,
+          onFillEditor: (assembled: string) => {
+            this.showPromptLibrary = false;
+            this.openCommandEditor(assembled, 'prompt');
+          },
+          onSendNow: (assembled: string) => {
+            this.showPromptLibrary = false;
+            const ok = InputRouter.sendEditorContent(
+              this.activeTabId,
+              ohmykitty.activePaneIndex(),
+              assembled,
+              true,
+              true
+            );
+            if (ok) {
+              this.logTimeline('prompt', '使用模板发送 AI Prompt', assembled.slice(0, 60));
+              this.showToast('已发送模板 Prompt');
+            }
+          },
+          onSaveCustom: (tpl: PromptTemplate) => {
+            if (this.promptTplStore) {
+              this.promptTemplates = this.promptTplStore.saveCustomTemplate(tpl);
+              this.showToast(`已保存模板：${tpl.name}`);
+            }
+          },
+          onDeleteCustom: (id: string) => {
+            if (this.promptTplStore) {
+              this.promptTemplates = this.promptTplStore.removeCustomTemplate(id);
+              this.showToast('已删除自定义模板');
+            }
+          },
+          onClose: () => {
+            this.showPromptLibrary = false;
+          }
+        })
+      }
+
+      // UX-3: Native AI Markdown Reading Mode Modal
+      if (this.showReadingMode) {
+        ReadingModeModal({
+          isLandscape: this.isLandscape,
+          canvasHeightVp: this.canvasHeightVp,
+          onCopyText: (text: string, label: string) => {
+            this.copyTextToClipboard(text, label);
+          },
+          onSendToAiEditor: (text: string) => {
+            this.showReadingMode = false;
+            this.openCommandEditor(text, 'prompt');
+          },
+          onClose: () => {
+            this.showReadingMode = false;
+          }
+        })
+      }
+
+      // UX-3: Project Task Timeline Modal
+      if (this.showTimelineModal) {
+        TaskTimelineModal({
+          events: this.timelineEvents,
+          isLandscape: this.isLandscape,
+          onClearTimeline: () => {
+            if (this.projectStore) {
+              this.projectStore.clearTimeline();
+              this.timelineEvents = [];
+              this.showToast('已清空项目任务时间线');
+            }
+          },
+          onClose: () => {
+            this.showTimelineModal = false;
           }
         })
       }

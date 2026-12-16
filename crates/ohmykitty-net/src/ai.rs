@@ -462,20 +462,35 @@ pub fn build_launch_ai_session_command(
     Ok(cmd)
 }
 
-/// Snapshot returned by a single-roundtrip remote Git status + unified diff inspection.
+/// Per-file change summary for UX-3 File-Level Git Review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitFileChange {
+    pub path: String,
+    pub code: String,
+    /// `"staged"`, `"unstaged"`, or `"untracked"`.
+    pub section: String,
+    pub added: i32,
+    pub deleted: i32,
+    pub binary: bool,
+}
+
+/// Snapshot returned by a single-roundtrip remote Git status + file-level numstat + summary diff inspection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitDiffSnapshot {
     pub is_repo: bool,
     pub root: String,
     pub branch: String,
     pub status_lines: Vec<String>,
+    pub files: Vec<GitFileChange>,
+    pub total_added: i32,
+    pub total_deleted: i32,
     pub stat_summary: String,
     pub diff_text: String,
     pub truncated: bool,
 }
 
-/// Build a single-roundtrip POSIX shell command to inspect `git status` + `git diff` in `cwd`.
-/// Caps diff output cleanly so huge lockfiles never stall mobile rendering.
+/// Build a single-roundtrip POSIX shell command to inspect file-level `git status` + `numstat`
+/// (staged & unstaged) + summary `git diff` in `cwd`.
 pub fn build_git_diff_command(cwd: Option<&str>) -> String {
     let cd_prefix = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
         Some(dir) => format!("cd {} 2>/dev/null || true; ", shell_quote(dir)),
@@ -488,21 +503,79 @@ pub fn build_git_diff_command(cwd: Option<&str>) -> String {
          echo \"__OMK_GIT_ROOT__:$(git rev-parse --show-toplevel 2>/dev/null)\"; \
          echo \"__OMK_GIT_BRANCH__:$(git rev-parse --abbrev-ref HEAD 2>/dev/null)\"; \
          echo '__OMK_GIT_STATUS__'; \
-         git status --short 2>/dev/null | head -n 60; \
+         git status --porcelain 2>/dev/null | head -n 150; \
+         echo '__OMK_GIT_NUMSTAT_UNSTAGED__'; \
+         git diff --numstat 2>/dev/null | head -n 150; \
+         echo '__OMK_GIT_NUMSTAT_STAGED__'; \
+         git diff --cached --numstat 2>/dev/null | head -n 150; \
          echo '__OMK_GIT_STAT__'; \
          git diff --stat 2>/dev/null | tail -n 1; \
          echo '__OMK_GIT_DIFF__'; \
-         git diff --no-color 2>/dev/null | head -c 90000; \
+         git diff --no-color 2>/dev/null | head -c 45000; \
          fi"
     )
 }
 
+/// Build a focused on-demand command to fetch the unified diff (or file content for untracked files)
+/// of a single file in `cwd`, capped safely at 96 KB so large lockfiles never freeze mobile UI.
+pub fn build_git_file_diff_command(
+    cwd: Option<&str>,
+    file_path: &str,
+    staged: bool,
+    untracked: bool,
+) -> String {
+    let cd_prefix = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dir) => format!("cd {} 2>/dev/null || true; ", shell_quote(dir)),
+        None => String::new(),
+    };
+    let q_file = shell_quote(file_path.trim());
+    if untracked {
+        format!(
+            "{cd_prefix}if [ -f {q_file} ]; then \
+             echo \"diff --git a/{f} b/{f}\"; \
+             echo \"--- /dev/null\"; \
+             echo \"+++ b/{f}\"; \
+             echo \"@@ -0,0 +1,1 @@\"; \
+             head -c 96000 {q_file} 2>/dev/null | sed 's/^/+/'; \
+             else echo '__OMK_GIT_FILE_MISSING__'; fi",
+            f = file_path.trim().replace('"', "'")
+        )
+    } else if staged {
+        format!(
+            "{cd_prefix}git diff --cached --no-color -- {q_file} 2>/dev/null | head -c 96000"
+        )
+    } else {
+        format!(
+            "{cd_prefix}git diff --no-color -- {q_file} 2>/dev/null | head -c 96000"
+        )
+    }
+}
+
+fn parse_numstat_line(line: &str) -> Option<(String, i32, i32, bool)> {
+    let mut parts = line.splitn(3, '\t');
+    let add_s = parts.next()?.trim();
+    let del_s = parts.next()?.trim();
+    let path = parts.next()?.trim().to_string();
+    if path.is_empty() {
+        return None;
+    }
+    if add_s == "-" || del_s == "-" {
+        return Some((path, 0, 0, true));
+    }
+    let added = add_s.parse::<i32>().unwrap_or(0);
+    let deleted = del_s.parse::<i32>().unwrap_or(0);
+    Some((path, added, deleted, false))
+}
+
 /// Parse stdout from [`build_git_diff_command`] into a structured [`GitDiffSnapshot`].
 pub fn parse_git_diff_output(stdout: &str) -> GitDiffSnapshot {
+    use std::collections::HashMap;
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Sec {
         Header,
         Status,
+        NumUnstaged,
+        NumStaged,
         Stat,
         Diff,
     }
@@ -511,6 +584,8 @@ pub fn parse_git_diff_output(stdout: &str) -> GitDiffSnapshot {
     let mut root = String::new();
     let mut branch = String::new();
     let mut status_lines: Vec<String> = Vec::new();
+    let mut unstaged_stats: HashMap<String, (i32, i32, bool)> = HashMap::new();
+    let mut staged_stats: HashMap<String, (i32, i32, bool)> = HashMap::new();
     let mut stat_summary = String::new();
     let mut diff_lines: Vec<&str> = Vec::new();
 
@@ -532,6 +607,14 @@ pub fn parse_git_diff_output(stdout: &str) -> GitDiffSnapshot {
             sec = Sec::Status;
             continue;
         }
+        if line == "__OMK_GIT_NUMSTAT_UNSTAGED__" {
+            sec = Sec::NumUnstaged;
+            continue;
+        }
+        if line == "__OMK_GIT_NUMSTAT_STAGED__" {
+            sec = Sec::NumStaged;
+            continue;
+        }
         if line == "__OMK_GIT_STAT__" {
             sec = Sec::Stat;
             continue;
@@ -547,6 +630,16 @@ pub fn parse_git_diff_output(stdout: &str) -> GitDiffSnapshot {
                     status_lines.push(line.to_string());
                 }
             }
+            Sec::NumUnstaged => {
+                if let Some((path, a, d, bin)) = parse_numstat_line(line) {
+                    unstaged_stats.insert(path, (a, d, bin));
+                }
+            }
+            Sec::NumStaged => {
+                if let Some((path, a, d, bin)) = parse_numstat_line(line) {
+                    staged_stats.insert(path, (a, d, bin));
+                }
+            }
             Sec::Stat => {
                 if !line.trim().is_empty() {
                     stat_summary = line.trim().to_string();
@@ -558,13 +651,75 @@ pub fn parse_git_diff_output(stdout: &str) -> GitDiffSnapshot {
         }
     }
 
+    let mut files: Vec<GitFileChange> = Vec::new();
+    let mut total_added: i32 = 0;
+    let mut total_deleted: i32 = 0;
+
+    for raw in &status_lines {
+        if raw.len() < 3 {
+            continue;
+        }
+        let bytes = raw.as_bytes();
+        let x = bytes[0] as char;
+        let y = bytes[1] as char;
+        let path_part = raw[3..].trim();
+        let clean_path = match path_part.rsplit_once(" -> ") {
+            Some((_, dst)) => dst.trim_matches('"').to_string(),
+            None => path_part.trim_matches('"').to_string(),
+        };
+        if clean_path.is_empty() {
+            continue;
+        }
+
+        if x == '?' && y == '?' {
+            files.push(GitFileChange {
+                path: clean_path,
+                code: "??".to_string(),
+                section: "untracked".to_string(),
+                added: 0,
+                deleted: 0,
+                binary: false,
+            });
+            continue;
+        }
+        if x != ' ' && x != '?' {
+            let (a, d, bin) = staged_stats.get(&clean_path).copied().unwrap_or((0, 0, false));
+            total_added += a;
+            total_deleted += d;
+            files.push(GitFileChange {
+                path: clean_path.clone(),
+                code: x.to_string(),
+                section: "staged".to_string(),
+                added: a,
+                deleted: d,
+                binary: bin,
+            });
+        }
+        if y != ' ' && y != '?' {
+            let (a, d, bin) = unstaged_stats.get(&clean_path).copied().unwrap_or((0, 0, false));
+            total_added += a;
+            total_deleted += d;
+            files.push(GitFileChange {
+                path: clean_path,
+                code: y.to_string(),
+                section: "unstaged".to_string(),
+                added: a,
+                deleted: d,
+                binary: bin,
+            });
+        }
+    }
+
     let diff_text = diff_lines.join("\n");
-    let truncated = diff_text.len() >= 88_000;
+    let truncated = diff_text.len() >= 44_000;
     GitDiffSnapshot {
         is_repo,
         root,
         branch,
         status_lines,
+        files,
+        total_added,
+        total_deleted,
         stat_summary,
         diff_text,
         truncated,
@@ -616,6 +771,36 @@ mod tests {
             "completed"
         );
         assert_eq!(classify_osc99_alert("Notice", "Connected"), "info");
+    }
+
+    #[test]
+    fn parses_file_level_git_diff_with_staged_unstaged_and_untracked() {
+        let raw = concat!(
+            "__OMK_GIT_ROOT__:/home/u/repo\n",
+            "__OMK_GIT_BRANCH__:main\n",
+            "__OMK_GIT_STATUS__\n",
+            "MM src/main.rs\n",
+            "A  src/new_mod.rs\n",
+            "?? notes.md\n",
+            "__OMK_GIT_NUMSTAT_UNSTAGED__\n",
+            "12\t4\tsrc/main.rs\n",
+            "__OMK_GIT_NUMSTAT_STAGED__\n",
+            "5\t1\tsrc/main.rs\n",
+            "40\t0\tsrc/new_mod.rs\n",
+            "__OMK_GIT_STAT__\n",
+            " 2 files changed, 57 insertions(+), 5 deletions(-)\n",
+            "__OMK_GIT_DIFF__\n",
+            "diff --git a/src/main.rs b/src/main.rs\n",
+        );
+        let snap = parse_git_diff_output(raw);
+        assert!(snap.is_repo);
+        assert_eq!(snap.branch, "main");
+        assert_eq!(snap.files.len(), 4);
+        assert_eq!(snap.total_added, 57);
+        assert_eq!(snap.total_deleted, 5);
+        assert!(snap.files.iter().any(|f| f.path == "src/main.rs" && f.section == "staged" && f.added == 5));
+        assert!(snap.files.iter().any(|f| f.path == "src/main.rs" && f.section == "unstaged" && f.added == 12));
+        assert!(snap.files.iter().any(|f| f.path == "notes.md" && f.section == "untracked"));
     }
 
     #[test]

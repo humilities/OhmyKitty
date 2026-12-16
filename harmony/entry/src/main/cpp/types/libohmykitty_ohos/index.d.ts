@@ -79,8 +79,14 @@ export declare function getPaneSearchState(): string
 /** Return live OpenGL ES frame-time & terminal engine diagnostics JSON (Sprint 4E). */
 export declare function getPerfStats(): string
 
-/** Inspect remote `git status` + unified `git diff` in `cwd` (or current active pane OSC 7 cwd). */
+/** Extract recent logical (soft-wrap rejoined) lines from the active pane for AI Reading Mode & Prompt Context (UX-3). */
+export declare function getRecentScreenText(maxLines?: number | undefined | null): string
+
+/** Inspect remote `git status` + file-level numstat + summary `git diff` in `cwd`. */
 export declare function gitInspectDiff(cwd?: string | undefined | null): string
+
+/** Fetch full unified diff (or untracked content preview) of a single file on demand (UX-3). */
+export declare function gitInspectFileDiff(cwd: string | undefined | null, filePath: string, staged: boolean, untracked: boolean): string
 
 /** List all active local port forwarding tunnels (`-L`) on the active session. */
 export declare function listLocalForwards(): string

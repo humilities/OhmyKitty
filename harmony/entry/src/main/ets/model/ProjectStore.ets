@@ -27,9 +27,23 @@ export interface RecentFileRecord {
   openedAt: number;
 }
 
+export type TimelineEventKind =
+  'connect' | 'ai_launch' | 'ai_alert' | 'prompt' | 'sftp_edit' | 'git_review' | 'upload';
+
+export interface TimelineEvent {
+  id: string;
+  timestamp: number;
+  kind: TimelineEventKind;
+  hostName: string;
+  projectName: string;
+  summary: string;
+  detail: string;
+}
+
 const PROJECT_PREF_NAME = 'ohmykitty_projects_v1';
 const PROJECTS_KEY = 'saved_projects_json';
 const RECENT_FILES_KEY = 'recent_sftp_files_json';
+const TIMELINE_KEY = 'task_timeline_events_v1';
 
 /**
  * UX-2: Project Workspace & Recent SFTP Files Store.
@@ -177,6 +191,55 @@ export class ProjectStore {
   public clearRecentFiles(): void {
     try {
       this.pref.putSync(RECENT_FILES_KEY, '[]');
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public listTimeline(): TimelineEvent[] {
+    try {
+      const raw = this.pref.getSync(TIMELINE_KEY, '[]') as string;
+      const arr = JSON.parse(raw) as TimelineEvent[];
+      if (!Array.isArray(arr)) {
+        return [];
+      }
+      return arr.sort((a: TimelineEvent, b: TimelineEvent) => b.timestamp - a.timestamp);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  public appendTimeline(
+    kind: TimelineEventKind,
+    hostName: string,
+    projectName: string,
+    summary: string,
+    detail: string = ''
+  ): TimelineEvent[] {
+    const now = Date.now();
+    const ev: TimelineEvent = {
+      id: `tl_${now}_${Math.floor(Math.random() * 1000)}`,
+      timestamp: now,
+      kind: kind,
+      hostName: hostName || 'local',
+      projectName: projectName || '',
+      summary: summary,
+      detail: detail.slice(0, 120)
+    };
+    const next = [ev, ...this.listTimeline()].slice(0, 80);
+    try {
+      this.pref.putSync(TIMELINE_KEY, JSON.stringify(next));
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+    return next;
+  }
+
+  public clearTimeline(): void {
+    try {
+      this.pref.putSync(TIMELINE_KEY, '[]');
       this.pref.flush();
     } catch (_) {
       // ignore

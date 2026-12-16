@@ -131,6 +131,10 @@ enum EngineMsg {
         case_sensitive: bool,
         reply: Sender<String>,
     },
+    GetRecentLines {
+        max_lines: usize,
+        reply: Sender<String>,
+    },
     ScrollLinesAt {
         x_px: f32,
         y_px: f32,
@@ -2593,6 +2597,17 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     };
                     let _ = reply.send(json);
                 }
+                EngineMsg::GetRecentLines { max_lines, reply } => {
+                    let text = if let Some(tab) = tabs.get(active_idx) {
+                        tab.active_pane_ref()
+                            .engine
+                            .recent_logical_lines(max_lines)
+                            .join("\n")
+                    } else {
+                        String::new()
+                    };
+                    let _ = reply.send(text);
+                }
                 EngineMsg::SearchFilterLines {
                     query,
                     use_regex,
@@ -4859,7 +4874,7 @@ pub fn ai_launch_session(
     }
 }
 
-/// Inspect remote `git status` + unified `git diff` in `cwd` (or current active pane OSC 7 cwd).
+/// Inspect remote `git status` + file-level numstat + summary `git diff` in `cwd`.
 #[napi]
 pub fn git_inspect_diff(cwd: Option<String>) -> String {
     let dir = cwd.filter(|s| !s.trim().is_empty()).or_else(|| {
@@ -4879,11 +4894,28 @@ pub fn git_inspect_diff(cwd: Option<String>) -> String {
                 status_json.push_str(&json_escape(line));
                 status_json.push('"');
             }
+            let mut files_json = String::new();
+            for (i, f) in snap.files.iter().enumerate() {
+                if i > 0 {
+                    files_json.push(',');
+                }
+                files_json.push_str(&format!(
+                    "{{\"path\":\"{}\",\"code\":\"{}\",\"section\":\"{}\",\"added\":{},\"deleted\":{},\"binary\":{}}}",
+                    json_escape(&f.path),
+                    json_escape(&f.code),
+                    json_escape(&f.section),
+                    f.added,
+                    f.deleted,
+                    f.binary
+                ));
+            }
             format!(
-                "{{\"ok\":true,\"isRepo\":{},\"root\":\"{}\",\"branch\":\"{}\",\"statusLines\":[{status_json}],\"statSummary\":\"{}\",\"diffText\":\"{}\",\"truncated\":{}}}",
+                "{{\"ok\":true,\"isRepo\":{},\"root\":\"{}\",\"branch\":\"{}\",\"statusLines\":[{status_json}],\"files\":[{files_json}],\"totalAdded\":{},\"totalDeleted\":{},\"statSummary\":\"{}\",\"diffText\":\"{}\",\"truncated\":{}}}",
                 snap.is_repo,
                 json_escape(&snap.root),
                 json_escape(&snap.branch),
+                snap.total_added,
+                snap.total_deleted,
                 json_escape(&snap.stat_summary),
                 json_escape(&snap.diff_text),
                 snap.truncated
@@ -4891,6 +4923,52 @@ pub fn git_inspect_diff(cwd: Option<String>) -> String {
         }
         Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
     }
+}
+
+/// Fetch full unified diff (or untracked content preview) of a single file on demand (UX-3).
+#[napi]
+pub fn git_inspect_file_diff(
+    cwd: Option<String>,
+    file_path: String,
+    staged: bool,
+    untracked: bool,
+) -> String {
+    if file_path.trim().is_empty() {
+        return "{\"ok\":false,\"error\":\"File path is empty\"}".to_string();
+    }
+    let dir = cwd.filter(|s| !s.trim().is_empty()).or_else(|| {
+        let cur = get_active_cwd();
+        if cur.is_empty() { None } else { Some(cur) }
+    });
+    let cmd = ai::build_git_file_diff_command(dir.as_deref(), &file_path, staged, untracked);
+    match exec_remote_sync(cmd, 10) {
+        Ok(out) => {
+            let trimmed = out.stdout.trim_end();
+            if trimmed == "__OMK_GIT_FILE_MISSING__" {
+                return "{\"ok\":false,\"error\":\"远端文件不存在或已被移除\"}".to_string();
+            }
+            let truncated = out.stdout.len() >= 95_000;
+            format!(
+                "{{\"ok\":true,\"diffText\":\"{}\",\"truncated\":{}}}",
+                json_escape(&out.stdout),
+                truncated
+            )
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}
+
+/// Extract recent logical (soft-wrap rejoined) lines from the active pane for AI Reading Mode & Prompt Context (UX-3).
+#[napi]
+pub fn get_recent_screen_text(max_lines: Option<u32>) -> String {
+    let cap = max_lines.unwrap_or(120).clamp(10, 400) as usize;
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::GetRecentLines {
+        max_lines: cap,
+        reply: tx,
+    });
+    rx.recv_timeout(Duration::from_millis(800))
+        .unwrap_or_default()
 }
 
 /// Extract up to 120 matching scrollback lines for filtered log reading mode (Sprint 4D).

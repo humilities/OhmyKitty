@@ -284,3 +284,60 @@ pub(crate) fn extract_matching_lines<T>(
     }
     Ok(matched)
 }
+
+/// Extract the most recent `max_lines` logical (soft-wrap rejoined) lines from scrollback + screen.
+/// Used by UX-3 Native AI Markdown Reading Mode and Prompt Template context attachment.
+pub fn extract_recent_lines<T>(term: &Term<T>, max_lines: usize) -> Vec<String> {
+    let cap = max_lines.clamp(1, 400);
+    let grid = term.grid();
+    let cols = grid.columns();
+    let screen_lines = grid.screen_lines() as i32;
+    let history_size = grid.history_size() as i32;
+    if cols == 0 || screen_lines <= 0 {
+        return Vec::new();
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let start_line = (-history_size).max(screen_lines - (cap as i32) * 3);
+    let mut line_i = start_line;
+    while line_i < screen_lines {
+        let mut logical_text = String::new();
+        loop {
+            let row = &grid[Line(line_i)];
+            let mut last_non_space = 0usize;
+            for col in 0..cols {
+                let cell = &row[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                if cell.c != ' ' && cell.c != '\0' {
+                    last_non_space = col + 1;
+                }
+            }
+            let wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+            let limit = if wrapped { cols } else { last_non_space };
+            for col in 0..limit {
+                let cell = &row[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let ch = if cell.c == '\0' { ' ' } else { cell.c };
+                logical_text.push(ch);
+            }
+            line_i += 1;
+            if !wrapped || line_i >= screen_lines {
+                break;
+            }
+        }
+        out.push(logical_text.trim_end().to_string());
+    }
+
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    if out.len() > cap {
+        let skip = out.len() - cap;
+        out.drain(0..skip);
+    }
+    out
+}

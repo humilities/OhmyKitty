@@ -10,6 +10,7 @@ export type TmuxConnectMode = 'none' | 'auto' | 'ask';
 export type AppLanguageMode = 'system' | 'zh-Hans' | 'zh-Hant' | 'en-Latn';
 export type NvimPresetId = 'lazyvim' | 'nvim_default' | 'vim' | 'astronvim' | 'nvchad';
 export type LeaderKeyId = ' ' | ',' | '\\';
+export type AiNotifyFilterMode = 'all' | 'waiting_only' | 'completed_only';
 export type LaunchPageMode = 'home' | 'last_workspace' | 'hosts' | 'ai' | 'terminal';
 
 export interface HostProfile {
@@ -59,6 +60,9 @@ const NVIM_LEADER_KEY = 'nvim_leader_key';
 const SAFE_PAD_TOP_KEY = 'safe_pad_top_px';
 const SAFE_PAD_SIDE_KEY = 'safe_pad_side_px';
 const LAUNCH_PAGE_KEY = 'launch_page_mode_v1';
+const AI_NOTIFY_FILTER_KEY = 'ai_notify_filter_mode_v1';
+const AI_NOTIFY_HIDE_BODY_KEY = 'ai_notify_hide_body_v1';
+const AI_MUTED_HOSTS_KEY = 'ai_muted_hosts_json_v1';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -485,5 +489,71 @@ export class HostStore {
     } catch (_) {
       // ignore
     }
+  }
+
+  public getAiNotifyFilter(): AiNotifyFilterMode {
+    try {
+      const raw = this.pref.getSync(AI_NOTIFY_FILTER_KEY, 'all') as string;
+      if (raw === 'all' || raw === 'waiting_only' || raw === 'completed_only') {
+        return raw;
+      }
+      return 'all';
+    } catch (_) {
+      return 'all';
+    }
+  }
+
+  public setAiNotifyFilter(mode: AiNotifyFilterMode): void {
+    try {
+      this.pref.putSync(AI_NOTIFY_FILTER_KEY, mode);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getAiNotifyHideBody(): boolean {
+    try {
+      return this.pref.getSync(AI_NOTIFY_HIDE_BODY_KEY, false) as boolean;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  public setAiNotifyHideBody(hide: boolean): void {
+    try {
+      this.pref.putSync(AI_NOTIFY_HIDE_BODY_KEY, hide);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getMutedAiHosts(): string[] {
+    try {
+      const raw = this.pref.getSync(AI_MUTED_HOSTS_KEY, '[]') as string;
+      const arr = JSON.parse(raw) as string[];
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  public toggleMuteAiHost(hostKey: string): string[] {
+    const clean = hostKey.trim();
+    if (!clean) {
+      return this.getMutedAiHosts();
+    }
+    const cur = this.getMutedAiHosts();
+    const next = cur.includes(clean)
+      ? cur.filter((k: string) => k !== clean)
+      : [...cur, clean];
+    try {
+      this.pref.putSync(AI_MUTED_HOSTS_KEY, JSON.stringify(next));
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+    return next;
   }
 }
