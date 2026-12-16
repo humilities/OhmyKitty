@@ -265,6 +265,7 @@ export struct DraftCenterModal {
             }, (meta: DraftMeta) => `${meta.key}_${meta.updatedAt}`)
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: this.isLandscape ? 190 : 320 })
       }
 

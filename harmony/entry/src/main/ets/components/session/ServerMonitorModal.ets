@@ -341,6 +341,7 @@ export struct ServerMonitorModal {
             }
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: this.isLandscape ? 230 : 380 })
       }
     }

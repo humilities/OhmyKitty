@@ -245,6 +245,7 @@ export struct SnippetsPanel {
             }, (s: CommandSnippet) => `${s.id}_${s.label}_${s.command}`)
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: 155 })
 
         // Add new snippet (supports {{var}} / {{var=default}})

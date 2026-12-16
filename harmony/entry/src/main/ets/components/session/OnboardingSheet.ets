@@ -126,6 +126,7 @@ export struct OnboardingSheet {
             })
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: this.isLandscape ? 160 : 250 })
 
         Row({ space: 8 }) {

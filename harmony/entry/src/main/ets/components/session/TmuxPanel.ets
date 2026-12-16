@@ -545,6 +545,7 @@ export struct TmuxPanel {
               }, (s: TmuxSessionInfo) => `${s.name}_${s.windowsCount}_${s.attached}_${s.activity}`)
             }
           }
+          .align(Alignment.TopStart)
           .constraintSize({ maxHeight: 220 })
         }
       }

@@ -610,6 +610,7 @@ export struct FileBrowser {
             }, (e: SftpEntryItem) => `${this.currentPath}_${e.name}_${e.isDir}_${e.size}`)
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: 225 })
       }
     }

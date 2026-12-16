@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-12-16 · 旗舰 Obsidian Glass UI 全面美化 & T1 抽屉全量返回栈根治
+
+### 界面美学重构 & 导航一致性修复（真机截图反馈闭环）
+- **使用技术与核心改进**：
+  1. **根治横竖屏 T1 顶栏及全部弹窗顶部裁切问题**（`pages/Index.ets` 及全项目 29 处纵向 `Scroll()`）：
+     - 定位到 ArkUI `Scroll` 默认采用 `Alignment.Center`，内容超出 `maxHeight` 时会将首行向上顶出视口导致 T1 顶栏被截断一半；
+     - 将 T1 控制抽屉重构为 **三段式固定骨架**：**固定顶栏（会话状态 + 紧凑 `PQ/OCB3` 徽章 + `首页 / 监控 / 重连 / 竖横屏 / 断开 / ✕`）** + **固定凹槽分段标签栏（7 项不随内容滚走）** + **`.align(Alignment.TopStart)` 顶部对齐滚动内容区**，并同步为全项目 24 个弹窗/面板的 29 处纵向 `Scroll()` 统一补齐 `.align(Alignment.TopStart)`，彻底消灭任何屏幕比例下的顶部裁切；
+  2. **AI 工作台按钮去重与视觉层级重构**（`components/session/AiPanel.ets`）：
+     - 清除重复出现的 `时间线` 按钮，改为两行 4 等宽对称 Obsidian Glass 网格：第 1 行突出唯一主色按钮 `写 Prompt` + 统一暗色磨砂玻璃 `模板库 / 阅读模式 / 消息`；第 2 行均匀排布 `Git 审查 / 传图给 AI / 时间线 / 脱离 tmux`；
+     - 将顶部状态计数与卡片状态徽章升级为 **6vp 语义光点胶囊**，移除杂乱彩色系统 Emoji，统一描边（`1px #2B3048`）与表面层级（`#121420` / `#171A28` / `#0F111B`）；
+  3. **统一其余界面视觉语言**（`components/session/PortForwardPanel.ets`、`BackupRestoreModal.ets`、`ShareReceiveModal.ets`、`pages/Index.ets`）：
+     - 升级端口转发 `-L/-R/-D`、换机备份、加密详情与 `kitty.conf` 导入弹窗为统一凹槽分段器与 Obsidian Glass 卡片，并完成 `kitty.conf` 弹窗中文化；
+  4. **全量 T1 面板返回栈（`modalReturnDrawerTab`）**（`pages/Index.ets`）：
+     - 引入统一的 `captureT1ReturnIfOpen()` / `restoreT1DrawerIfNeeded()` 返回栈：无论从 T1 顶栏、AI、SFTP 或设置页点击任何按钮打开新界面（`首页 / 加密详情 / 服务器监控 / 写 Prompt / 模板库 / 阅读模式 / 时间线 / Git 审查 / AI 消息 / 传输中心 / SFTP 文件编辑器 / kitty.conf / 字体边距 / GPU 诊断 / 换机备份 / 草稿中心 / 已信任指纹`），关闭或点「返回」后**100% 精准回到 T1 原标签页**（点击弹窗外黑色遮罩则清空返回栈直接回终端）。
+
 ## 2026-12-16 · Sprint 5C + UX-5 双轨圆满收官并真机装包（多跳 ProxyJump + `-R/-D` SOCKS5 隧道 + 后量子加密徽章 + 鸿蒙桌面服务卡片 + 系统分享菜单 + 实况进度通知 + 折叠悬停触控 + 便携加密换机迁移）
 
 ### Track A · Sprint 5C（高级隧道网 & 传输安全可观测性）& Track B · UX-5（鸿蒙原生生态与跨设备旗舰体验）

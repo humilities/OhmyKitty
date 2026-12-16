@@ -845,6 +845,7 @@ export struct FileEditor {
                 }
                 .width('100%')
               }
+              .align(Alignment.TopStart)
               .width('100%')
               .constraintSize({ maxHeight: 120 })
               .backgroundColor('#11111B')

@@ -472,6 +472,7 @@ export struct HostManagerPanel {
             }, (item: HostProfile) => `${item.id}_${item.name}_${item.host}_${item.port}_${item.env}_${item.protocol}_${item.tmuxMode}_${item.pinned}_${item.group}_${item.jumpHostId}`)
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: 185 })
       } else if (this.showForm || this.savedHosts.length === 0) {
         Scroll() {
@@ -763,6 +764,7 @@ export struct HostManagerPanel {
             .width('100%')
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: 235 })
         .width('100%')
         .padding(10)

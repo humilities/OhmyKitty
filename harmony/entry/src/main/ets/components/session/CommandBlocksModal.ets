@@ -251,6 +251,7 @@ export struct CommandBlocksModal {
             }, (b: CommandBlockItem, idx: number) => `cb_${idx}_${b.command}_${this.isExpanded(idx) ? 1 : 0}`)
           }
         }
+        .align(Alignment.TopStart)
         .width('100%')
         .height(Math.max(185, Math.min(390, this.canvasHeightVp - (this.isLandscape ? 125 : 195))))
       }

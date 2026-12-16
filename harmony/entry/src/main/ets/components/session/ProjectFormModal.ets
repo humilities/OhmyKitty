@@ -335,6 +335,7 @@ export struct ProjectFormModal {
             })
         }
       }
+      .align(Alignment.TopStart)
       .constraintSize({ maxHeight: this.isLandscape ? 210 : 370 })
 
       if (this.errorHint.length > 0) {

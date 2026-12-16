@@ -308,6 +308,7 @@ export struct PromptLibraryModal {
             }, (tpl: PromptTemplate) => tpl.id)
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: this.isLandscape ? 210 : 350 })
       } else {
         // Fill Variables + Context Checkboxes + Live Preview
@@ -401,6 +402,7 @@ export struct PromptLibraryModal {
               .border({ width: 1, color: '#24293D', radius: 8 })
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: this.isLandscape ? 190 : 310 })
 
         Row({ space: 8 }) {

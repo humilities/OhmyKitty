@@ -340,6 +340,7 @@ struct Index {
   // Local Multi-line Command & AI Prompt Editor + Encrypted Drafts (Sprint 1B)
   @State showCommandEditor: boolean = false;
   @State editorReturnDrawerTab: DrawerTab | '' = '';
+  @State modalReturnDrawerTab: DrawerTab | '' = '';
   @State editorInitialText: string = '';
   @State editorInitialMode: EditorInputMode = 'prompt';
   @State editorLockedTabId: number = 1;
@@ -1655,11 +1656,52 @@ struct Index {
     return `${label} / Pane ${paneIdx + 1}`;
   }
 
+  private captureT1ReturnIfOpen(explicitTab: DrawerTab | '' = ''): void {
+    if (explicitTab !== '') {
+      this.modalReturnDrawerTab = explicitTab;
+    } else if (this.showConnectBar) {
+      this.modalReturnDrawerTab = this.drawerTab;
+    }
+  }
+
+  private drawerTabReturnLabel(): string {
+    const tab = this.modalReturnDrawerTab !== '' ? this.modalReturnDrawerTab : this.editorReturnDrawerTab;
+    switch (tab) {
+      case 'hosts': return '返回主机';
+      case 'ai': return '返回 AI';
+      case 'tmux': return '返回 tmux';
+      case 'sftp': return '返回文件';
+      case 'snippets': return '返回片段';
+      case 'forward': return '返回转发';
+      case 'style': return '返回设置';
+      default: return '';
+    }
+  }
+
+  private restoreT1DrawerIfNeeded(): void {
+    const target = this.modalReturnDrawerTab !== '' ? this.modalReturnDrawerTab : this.editorReturnDrawerTab;
+    if (target === '') {
+      return;
+    }
+    this.modalReturnDrawerTab = '';
+    this.editorReturnDrawerTab = '';
+    this.drawerTab = target;
+    this.showConnectBar = true;
+    if (target === 'ai') {
+      this.aiRefreshSeq += 1;
+    } else if (target === 'tmux') {
+      this.tmuxRefreshSeq += 1;
+    } else if (target === 'forward') {
+      this.fwdRefreshSeq += 1;
+    }
+  }
+
   private async openCommandEditor(
     appendSnippet: string = '',
     modeOverride: EditorInputMode = 'prompt',
     returnToTab: DrawerTab | '' = ''
   ): Promise<void> {
+    this.captureT1ReturnIfOpen(returnToTab);
     const tabId = this.activeTabId;
     const paneIdx = ohmykitty.activePaneIndex();
     this.activePaneIdx = paneIdx;
@@ -1674,7 +1716,7 @@ struct Index {
       this.editorInitialText = saved;
     }
     this.editorInitialMode = modeOverride;
-    this.editorReturnDrawerTab = returnToTab;
+    this.editorReturnDrawerTab = this.modalReturnDrawerTab;
     this.showConnectBar = false;
     this.hideKeyboard();
     this.showCommandEditor = true;
@@ -1978,6 +2020,7 @@ struct Index {
       this.showToast('请先连接 SSH 或 Mosh 主机后再查看服务器状态');
       return;
     }
+    this.captureT1ReturnIfOpen();
     this.showConnectBar = false;
     this.showCommandPalette = false;
     this.hideKeyboard();
@@ -2464,6 +2507,7 @@ struct Index {
       }
       if (started > 0) {
         this.logTimeline('upload', `启动 ${started} 个批量文件上传任务`, targetDir);
+        this.captureT1ReturnIfOpen();
         this.showConnectBar = false;
         this.showTransferCenter = true;
         this.showToast(`已启动 ${started} 个分块异步上传任务`);
@@ -2522,6 +2566,7 @@ struct Index {
       }
       const res = JSON.parse(raw) as SftpOpResponse;
       if (res.ok) {
+        this.captureT1ReturnIfOpen();
         this.showConnectBar = false;
         this.showToast(`图片已上传 (${this.formatBytes(res.bytes ?? 0)})，已填入 AI Prompt`);
         this.openCommandEditor(`请查看截图 @${remoteImgPath} `, 'prompt');
@@ -2538,6 +2583,7 @@ struct Index {
       this.showToast('请先连接 SSH 或 Mosh 主机后再查看 Git Diff');
       return;
     }
+    this.captureT1ReturnIfOpen();
     this.gitDiffCwd = cwd || this.activeCwd;
     this.showConnectBar = false;
     this.showCommandPalette = false;
@@ -3028,6 +3074,8 @@ struct Index {
         this.sftpPreviewKind = kind;
         this.sftpRecoveredDraft = draft;
         this.sftpJumpLine = 0;
+        this.captureT1ReturnIfOpen();
+        this.showConnectBar = false;
         this.sftpPreviewPath = full;
       } else {
         this.statusNotice = res.error ?? 'SFTP 读取失败';
@@ -3332,6 +3380,7 @@ struct Index {
     this.showConnectBar = false;
     this.showCommandEditor = false;
     this.editorReturnDrawerTab = '';
+    this.modalReturnDrawerTab = '';
     this.showCommandPalette = false;
     this.showFontTestModal = false;
     this.showDiagnosticsModal = false;
@@ -4342,54 +4391,60 @@ struct Index {
           })
       }
 
-      // Floating Frosted Control Sheet: Cleanly zoned Workspace + Segmented Tabs + Content
-      // Scrollable + centered so Landscape mode never collides with the bottom dock
+      // Flagship Obsidian Glass T1 Control Sheet:
+      // Sticky Header + Sticky Recessed Segmented Tabs + Top-Aligned Scrollable Body (ZERO top clipping!)
       if (this.showConnectBar) {
-        Scroll() {
-          Column({ space: this.isLandscape ? 8 : 12 }) {
-          // ZONE 1: Header Bar (Session status + quick actions + close)
-          Row({ space: 8 }) {
+        Column({ space: this.isLandscape ? 8 : 10 }) {
+          // ZONE 1 (STICKY): Crisp Session Header Bar — NEVER clips or scrolls away
+          Row({ space: 6 }) {
             Row()
               .width(7)
               .height(7)
               .borderRadius(4)
-              .backgroundColor(this.activeTabLabel() === 'local' ? '#A6E3A1' : '#89B4FA')
+              .backgroundColor(
+                this.activeConnState === 'connected'
+                  ? '#A6E3A1'
+                  : (this.activeTabLabel() === 'local' ? '#89B4FA' : '#F9E2AF')
+              )
+
             Text(this.activeTabLabel())
-              .fontColor('#E2E8F8')
+              .fontColor('#EEF2FF')
               .fontSize(13)
               .fontFamily('monospace')
-              .fontWeight(FontWeight.Medium)
+              .fontWeight(FontWeight.Bold)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
 
-            if (this.activeCwd.length > 0) {
-              Button(`📁 ${this.activeCwd.split('/').pop() || '/'}`, {
-                type: ButtonType.Normal,
-                stateEffect: false
-              })
-                .height(26)
+            if (this.activeConnState === 'connected' && this.activeCryptoInfo) {
+              Button(
+                this.activeCryptoInfo.protocol.includes('Mosh') ? 'OCB3' : 'PQ',
+                { type: ButtonType.Normal, stateEffect: false }
+              )
+                .height(24)
                 .padding({ left: 7, right: 7 })
-                .fontSize(10)
+                .fontSize(9.5)
                 .fontFamily('monospace')
-                .fontColor('#94E2D5')
-                .backgroundColor('#18292E')
-                .border({ width: 1, color: '#2F555D', radius: 7 })
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#A6E3A1')
+                .backgroundColor('#15271F')
+                .border({ width: 1, color: '#2D5C43', radius: 7 })
                 .onClick(() => {
-                  this.drawerTab = 'sftp';
-                  this.loadSftpDir(this.activeCwd);
+                  this.captureT1ReturnIfOpen();
+                  this.showConnectBar = false;
+                  this.showCryptoModal = true;
                 })
             }
 
-            Button('⌂', { type: ButtonType.Normal, stateEffect: false })
-              .height(26)
-              .width(28)
-              .padding(0)
-              .fontSize(13)
-              .fontColor('#89B4FA')
-              .backgroundColor('#182238')
-              .border({ width: 1, color: '#2E4069', radius: 7 })
+            Button('首页', { type: ButtonType.Normal, stateEffect: false })
+              .height(25)
+              .padding({ left: 8, right: 8 })
+              .fontSize(10)
+              .fontColor('#9CC2FF')
+              .backgroundColor('#171D30')
+              .border({ width: 1, color: '#2B3859', radius: 7 })
               .onClick(() => {
+                this.captureT1ReturnIfOpen();
                 this.showConnectBar = false;
                 this.hideKeyboard();
                 this.refreshDraftList();
@@ -4397,41 +4452,24 @@ struct Index {
               })
 
             if (this.activeConnState === 'connected') {
-              if (this.activeCryptoInfo) {
-                Button(
-                  this.activeCryptoInfo.protocol.includes('Mosh') ? '🔐 OCB3' : '🔐 PQ',
-                  { type: ButtonType.Normal, stateEffect: false }
-                )
-                  .height(26)
-                  .padding({ left: 7, right: 7 })
-                  .fontSize(10)
-                  .fontColor('#A6E3A1')
-                  .backgroundColor('#15261D')
-                  .border({ width: 1, color: '#2F5E41', radius: 7 })
-                  .onClick(() => {
-                    this.showConnectBar = false;
-                    this.showCryptoModal = true;
-                  })
-              }
-              Button('📊', { type: ButtonType.Normal, stateEffect: false })
-                .height(26)
-                .width(28)
-                .padding(0)
-                .fontSize(12)
+              Button('监控', { type: ButtonType.Normal, stateEffect: false })
+                .height(25)
+                .padding({ left: 8, right: 8 })
+                .fontSize(10)
                 .fontColor('#94E2D5')
-                .backgroundColor('#18292E')
-                .border({ width: 1, color: '#2F555D', radius: 7 })
+                .backgroundColor('#152429')
+                .border({ width: 1, color: '#2A4A52', radius: 7 })
                 .onClick(() => this.openServerMonitor())
             }
 
             if (this.activeTab()?.lastHost) {
               Button($r('app.string.btn_reconn'), { type: ButtonType.Normal, stateEffect: false })
-                .height(26)
+                .height(25)
                 .padding({ left: 8, right: 8 })
                 .fontSize(10)
                 .fontColor('#A6E3A1')
-                .backgroundColor('#1E2030')
-                .border({ width: 1, color: '#2F3248', radius: 7 })
+                .backgroundColor('#1A1D2D')
+                .border({ width: 1, color: '#2D324A', radius: 7 })
                 .onClick(() => {
                   const last = this.activeTab()?.lastHost;
                   if (last) {
@@ -4441,35 +4479,24 @@ struct Index {
             }
 
             Button(this.isLandscape ? '竖屏' : '横屏', { type: ButtonType.Normal, stateEffect: false })
-              .height(26)
+              .height(25)
               .padding({ left: 8, right: 8 })
               .fontSize(10)
-              .fontColor('#89B4FA')
-              .backgroundColor('#1E2030')
-              .border({ width: 1, color: '#2F3248', radius: 7 })
+              .fontColor('#BAC2DE')
+              .backgroundColor('#1A1D2D')
+              .border({ width: 1, color: '#2D324A', radius: 7 })
               .onClick(() => {
                 this.toggleOrientation();
               })
 
-            Button($r('app.string.btn_copy'), { type: ButtonType.Normal, stateEffect: false })
-              .height(26)
-              .padding({ left: 8, right: 8 })
-              .fontSize(10)
-              .fontColor('#BAC2DE')
-              .backgroundColor('#1E2030')
-              .border({ width: 1, color: '#2F3248', radius: 7 })
-              .onClick(() => {
-                this.copyScreenToClipboard();
-              })
-
             if (this.activeTabLabel() !== 'local' && !this.activeTabLabel().startsWith('tab#')) {
               Button($r('app.string.btn_disc'), { type: ButtonType.Normal, stateEffect: false })
-                .height(26)
+                .height(25)
                 .padding({ left: 8, right: 8 })
                 .fontSize(10)
                 .fontColor('#F38BA8')
-                .backgroundColor('#1E2030')
-                .border({ width: 1, color: '#2F3248', radius: 7 })
+                .backgroundColor('#231822')
+                .border({ width: 1, color: '#452A38', radius: 7 })
                 .onClick(() => {
                   this.userManualDisconnect = true;
                   this.stopReconnectTimer();
@@ -4484,183 +4511,50 @@ struct Index {
 
             Button('✕', { type: ButtonType.Normal, stateEffect: false })
               .width(26)
-              .height(26)
+              .height(25)
               .padding(0)
-              .fontSize(12)
+              .fontSize(11)
               .fontColor('#9399B2')
-              .backgroundColor('#1E2030')
-              .border({ width: 1, color: '#2F3248', radius: 7 })
+              .backgroundColor('#1A1D2D')
+              .border({ width: 1, color: '#2D324A', radius: 7 })
               .onClick(() => {
                 this.showConnectBar = false;
               })
           }
           .width('100%')
+          .padding({ bottom: 6 })
+          .border({ width: { bottom: 1 }, color: '#22263A' })
 
-          // ZONE 2: Workspace Card (Tabs + Split Panes cleanly grouped)
-          Column({ space: 8 }) {
-            Row({ space: 6 }) {
-              Text('工作区')
-                .fontColor('#6C7086')
-                .fontSize(10)
-                .fontWeight(FontWeight.Medium)
-                .layoutWeight(1)
-
-              Button('◫ H', { type: ButtonType.Normal })
-                .height(22)
-                .padding({ left: 7, right: 7 })
-                .fontSize(10)
-                .fontFamily('monospace')
-                .fontColor(this.splitMode === 'h' ? '#89B4FA' : '#BAC2DE')
-                .backgroundColor(this.splitMode === 'h' ? '#24304A' : '#242638')
-                .border({ width: 1, color: this.splitMode === 'h' ? '#89B4FA' : '#34374E', radius: 6 })
-                .onClick(() => {
-                  // Left | Right side-by-side layout (panes arranged horizontally)
-                  ohmykitty.splitPane(true);
-                  this.updateActiveTabSplit('h', this.splitMode === 'h' ? this.splitRatio : 0.5);
-                  this.showConnectBar = false;
-                })
-
-              Button('⬓ V', { type: ButtonType.Normal })
-                .height(22)
-                .padding({ left: 7, right: 7 })
-                .fontSize(10)
-                .fontFamily('monospace')
-                .fontColor(this.splitMode === 'v' ? '#89B4FA' : '#BAC2DE')
-                .backgroundColor(this.splitMode === 'v' ? '#24304A' : '#242638')
-                .border({ width: 1, color: this.splitMode === 'v' ? '#89B4FA' : '#34374E', radius: 6 })
-                .onClick(() => {
-                  // Top / Bottom stacked layout (panes arranged vertically)
-                  ohmykitty.splitPane(false);
-                  this.updateActiveTabSplit('v', this.splitMode === 'v' ? this.splitRatio : 0.5);
-                  this.showConnectBar = false;
-                })
-
-              if (this.splitMode !== 'none') {
-                Button('⇄ 交换', { type: ButtonType.Normal, stateEffect: false })
-                  .height(22)
-                  .padding({ left: 7, right: 7 })
-                  .fontSize(10)
-                  .fontColor('#94E2D5')
-                  .backgroundColor('#18292E')
-                  .border({ width: 1, color: '#2F555D', radius: 6 })
-                  .onClick(() => {
-                    this.swapActiveSplitPanes();
-                  })
-
-                Button(this.broadcastActive ? '广播 ON' : '广播', { type: ButtonType.Normal, stateEffect: false })
-                  .height(22)
-                  .padding({ left: 7, right: 7 })
-                  .fontSize(10)
-                  .fontColor(this.broadcastActive ? '#11111B' : '#F9E2AF')
-                  .backgroundColor(this.broadcastActive ? '#F38BA8' : '#242638')
-                  .border({ width: 1, color: this.broadcastActive ? '#F38BA8' : '#34374E', radius: 6 })
-                  .onClick(() => {
-                    ohmykitty.setBroadcast(!this.broadcastActive);
-                  })
-
-                Button('单窗格', { type: ButtonType.Normal, stateEffect: false })
-                  .height(22)
-                  .padding({ left: 7, right: 7 })
-                  .fontSize(10)
-                  .fontFamily('monospace')
-                  .fontColor('#F38BA8')
-                  .backgroundColor('#2B1F29')
-                  .border({ width: 1, color: '#5A3444', radius: 6 })
-                  .onClick(() => {
-                    ohmykitty.closeSplit();
-                    this.updateActiveTabSplit('none', 0.5);
-                  })
-              }
-            }
-            .width('100%')
-
-            Scroll() {
-              Row({ space: 6 }) {
-                ForEach(this.tabs, (tab: TabItem, idx: number) => {
-                  Row({ space: 5 }) {
-                    Text(`#${idx + 1} ${tab.label}`)
-                      .fontSize(11)
-                      .fontFamily('monospace')
-                      .fontWeight(this.activeTabId === tab.id ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.activeTabId === tab.id ? '#89B4FA' : '#A6ADC8')
-                      .onClick(() => this.onSwitchTab(tab.id))
-                    if (this.tabs.length > 1) {
-                      Text('✕')
-                        .fontSize(10)
-                        .fontColor('#7F849C')
-                        .padding({ left: 2 })
-                        .onClick(() => this.onCloseTab(tab.id))
-                    }
-                  }
-                  .height(28)
-                  .padding({ left: 10, right: 10 })
-                  .backgroundColor(this.activeTabId === tab.id ? '#24304A' : '#161724')
-                  .border({
-                    width: 1,
-                    color: this.activeTabId === tab.id ? '#89B4FA' : '#2A2C3E',
-                    radius: 8
-                  })
-                }, (tab: TabItem, idx: number) => `${tab.id}_${idx}_${tab.label}_${this.activeTabId === tab.id}`)
-
-                Button('+ 标签', { type: ButtonType.Normal, stateEffect: false })
-                  .height(28)
-                  .padding({ left: 10, right: 10 })
-                  .fontSize(11)
-                  .fontFamily('monospace')
-                  .fontColor('#9399B2')
-                  .backgroundColor('#161724')
-                  .border({ width: 1, color: '#2F3248', radius: 8 })
-                  .onClick(() => this.onCreateTab())
-
-                if (this.recentlyClosedTabs.length > 0) {
-                  Button(`↺ 恢复 (${this.recentlyClosedTabs.length})`, { type: ButtonType.Normal, stateEffect: false })
-                    .height(28)
-                    .padding({ left: 9, right: 9 })
-                    .fontSize(10)
-                    .fontFamily('monospace')
-                    .fontColor('#F9E2AF')
-                    .backgroundColor('#232018')
-                    .border({ width: 1, color: '#473F28', radius: 8 })
-                    .onClick(() => {
-                      const latest = this.recentlyClosedTabs[0];
-                      if (latest) {
-                        this.restoreClosedTab(latest);
-                      }
-                    })
-                }
-              }
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .width('100%')
-          }
-          .width('100%')
-          .padding(10)
-          .backgroundColor('#1B1C2A')
-          .border({ width: 1, color: '#282A3D', radius: 12 })
-
-          // ZONE 3: Scrollable Anti-Squeeze Segmented Control (7 localized tabs, zero crowding on portrait!)
+          // ZONE 2 (STICKY): Recessed Segmented Tab Bar — always reachable, zero scroll loss
           Scroll() {
             Row({ space: 3 }) {
               Button($r('app.string.tab_hosts'), { type: ButtonType.Normal, stateEffect: false })
                 .height(28)
-                .padding({ left: 11, right: 11 })
+                .padding({ left: 12, right: 12 })
                 .fontSize(11)
-                .fontWeight(this.drawerTab === 'hosts' ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.drawerTab === 'hosts' ? '#E2E8F8' : '#7F849C')
-                .backgroundColor(this.drawerTab === 'hosts' ? '#2A2D42' : Color.Transparent)
-                .borderRadius(8)
+                .fontWeight(this.drawerTab === 'hosts' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.drawerTab === 'hosts' ? '#EEF2FF' : '#7C839E')
+                .backgroundColor(this.drawerTab === 'hosts' ? '#252940' : Color.Transparent)
+                .border({
+                  width: this.drawerTab === 'hosts' ? 1 : 0,
+                  color: '#3B4266',
+                  radius: 8
+                })
                 .animation({ duration: 120, curve: Curve.EaseOut })
                 .onClick(() => { this.drawerTab = 'hosts'; })
 
               Button($r('app.string.tab_ai'), { type: ButtonType.Normal, stateEffect: false })
                 .height(28)
-                .padding({ left: 11, right: 11 })
+                .padding({ left: 12, right: 12 })
                 .fontSize(11)
-                .fontWeight(this.drawerTab === 'ai' ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.drawerTab === 'ai' ? '#CBA6F7' : '#7F849C')
-                .backgroundColor(this.drawerTab === 'ai' ? '#2A223D' : Color.Transparent)
-                .borderRadius(8)
+                .fontWeight(this.drawerTab === 'ai' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.drawerTab === 'ai' ? '#D6B8FF' : '#7C839E')
+                .backgroundColor(this.drawerTab === 'ai' ? '#292140' : Color.Transparent)
+                .border({
+                  width: this.drawerTab === 'ai' ? 1 : 0,
+                  color: '#4E3D7A',
+                  radius: 8
+                })
                 .animation({ duration: 120, curve: Curve.EaseOut })
                 .onClick(() => {
                   this.drawerTab = 'ai';
@@ -4669,12 +4563,16 @@ struct Index {
 
               Button($r('app.string.tab_tmux'), { type: ButtonType.Normal, stateEffect: false })
                 .height(28)
-                .padding({ left: 11, right: 11 })
+                .padding({ left: 12, right: 12 })
                 .fontSize(11)
-                .fontWeight(this.drawerTab === 'tmux' ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.drawerTab === 'tmux' ? '#94E2D5' : '#7F849C')
-                .backgroundColor(this.drawerTab === 'tmux' ? '#22363A' : Color.Transparent)
-                .borderRadius(8)
+                .fontWeight(this.drawerTab === 'tmux' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.drawerTab === 'tmux' ? '#94E2D5' : '#7C839E')
+                .backgroundColor(this.drawerTab === 'tmux' ? '#1B3036' : Color.Transparent)
+                .border({
+                  width: this.drawerTab === 'tmux' ? 1 : 0,
+                  color: '#325A63',
+                  radius: 8
+                })
                 .animation({ duration: 120, curve: Curve.EaseOut })
                 .onClick(() => {
                   this.drawerTab = 'tmux';
@@ -4683,12 +4581,16 @@ struct Index {
 
               Button($r('app.string.tab_sftp'), { type: ButtonType.Normal, stateEffect: false })
                 .height(28)
-                .padding({ left: 11, right: 11 })
+                .padding({ left: 12, right: 12 })
                 .fontSize(11)
-                .fontWeight(this.drawerTab === 'sftp' ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.drawerTab === 'sftp' ? '#E2E8F8' : '#7F849C')
-                .backgroundColor(this.drawerTab === 'sftp' ? '#2A2D42' : Color.Transparent)
-                .borderRadius(8)
+                .fontWeight(this.drawerTab === 'sftp' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.drawerTab === 'sftp' ? '#EEF2FF' : '#7C839E')
+                .backgroundColor(this.drawerTab === 'sftp' ? '#252940' : Color.Transparent)
+                .border({
+                  width: this.drawerTab === 'sftp' ? 1 : 0,
+                  color: '#3B4266',
+                  radius: 8
+                })
                 .animation({ duration: 120, curve: Curve.EaseOut })
                 .onClick(() => {
                   this.drawerTab = 'sftp';
@@ -4705,23 +4607,31 @@ struct Index {
 
               Button($r('app.string.tab_snippets'), { type: ButtonType.Normal, stateEffect: false })
                 .height(28)
-                .padding({ left: 11, right: 11 })
+                .padding({ left: 12, right: 12 })
                 .fontSize(11)
-                .fontWeight(this.drawerTab === 'snippets' ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.drawerTab === 'snippets' ? '#E2E8F8' : '#7F849C')
-                .backgroundColor(this.drawerTab === 'snippets' ? '#2A2D42' : Color.Transparent)
-                .borderRadius(8)
+                .fontWeight(this.drawerTab === 'snippets' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.drawerTab === 'snippets' ? '#EEF2FF' : '#7C839E')
+                .backgroundColor(this.drawerTab === 'snippets' ? '#252940' : Color.Transparent)
+                .border({
+                  width: this.drawerTab === 'snippets' ? 1 : 0,
+                  color: '#3B4266',
+                  radius: 8
+                })
                 .animation({ duration: 120, curve: Curve.EaseOut })
                 .onClick(() => { this.drawerTab = 'snippets'; })
 
               Button($r('app.string.tab_forward'), { type: ButtonType.Normal, stateEffect: false })
                 .height(28)
-                .padding({ left: 11, right: 11 })
+                .padding({ left: 12, right: 12 })
                 .fontSize(11)
-                .fontWeight(this.drawerTab === 'forward' ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.drawerTab === 'forward' ? '#E2E8F8' : '#7F849C')
-                .backgroundColor(this.drawerTab === 'forward' ? '#2A2D42' : Color.Transparent)
-                .borderRadius(8)
+                .fontWeight(this.drawerTab === 'forward' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.drawerTab === 'forward' ? '#EEF2FF' : '#7C839E')
+                .backgroundColor(this.drawerTab === 'forward' ? '#252940' : Color.Transparent)
+                .border({
+                  width: this.drawerTab === 'forward' ? 1 : 0,
+                  color: '#3B4266',
+                  radius: 8
+                })
                 .animation({ duration: 120, curve: Curve.EaseOut })
                 .onClick(() => {
                   this.drawerTab = 'forward';
@@ -4730,12 +4640,16 @@ struct Index {
 
               Button($r('app.string.tab_style'), { type: ButtonType.Normal, stateEffect: false })
                 .height(28)
-                .padding({ left: 11, right: 11 })
+                .padding({ left: 12, right: 12 })
                 .fontSize(11)
-                .fontWeight(this.drawerTab === 'style' ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.drawerTab === 'style' ? '#E2E8F8' : '#7F849C')
-                .backgroundColor(this.drawerTab === 'style' ? '#2A2D42' : Color.Transparent)
-                .borderRadius(8)
+                .fontWeight(this.drawerTab === 'style' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.drawerTab === 'style' ? '#EEF2FF' : '#7C839E')
+                .backgroundColor(this.drawerTab === 'style' ? '#252940' : Color.Transparent)
+                .border({
+                  width: this.drawerTab === 'style' ? 1 : 0,
+                  color: '#3B4266',
+                  radius: 8
+                })
                 .animation({ duration: 120, curve: Curve.EaseOut })
                 .onClick(() => { this.drawerTab = 'style'; })
             }
@@ -4745,8 +4659,164 @@ struct Index {
           .scrollBar(BarState.Off)
           .width('100%')
           .padding(3)
-          .backgroundColor('#11121B')
-          .border({ width: 1, color: '#26283A', radius: 11 })
+          .backgroundColor('#0F111B')
+          .border({ width: 1, color: '#23273B', radius: 10 })
+
+          // ZONE 3 (SCROLLABLE, TOP-ALIGNED): Compact Workspace Strip + Active Tab Content
+          Scroll() {
+            Column({ space: 9 }) {
+              // Compact Workspace Strip (Tabs + Split controls)
+              Column({ space: 7 }) {
+                Row({ space: 6 }) {
+                  Text('工作区')
+                    .fontColor('#6F7691')
+                    .fontSize(10)
+                    .fontWeight(FontWeight.Medium)
+                  if (this.activeCwd.length > 0) {
+                    Text(this.activeCwd.split('/').pop() || '/')
+                      .fontColor('#94E2D5')
+                      .fontSize(9.5)
+                      .fontFamily('monospace')
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .backgroundColor('#152429')
+                      .border({ width: 1, color: '#27464F', radius: 5 })
+                      .onClick(() => {
+                        this.drawerTab = 'sftp';
+                        this.loadSftpDir(this.activeCwd);
+                      })
+                  }
+                  Blank()
+
+                  Button('◫ H', { type: ButtonType.Normal, stateEffect: false })
+                    .height(22)
+                    .padding({ left: 7, right: 7 })
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .fontColor(this.splitMode === 'h' ? '#9CC2FF' : '#9AA2BE')
+                    .backgroundColor(this.splitMode === 'h' ? '#1E2A45' : '#1A1D2D')
+                    .border({ width: 1, color: this.splitMode === 'h' ? '#5882CC' : '#2C3047', radius: 6 })
+                    .onClick(() => {
+                      ohmykitty.splitPane(true);
+                      this.updateActiveTabSplit('h', this.splitMode === 'h' ? this.splitRatio : 0.5);
+                      this.showConnectBar = false;
+                    })
+
+                  Button('⬓ V', { type: ButtonType.Normal, stateEffect: false })
+                    .height(22)
+                    .padding({ left: 7, right: 7 })
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .fontColor(this.splitMode === 'v' ? '#9CC2FF' : '#9AA2BE')
+                    .backgroundColor(this.splitMode === 'v' ? '#1E2A45' : '#1A1D2D')
+                    .border({ width: 1, color: this.splitMode === 'v' ? '#5882CC' : '#2C3047', radius: 6 })
+                    .onClick(() => {
+                      ohmykitty.splitPane(false);
+                      this.updateActiveTabSplit('v', this.splitMode === 'v' ? this.splitRatio : 0.5);
+                      this.showConnectBar = false;
+                    })
+
+                  if (this.splitMode !== 'none') {
+                    Button('⇄', { type: ButtonType.Normal, stateEffect: false })
+                      .height(22)
+                      .padding({ left: 7, right: 7 })
+                      .fontSize(10)
+                      .fontColor('#94E2D5')
+                      .backgroundColor('#162429')
+                      .border({ width: 1, color: '#2B4D55', radius: 6 })
+                      .onClick(() => {
+                        this.swapActiveSplitPanes();
+                      })
+
+                    Button(this.broadcastActive ? '广播 ON' : '广播', { type: ButtonType.Normal, stateEffect: false })
+                      .height(22)
+                      .padding({ left: 7, right: 7 })
+                      .fontSize(10)
+                      .fontColor(this.broadcastActive ? '#11111B' : '#F9E2AF')
+                      .backgroundColor(this.broadcastActive ? '#F38BA8' : '#1A1D2D')
+                      .border({ width: 1, color: this.broadcastActive ? '#F38BA8' : '#2C3047', radius: 6 })
+                      .onClick(() => {
+                        ohmykitty.setBroadcast(!this.broadcastActive);
+                      })
+
+                    Button('单窗', { type: ButtonType.Normal, stateEffect: false })
+                      .height(22)
+                      .padding({ left: 7, right: 7 })
+                      .fontSize(10)
+                      .fontColor('#F38BA8')
+                      .backgroundColor('#231822')
+                      .border({ width: 1, color: '#452A38', radius: 6 })
+                      .onClick(() => {
+                        ohmykitty.closeSplit();
+                        this.updateActiveTabSplit('none', 0.5);
+                      })
+                  }
+                }
+                .width('100%')
+
+                Scroll() {
+                  Row({ space: 6 }) {
+                    ForEach(this.tabs, (tab: TabItem, idx: number) => {
+                      Row({ space: 5 }) {
+                        Text(`#${idx + 1} ${tab.label}`)
+                          .fontSize(11)
+                          .fontFamily('monospace')
+                          .fontWeight(this.activeTabId === tab.id ? FontWeight.Medium : FontWeight.Normal)
+                          .fontColor(this.activeTabId === tab.id ? '#9CC2FF' : '#9AA2BE')
+                          .onClick(() => this.onSwitchTab(tab.id))
+                        if (this.tabs.length > 1) {
+                          Text('✕')
+                            .fontSize(10)
+                            .fontColor('#787F99')
+                            .padding({ left: 2 })
+                            .onClick(() => this.onCloseTab(tab.id))
+                        }
+                      }
+                      .height(27)
+                      .padding({ left: 10, right: 10 })
+                      .backgroundColor(this.activeTabId === tab.id ? '#1C263E' : '#131522')
+                      .border({
+                        width: 1,
+                        color: this.activeTabId === tab.id ? '#4E74B8' : '#25293E',
+                        radius: 8
+                      })
+                    }, (tab: TabItem, idx: number) => `${tab.id}_${idx}_${tab.label}_${this.activeTabId === tab.id}`)
+
+                    Button('+ 标签', { type: ButtonType.Normal, stateEffect: false })
+                      .height(27)
+                      .padding({ left: 10, right: 10 })
+                      .fontSize(11)
+                      .fontFamily('monospace')
+                      .fontColor('#8C94B0')
+                      .backgroundColor('#131522')
+                      .border({ width: 1, color: '#2A2F46', radius: 8 })
+                      .onClick(() => this.onCreateTab())
+
+                    if (this.recentlyClosedTabs.length > 0) {
+                      Button(`↺ 恢复 (${this.recentlyClosedTabs.length})`, { type: ButtonType.Normal, stateEffect: false })
+                        .height(27)
+                        .padding({ left: 9, right: 9 })
+                        .fontSize(10)
+                        .fontFamily('monospace')
+                        .fontColor('#F9E2AF')
+                        .backgroundColor('#211D16')
+                        .border({ width: 1, color: '#453B27', radius: 8 })
+                        .onClick(() => {
+                          const latest = this.recentlyClosedTabs[0];
+                          if (latest) {
+                            this.restoreClosedTab(latest);
+                          }
+                        })
+                    }
+                  }
+                }
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+                .width('100%')
+              }
+              .width('100%')
+              .padding(9)
+              .backgroundColor('#161826')
+              .border({ width: 1, color: '#25293E', radius: 11 })
 
           if (this.statusNotice.length > 0) {
             Text(this.statusNotice)
@@ -4789,21 +4859,25 @@ struct Index {
                 this.toggleAiNotifications(enabled);
               },
               onOpenPromptLibrary: () => {
+                this.captureT1ReturnIfOpen('ai');
                 this.showConnectBar = false;
                 this.hideKeyboard();
                 this.showPromptLibrary = true;
               },
               onOpenReadingMode: () => {
+                this.captureT1ReturnIfOpen('ai');
                 this.showConnectBar = false;
                 this.hideKeyboard();
                 this.showReadingMode = true;
               },
               onOpenTimeline: () => {
+                this.captureT1ReturnIfOpen('ai');
                 this.showConnectBar = false;
                 this.hideKeyboard();
                 this.showTimelineModal = true;
               },
               onOpenAlertCenter: () => {
+                this.captureT1ReturnIfOpen('ai');
                 this.showConnectBar = false;
                 this.hideKeyboard();
                 this.showAiAlertCenter = true;
@@ -4886,6 +4960,7 @@ struct Index {
                 }
               },
               onOpenTransferCenter: () => {
+                this.captureT1ReturnIfOpen('sftp');
                 this.showConnectBar = false;
                 this.hideKeyboard();
                 this.showTransferCenter = true;
@@ -5097,6 +5172,8 @@ struct Index {
                     .backgroundColor(this.activeTheme === 'custom' ? '#F5E0DC' : '#242638')
                     .border({ width: 1, color: '#34374E', radius: 6 })
                     .onClick(() => {
+                      this.captureT1ReturnIfOpen('style');
+                      this.showConnectBar = false;
                       this.showKittyConfModal = true;
                     })
                 }
@@ -5337,6 +5414,7 @@ struct Index {
                     .backgroundColor('#242038')
                     .border({ width: 1, color: '#453C5C', radius: 7 })
                     .onClick(() => {
+                      this.captureT1ReturnIfOpen('style');
                       this.showConnectBar = false;
                       this.showFontTestModal = true;
                     })
@@ -5348,6 +5426,7 @@ struct Index {
                     .backgroundColor('#18292E')
                     .border({ width: 1, color: '#2F555D', radius: 7 })
                     .onClick(() => {
+                      this.captureT1ReturnIfOpen('style');
                       this.showConnectBar = false;
                       this.showDiagnosticsModal = true;
                     })
@@ -5355,7 +5434,7 @@ struct Index {
                 .width('100%')
 
                 Row({ space: 6 }) {
-                  Button('🔐 换机备份 / 脱敏诊断', { type: ButtonType.Normal, stateEffect: false })
+                  Button('换机备份 / 脱敏诊断', { type: ButtonType.Normal, stateEffect: false })
                     .layoutWeight(1)
                     .height(28)
                     .fontSize(10)
@@ -5363,10 +5442,11 @@ struct Index {
                     .backgroundColor('#16261C')
                     .border({ width: 1, color: '#2E5238', radius: 7 })
                     .onClick(() => {
+                      this.captureT1ReturnIfOpen('style');
                       this.showConnectBar = false;
                       this.showBackupModal = true;
                     })
-                  Button(this.foldHoverEnabled ? '📱 悬停触控 ON' : '📱 悬停触控模式', { type: ButtonType.Normal, stateEffect: false })
+                  Button(this.foldHoverEnabled ? '悬停触控 ON' : '悬停触控模式', { type: ButtonType.Normal, stateEffect: false })
                     .layoutWeight(1)
                     .height(28)
                     .fontSize(10)
@@ -5462,6 +5542,7 @@ struct Index {
                     .backgroundColor('#1A233A')
                     .border({ width: 1, color: '#2E4069', radius: 7 })
                     .onClick(() => {
+                      this.captureT1ReturnIfOpen('style');
                       this.refreshDraftList();
                       this.showConnectBar = false;
                       this.showDraftCenter = true;
@@ -5478,6 +5559,7 @@ struct Index {
                     .backgroundColor('#2A1F1A')
                     .border({ width: 1, color: '#52392C', radius: 7 })
                     .onClick(() => {
+                      this.captureT1ReturnIfOpen('style');
                       this.showConnectBar = false;
                       this.showAiAlertCenter = true;
                     })
@@ -5495,6 +5577,7 @@ struct Index {
                   .backgroundColor('#242019')
                   .border({ width: 1, color: '#4A4028', radius: 7 })
                   .onClick(() => {
+                    this.captureT1ReturnIfOpen('style');
                     if (this.hostStore) {
                       this.knownHosts = this.hostStore.listKnownHosts();
                     }
@@ -5510,25 +5593,33 @@ struct Index {
               }
               .width('100%')
               .padding(10)
-              .backgroundColor('#1B1C2A')
-              .border({ width: 1, color: '#282A3D', radius: 11 })
+              .backgroundColor('#161826')
+              .border({ width: 1, color: '#25293E', radius: 11 })
             }
           }
+            }
+            .width('100%')
+            .padding({ bottom: 6 })
+          }
+          .align(Alignment.TopStart)
+          .scrollable(ScrollDirection.Vertical)
+          .scrollBar(BarState.Off)
+          .width('100%')
+          .constraintSize({
+            maxHeight: this.isLandscape
+              ? Math.max(150, this.canvasHeightVp - 155)
+              : Math.max(280, this.canvasHeightVp - 205)
+          })
         }
-        .width('100%')
-        }
-        .scrollable(ScrollDirection.Vertical)
-        .scrollBar(BarState.Off)
         .width(this.layoutMetrics().drawerWidthPercent)
         .constraintSize({
-          maxWidth: this.layoutMetrics().drawerMaxWidthVp,
-          maxHeight: this.isLandscape ? Math.max(210, this.canvasHeightVp - 84) : Math.max(380, this.canvasHeightVp - 108)
+          maxWidth: this.layoutMetrics().drawerMaxWidthVp
         })
-        .margin({ top: this.isLandscape ? 12 : 18 })
-        .padding(this.isLandscape ? 13 : 15)
-        .backgroundColor('#F7131522')
-        .border({ width: 1, color: '#30354D', radius: 18 })
-        .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
+        .margin({ top: this.isLandscape ? 10 : 18 })
+        .padding({ left: 13, right: 13, top: 11, bottom: 11 })
+        .backgroundColor('#F8121420')
+        .border({ width: 1, color: '#2F354F', radius: 18 })
+        .shadow({ radius: 34, color: '#CC000000', offsetX: 0, offsetY: 12 })
       }
 
       // First-Launch Onboarding & Beginner FAQ Guide (Sprint 2B)
@@ -5610,6 +5701,7 @@ struct Index {
             this.sftpPreviewContent = '';
             this.sftpRecoveredDraft = '';
             this.sftpJumpLine = 0;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -5652,6 +5744,7 @@ struct Index {
           },
           onClose: () => {
             this.showGitDiffModal = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -5680,13 +5773,19 @@ struct Index {
           },
           onEnterTerminal: () => {
             this.showHomeDashboard = false;
-            this.triggerFocusFlash();
+            if (this.modalReturnDrawerTab !== '') {
+              this.restoreT1DrawerIfNeeded();
+            } else {
+              this.triggerFocusFlash();
+            }
           },
           onResumeWorkspace: () => {
+            this.modalReturnDrawerTab = '';
             this.showHomeDashboard = false;
             this.restoreAllSavedTabs(true);
           },
           onFocusTab: (tid: number) => {
+            this.modalReturnDrawerTab = '';
             this.showHomeDashboard = false;
             this.onSwitchTab(tid);
             this.triggerFocusFlash();
@@ -5710,6 +5809,7 @@ struct Index {
             this.showProjectForm = true;
           },
           onConnectHost: (host: HostProfile) => {
+            this.modalReturnDrawerTab = '';
             this.showHomeDashboard = false;
             this.connectSavedHost(host);
           },
@@ -5846,6 +5946,7 @@ struct Index {
           hostLabel: this.activeTabLabel(),
           onClose: () => {
             this.showServerMonitor = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
           .margin({ top: this.isLandscape ? 16 : 64 })
@@ -5871,6 +5972,7 @@ struct Index {
           },
           onClose: () => {
             this.showFontTestModal = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
           .margin({ top: this.isLandscape ? 14 : 60 })
@@ -5886,6 +5988,7 @@ struct Index {
           },
           onClose: () => {
             this.showDiagnosticsModal = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
           .margin({ top: this.isLandscape ? 14 : 60 })
@@ -5961,6 +6064,7 @@ struct Index {
                 }, (line: string, idx: number) => `flog_${idx}_${line.length}`)
               }
             }
+            .align(Alignment.TopStart)
             .constraintSize({ maxHeight: this.isLandscape ? 210 : 360 })
           }
         }
@@ -6051,6 +6155,7 @@ struct Index {
                 .fontSize(10)
                 .fontFamily('monospace')
             }
+            .align(Alignment.TopStart)
             .constraintSize({ maxHeight: this.isLandscape ? 160 : 260 })
             .width('100%')
             .padding(9)
@@ -6416,56 +6521,63 @@ struct Index {
         .shadow({ radius: 22, color: '#AA000000', offsetX: 0, offsetY: 8 })
       }
 
-      // Custom kitty.conf Theme Importer Modal
+      // Custom kitty.conf Theme Importer Modal (Obsidian Glass)
       if (this.showKittyConfModal) {
-        Column({ space: 8 }) {
-          Row() {
-            Text('Import kitty.conf Palette')
-              .fontColor('#F5E0DC')
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
+        Column({ space: 10 }) {
+          Row({ space: 8 }) {
+            Text('导入 kitty.conf 配色方案')
+              .fontColor('#EEF2FF')
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Bold)
               .layoutWeight(1)
-            Button('✕', { type: ButtonType.Normal })
-              .height(24)
-              .width(24)
+            Button('返回', { type: ButtonType.Normal, stateEffect: false })
+              .height(26)
+              .padding({ left: 10, right: 10 })
               .fontSize(11)
-              .fontColor('#CDD6F4')
-              .backgroundColor('#313244')
-              .borderRadius(5)
-              .onClick(() => { this.showKittyConfModal = false; })
+              .fontColor('#BAC2DE')
+              .backgroundColor('#1A1D2D')
+              .border({ width: 1, color: '#2D324A', radius: 7 })
+              .onClick(() => {
+                this.showKittyConfModal = false;
+                this.restoreT1DrawerIfNeeded();
+              })
           }
+          .width('100%')
 
           TextArea({
             placeholder: 'foreground #cdd6f4\nbackground #1e1e2e\ncursor #f5e0dc\ncolor0 #45475a\n...',
             text: this.customKittyConf
           })
             .width('100%')
-            .height(160)
+            .height(this.isLandscape ? 115 : 170)
             .fontSize(11)
             .fontFamily('monospace')
             .fontColor('#CDD6F4')
             .placeholderColor('#6C7086')
-            .backgroundColor('#11111B')
-            .border({ width: 1, color: '#313244', radius: 6 })
+            .backgroundColor('#0F111B')
+            .border({ width: 1, color: '#282C42', radius: 10 })
             .onChange((v) => { this.customKittyConf = v; })
 
-          Button('Apply kitty.conf Theme', { type: ButtonType.Normal })
+          Button('应用 kitty.conf 配色', { type: ButtonType.Normal, stateEffect: false })
             .width('100%')
-            .height(34)
+            .height(35)
             .fontSize(12)
-            .fontWeight(FontWeight.Medium)
+            .fontWeight(FontWeight.Bold)
             .fontColor('#11111B')
-            .backgroundColor('#F5E0DC')
-            .borderRadius(6)
-            .onClick(() => this.applyCustomKittyConf())
+            .backgroundColor('#CBA6F7')
+            .borderRadius(9)
+            .onClick(() => {
+              this.applyCustomKittyConf();
+              this.restoreT1DrawerIfNeeded();
+            })
         }
         .width('90%')
         .constraintSize({ maxWidth: 480 })
-        .margin({ top: 70 })
-        .padding(12)
-        .backgroundColor('#FA181825')
-        .border({ width: 1.5, color: '#F5E0DC', radius: 12 })
-        .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
+        .margin({ top: this.isLandscape ? 14 : 64 })
+        .padding(14)
+        .backgroundColor('#F8121420')
+        .border({ width: 1, color: '#2F354F', radius: 16 })
+        .shadow({ radius: 28, color: '#CC000000', offsetX: 0, offsetY: 10 })
       }
 
       // Local Multi-line Command & AI Prompt Editor (Sprint 1B)
@@ -6482,7 +6594,7 @@ struct Index {
           draftMode: this.draftMode,
           isLandscape: this.isLandscape,
           canvasHeightVp: this.canvasHeightVp,
-          returnLabel: this.editorReturnDrawerTab === 'ai' ? '返回 AI' : '',
+          returnLabel: this.drawerTabReturnLabel(),
           onDraftChange: (nextText: string) => {
             if (this.draftStore) {
               const key = DraftStore.paneKey(this.editorLockedTabId, this.editorLockedPaneIdx);
@@ -6505,14 +6617,7 @@ struct Index {
           },
           onClose: () => {
             this.showCommandEditor = false;
-            if (this.editorReturnDrawerTab !== '') {
-              this.drawerTab = this.editorReturnDrawerTab;
-              this.editorReturnDrawerTab = '';
-              this.showConnectBar = true;
-              if (this.drawerTab === 'ai') {
-                this.aiRefreshSeq += 1;
-              }
-            }
+            this.restoreT1DrawerIfNeeded();
           },
           onSend: (
             tabId: number,
@@ -6529,6 +6634,7 @@ struct Index {
                 this.refreshDraftList();
               }
               this.editorReturnDrawerTab = '';
+              this.modalReturnDrawerTab = '';
               this.showCommandEditor = false;
               this.showToast(appendEnter ? `已发送至 ${this.editorLockedLabel}` : `已填入 ${this.editorLockedLabel}`);
             }
@@ -6594,6 +6700,7 @@ struct Index {
           },
           onClose: () => {
             this.showAiAlertCenter = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -6612,6 +6719,7 @@ struct Index {
           },
           onSendNow: (assembled: string) => {
             this.showPromptLibrary = false;
+            this.modalReturnDrawerTab = '';
             const ok = InputRouter.sendEditorContent(
               this.activeTabId,
               ohmykitty.activePaneIndex(),
@@ -6638,6 +6746,7 @@ struct Index {
           },
           onClose: () => {
             this.showPromptLibrary = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -6656,6 +6765,7 @@ struct Index {
           },
           onClose: () => {
             this.showReadingMode = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -6723,6 +6833,7 @@ struct Index {
           onToast: (msg: string) => this.showToast(msg),
           onClose: () => {
             this.showTransferCenter = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -6750,6 +6861,7 @@ struct Index {
           },
           onClose: () => {
             this.showCommandBlocks = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -6764,6 +6876,7 @@ struct Index {
           onClose: () => {
             this.showSnapshotModal = false;
             this.snapshotInitialText = '';
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -6795,6 +6908,7 @@ struct Index {
           },
           onClose: () => {
             this.showBackupModal = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -6829,60 +6943,75 @@ struct Index {
         })
       }
 
-      // Sprint 5C: Negotiated Cryptography & Post-Quantum KEX Details Modal
+      // Sprint 5C: Negotiated Cryptography & Post-Quantum KEX Details Modal (Obsidian Glass)
       if (this.showCryptoModal && this.activeCryptoInfo !== null) {
-        Column({ space: 8 }) {
+        Column({ space: 10 }) {
           Row({ space: 8 }) {
-            Text('🔐 传输通道加密与后量子安全详情')
-              .fontColor('#A6E3A1')
-              .fontSize(14)
+            Row()
+              .width(8)
+              .height(8)
+              .borderRadius(4)
+              .backgroundColor('#A6E3A1')
+            Text('传输加密与后量子安全详情')
+              .fontColor('#EEF2FF')
+              .fontSize(13.5)
               .fontWeight(FontWeight.Bold)
               .layoutWeight(1)
-            Button('关闭', { type: ButtonType.Normal, stateEffect: false })
+            Button('返回', { type: ButtonType.Normal, stateEffect: false })
               .height(26)
               .padding({ left: 10, right: 10 })
               .fontSize(11)
-              .fontColor('#CDD6F4')
-              .backgroundColor('#1E2030')
-              .border({ width: 1, color: '#2F3248', radius: 7 })
-              .onClick(() => { this.showCryptoModal = false; })
+              .fontColor('#BAC2DE')
+              .backgroundColor('#1A1D2D')
+              .border({ width: 1, color: '#2D324A', radius: 7 })
+              .onClick(() => {
+                this.showCryptoModal = false;
+                this.restoreT1DrawerIfNeeded();
+              })
           }
           .width('100%')
 
-          Text(`协议栈: ${this.activeCryptoInfo.protocol}`)
-            .fontColor('#E2E8F8')
-            .fontSize(12)
-            .fontFamily('monospace')
-            .width('100%')
-          Text(`密钥交换 (KEX): ${this.activeCryptoInfo.kex}`)
-            .fontColor('#94E2D5')
-            .fontSize(11)
-            .fontFamily('monospace')
-            .width('100%')
-          Text(`对称加密: ${this.activeCryptoInfo.cipher}`)
-            .fontColor('#89B4FA')
-            .fontSize(11)
-            .fontFamily('monospace')
-            .width('100%')
-          Text(`主机公钥算法: ${this.activeCryptoInfo.hostKeyAlg} · 跳板数: ${this.activeCryptoInfo.jumpHops}`)
-            .fontColor('#CBA6F7')
-            .fontSize(11)
-            .fontFamily('monospace')
-            .width('100%')
-          if (this.activeCryptoInfo.fingerprint.length > 0) {
-            Text(`指纹: ${this.activeCryptoInfo.fingerprint}`)
-              .fontColor('#9399B2')
-              .fontSize(10)
+          Column({ space: 6 }) {
+            Text(`协议栈: ${this.activeCryptoInfo.protocol}`)
+              .fontColor('#EEF2FF')
+              .fontSize(11.5)
               .fontFamily('monospace')
               .width('100%')
+            Text(`密钥交换 (KEX): ${this.activeCryptoInfo.kex}`)
+              .fontColor('#94E2D5')
+              .fontSize(11)
+              .fontFamily('monospace')
+              .width('100%')
+            Text(`对称加密: ${this.activeCryptoInfo.cipher}`)
+              .fontColor('#9CC2FF')
+              .fontSize(11)
+              .fontFamily('monospace')
+              .width('100%')
+            Text(`主机公钥: ${this.activeCryptoInfo.hostKeyAlg} · 跳板数: ${this.activeCryptoInfo.jumpHops}`)
+              .fontColor('#D6B8FF')
+              .fontSize(11)
+              .fontFamily('monospace')
+              .width('100%')
+            if (this.activeCryptoInfo.fingerprint.length > 0) {
+              Text(`指纹: ${this.activeCryptoInfo.fingerprint}`)
+                .fontColor('#8C94B0')
+                .fontSize(10)
+                .fontFamily('monospace')
+                .width('100%')
+            }
           }
+          .width('100%')
+          .padding(10)
+          .backgroundColor('#0F111B')
+          .border({ width: 1, color: '#24283D', radius: 10 })
         }
         .width('90%')
         .constraintSize({ maxWidth: 440 })
+        .margin({ top: this.isLandscape ? 14 : 64 })
         .padding(14)
-        .backgroundColor('#141522')
-        .border({ width: 1, color: '#2F5E41', radius: 14 })
-        .shadow({ radius: 22, color: '#90000000', offsetY: 8 })
+        .backgroundColor('#F8121420')
+        .border({ width: 1, color: '#2F5E41', radius: 16 })
+        .shadow({ radius: 28, color: '#CC000000', offsetY: 10 })
       }
 
       // UX-5: Foldable Hover Lower-Half Ergonomic Touchpad & Quick Keys Deck
@@ -6939,6 +7068,7 @@ struct Index {
           },
           onClose: () => {
             this.showTimelineModal = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -6989,6 +7119,7 @@ struct Index {
           },
           onClose: () => {
             this.showDraftCenter = false;
+            this.restoreT1DrawerIfNeeded();
           }
         })
       }
@@ -7012,6 +7143,7 @@ struct Index {
               .border({ width: 1, color: '#2E344D', radius: 8 })
               .onClick(() => {
                 this.showKnownHostsModal = false;
+                this.restoreT1DrawerIfNeeded();
               })
           }
           .width('100%')
@@ -7063,6 +7195,7 @@ struct Index {
                 }, (kh: KnownHostEntry) => `${kh.hostKey}_${kh.fingerprint}`)
               }
             }
+            .align(Alignment.TopStart)
             .constraintSize({ maxHeight: this.isLandscape ? 200 : 320 })
           }
         }

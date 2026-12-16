@@ -137,6 +137,7 @@ export struct RecoverySheet {
           }, (tab: SavedTabSnapshot, idx: number) => `${idx}_${tab.label}_${tab.hostId ?? ''}`)
         }
       }
+      .align(Alignment.TopStart)
       .constraintSize({ maxHeight: this.isLandscape ? 140 : 220 })
 
       Text('恢复所有标签将逐一精准绑定对应主机并还原分屏/目录，不会自动重放历史危险命令。')

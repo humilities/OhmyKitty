@@ -242,6 +242,7 @@ export struct DiagnosticsModal {
           }, (it: RegressionCheckItem) => `${it.id}_${this.checkedIds.indexOf(it.id) >= 0}`)
         }
       }
+      .align(Alignment.TopStart)
       .constraintSize({ maxHeight: this.isLandscape ? 230 : 390 })
     }
     .width('92%')

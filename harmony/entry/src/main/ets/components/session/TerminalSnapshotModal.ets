@@ -173,6 +173,7 @@ export struct TerminalSnapshotModal {
               .copyOption(CopyOptions.LocalDevice)
               .width('100%')
           }
+          .align(Alignment.TopStart)
           .constraintSize({ maxHeight: this.isLandscape ? 165 : 270 })
         }
         .width('100%')

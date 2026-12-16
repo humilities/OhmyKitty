@@ -197,6 +197,7 @@ export struct FontTestModal {
           .border({ width: 1, color: '#282A3D', radius: 11 })
         }
       }
+      .align(Alignment.TopStart)
       .constraintSize({ maxHeight: this.isLandscape ? 235 : 400 })
     }
     .width('92%')

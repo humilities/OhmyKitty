@@ -86,29 +86,30 @@ export struct BackupRestoreModal {
   build() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        Text('🔐 换机迁移 · 配置备份与脱敏诊断')
-          .fontColor('#F2F4FF')
-          .fontSize(14)
+        Text('换机迁移 · 配置备份与脱敏诊断')
+          .fontColor('#EEF2FF')
+          .fontSize(13.5)
           .fontWeight(FontWeight.Bold)
           .layoutWeight(1)
-        Button('关闭', { type: ButtonType.Normal, stateEffect: false })
+        Button('返回', { type: ButtonType.Normal, stateEffect: false })
           .height(26)
           .padding({ left: 10, right: 10 })
           .fontSize(11)
-          .fontColor('#CDD6F4')
-          .backgroundColor('#1E2030')
-          .border({ width: 1, color: '#2F3248', radius: 7 })
+          .fontColor('#BAC2DE')
+          .backgroundColor('#1A1D2D')
+          .border({ width: 1, color: '#2D324A', radius: 7 })
           .onClick(() => this.onClose())
       }
       .width('100%')
 
-      Row({ space: 6 }) {
+      Row({ space: 4 }) {
         Button('导出备份', { type: ButtonType.Normal, stateEffect: false })
           .layoutWeight(1)
           .height(28)
           .fontSize(11)
-          .fontColor(this.mode === 'export' ? '#11111B' : '#A6ADC8')
-          .backgroundColor(this.mode === 'export' ? '#89B4FA' : '#181926')
+          .fontWeight(this.mode === 'export' ? FontWeight.Bold : FontWeight.Normal)
+          .fontColor(this.mode === 'export' ? '#11111B' : '#9AA2BE')
+          .backgroundColor(this.mode === 'export' ? '#89B4FA' : Color.Transparent)
           .borderRadius(7)
           .onClick(() => {
             this.mode = 'export';
@@ -119,8 +120,9 @@ export struct BackupRestoreModal {
           .layoutWeight(1)
           .height(28)
           .fontSize(11)
-          .fontColor(this.mode === 'import' ? '#11111B' : '#A6ADC8')
-          .backgroundColor(this.mode === 'import' ? '#A6E3A1' : '#181926')
+          .fontWeight(this.mode === 'import' ? FontWeight.Bold : FontWeight.Normal)
+          .fontColor(this.mode === 'import' ? '#11111B' : '#9AA2BE')
+          .backgroundColor(this.mode === 'import' ? '#A6E3A1' : Color.Transparent)
           .borderRadius(7)
           .onClick(() => {
             this.mode = 'import';
@@ -133,8 +135,9 @@ export struct BackupRestoreModal {
           .layoutWeight(1)
           .height(28)
           .fontSize(11)
-          .fontColor(this.mode === 'diag' ? '#11111B' : '#A6ADC8')
-          .backgroundColor(this.mode === 'diag' ? '#CBA6F7' : '#181926')
+          .fontWeight(this.mode === 'diag' ? FontWeight.Bold : FontWeight.Normal)
+          .fontColor(this.mode === 'diag' ? '#11111B' : '#9AA2BE')
+          .backgroundColor(this.mode === 'diag' ? '#CBA6F7' : Color.Transparent)
           .borderRadius(7)
           .onClick(() => {
             this.mode = 'diag';
@@ -142,6 +145,9 @@ export struct BackupRestoreModal {
           })
       }
       .width('100%')
+      .padding(3)
+      .backgroundColor('#0F111B')
+      .border({ width: 1, color: '#24283D', radius: 9 })
 
       if (this.mode !== 'diag') {
         Row({ space: 6 }) {

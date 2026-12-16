@@ -217,9 +217,9 @@ export struct AiPanel {
   }
 
   private statusLabel(st: AiSessionState): string {
-    if (st === 'waiting_input') return '⏳ 等待输入';
-    if (st === 'completed') return '✓ 疑似完成';
-    return '⚡ 运行中';
+    if (st === 'waiting_input') return '等待输入';
+    if (st === 'completed') return '疑似完成';
+    return '运行中';
   }
 
   private statusColor(st: AiSessionState): string {
@@ -229,9 +229,9 @@ export struct AiPanel {
   }
 
   private statusBg(st: AiSessionState): string {
-    if (st === 'waiting_input') return '#33241C';
-    if (st === 'completed') return '#1B2D24';
-    return '#1D263B';
+    if (st === 'waiting_input') return '#2B1F1A';
+    if (st === 'completed') return '#172720';
+    return '#182236';
   }
 
   private countByStatus(st: AiSessionState): number {
@@ -256,15 +256,46 @@ export struct AiPanel {
   }
 
   build() {
-    Column({ space: 8 }) {
-      // Header row 1: Title + Notification toggle + Refresh (zero clipping on narrow portrait!)
+    Column({ space: 9 }) {
+      // Header bar: Title + compact live counters + Notification toggle + Refresh
       Row({ space: 6 }) {
-        Text('AI CLI 工作台')
-          .fontColor('#CBA6F7')
+        Text('AI 工作台')
+          .fontColor('#E8ECFF')
           .fontSize(12)
-          .fontWeight(FontWeight.Medium)
+          .fontWeight(FontWeight.Bold)
+
+        if (this.isRemoteConnected && this.sessions.length > 0) {
+          Row({ space: 8 }) {
+            Row({ space: 4 }) {
+              Row().width(6).height(6).borderRadius(3).backgroundColor('#FAB387')
+              Text(`${this.countByStatus('waiting_input')}`)
+                .fontColor('#FAB387')
+                .fontSize(10)
+                .fontFamily('monospace')
+            }
+            Row({ space: 4 }) {
+              Row().width(6).height(6).borderRadius(3).backgroundColor('#89B4FA')
+              Text(`${this.countByStatus('running')}`)
+                .fontColor('#89B4FA')
+                .fontSize(10)
+                .fontFamily('monospace')
+            }
+            Row({ space: 4 }) {
+              Row().width(6).height(6).borderRadius(3).backgroundColor('#A6E3A1')
+              Text(`${this.countByStatus('completed')}`)
+                .fontColor('#A6E3A1')
+                .fontSize(10)
+                .fontFamily('monospace')
+            }
+          }
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .backgroundColor('#121420')
+          .border({ width: 1, color: '#25293E', radius: 99 })
+        }
+
         Blank()
-        Button(this.notificationsEnabled ? '通知 ON' : '通知 OFF', {
+
+        Button(this.notificationsEnabled ? '通知开' : '通知关', {
           type: ButtonType.Normal,
           stateEffect: false
         })
@@ -272,8 +303,8 @@ export struct AiPanel {
           .padding({ left: 9, right: 9 })
           .fontSize(10)
           .fontColor(this.notificationsEnabled ? '#A6E3A1' : '#7F849C')
-          .backgroundColor(this.notificationsEnabled ? '#1F2F28' : '#161724')
-          .border({ width: 1, color: this.notificationsEnabled ? '#3B5E48' : '#2A2C3E', radius: 7 })
+          .backgroundColor(this.notificationsEnabled ? '#172720' : '#161826')
+          .border({ width: 1, color: this.notificationsEnabled ? '#2E5440' : '#292D44', radius: 8 })
           .onClick(() => this.onToggleNotifications(!this.notificationsEnabled))
 
         Button(this.busy ? '...' : $r('app.string.btn_reload'), {
@@ -283,133 +314,103 @@ export struct AiPanel {
           .height(26)
           .padding({ left: 10, right: 10 })
           .fontSize(10)
-          .fontColor('#89B4FA')
-          .backgroundColor('#1A2236')
-          .border({ width: 1, color: '#2E3D61', radius: 7 })
+          .fontColor('#9CC2FF')
+          .backgroundColor('#171D30')
+          .border({ width: 1, color: '#2B3859', radius: 8 })
           .onClick(() => this.scanAiSessions())
       }
       .width('100%')
 
-      // Header row 2: Evenly balanced quick-action strip (Prompt / Templates / Reader / Git / Image / Detach)
+      // Action Grid Row 1: Primary CTA + 3 uniform Obsidian Glass actions (zero clutter)
       Row({ space: 6 }) {
         Button('写 Prompt', { type: ButtonType.Normal, stateEffect: false })
           .layoutWeight(1)
-          .height(28)
+          .height(31)
           .padding(0)
           .fontSize(11)
-          .fontWeight(FontWeight.Medium)
+          .fontWeight(FontWeight.Bold)
           .fontColor('#11111B')
           .backgroundColor('#CBA6F7')
-          .borderRadius(8)
+          .borderRadius(9)
           .onClick(() => this.onOpenPromptOnly())
 
         Button('模板库', { type: ButtonType.Normal, stateEffect: false })
           .layoutWeight(1)
-          .height(28)
+          .height(31)
           .padding(0)
           .fontSize(11)
-          .fontColor('#89B4FA')
-          .backgroundColor('#1A233A')
-          .border({ width: 1, color: '#2E4069', radius: 8 })
+          .fontColor('#DCE3F8')
+          .backgroundColor('#181B2A')
+          .border({ width: 1, color: '#2B3048', radius: 9 })
           .onClick(() => this.onOpenPromptLibrary())
 
         Button('阅读模式', { type: ButtonType.Normal, stateEffect: false })
           .layoutWeight(1)
-          .height(28)
+          .height(31)
           .padding(0)
           .fontSize(11)
-          .fontColor('#94E2D5')
-          .backgroundColor('#18292E')
-          .border({ width: 1, color: '#2F555D', radius: 8 })
+          .fontColor('#DCE3F8')
+          .backgroundColor('#181B2A')
+          .border({ width: 1, color: '#2B3048', radius: 9 })
           .onClick(() => this.onOpenReadingMode())
 
-        Button(this.unreadAlertCount > 0 ? `消息(${this.unreadAlertCount})` : '时间线', {
+        Button(this.unreadAlertCount > 0 ? `消息 ${this.unreadAlertCount}` : '消息', {
           type: ButtonType.Normal,
           stateEffect: false
         })
-          .height(28)
-          .padding({ left: 8, right: 8 })
-          .fontSize(10)
-          .fontColor(this.unreadAlertCount > 0 ? '#FAB387' : '#BAC2DE')
-          .backgroundColor(this.unreadAlertCount > 0 ? '#2A1F1A' : '#1B1F30')
-          .border({ width: 1, color: this.unreadAlertCount > 0 ? '#52392C' : '#2C324A', radius: 8 })
-          .onClick(() => {
-            if (this.unreadAlertCount > 0) {
-              this.onOpenAlertCenter();
-            } else {
-              this.onOpenTimeline();
-            }
-          })
+          .layoutWeight(1)
+          .height(31)
+          .padding(0)
+          .fontSize(11)
+          .fontColor(this.unreadAlertCount > 0 ? '#FAB387' : '#DCE3F8')
+          .backgroundColor(this.unreadAlertCount > 0 ? '#271D1A' : '#181B2A')
+          .border({ width: 1, color: this.unreadAlertCount > 0 ? '#543A2E' : '#2B3048', radius: 9 })
+          .onClick(() => this.onOpenAlertCenter())
       }
       .width('100%')
 
+      // Action Grid Row 2: 4 balanced remote tools (NO duplicate buttons!)
       if (this.isRemoteConnected) {
         Row({ space: 6 }) {
           Button('Git 审查', { type: ButtonType.Normal, stateEffect: false })
             .layoutWeight(1)
-            .height(26)
+            .height(29)
             .padding(0)
-            .fontSize(10)
+            .fontSize(10.5)
             .fontColor('#A6E3A1')
-            .backgroundColor('#172920')
-            .border({ width: 1, color: '#2B4E3B', radius: 7 })
+            .backgroundColor('#161B26')
+            .border({ width: 1, color: '#28363B', radius: 8 })
             .onClick(() => this.onOpenGitDiff(this.activeCwd))
 
           Button('传图给 AI', { type: ButtonType.Normal, stateEffect: false })
             .layoutWeight(1)
-            .height(26)
+            .height(29)
             .padding(0)
-            .fontSize(10)
+            .fontSize(10.5)
             .fontColor('#F9E2AF')
-            .backgroundColor('#29241A')
-            .border({ width: 1, color: '#52462E', radius: 7 })
+            .backgroundColor('#191B26')
+            .border({ width: 1, color: '#383431', radius: 8 })
             .onClick(() => this.onUploadImageToAi(this.activeCwd))
 
           Button('时间线', { type: ButtonType.Normal, stateEffect: false })
-            .height(26)
-            .padding({ left: 8, right: 8 })
-            .fontSize(10)
+            .layoutWeight(1)
+            .height(29)
+            .padding(0)
+            .fontSize(10.5)
             .fontColor('#BAC2DE')
-            .backgroundColor('#1A1E2E')
-            .border({ width: 1, color: '#2C324A', radius: 7 })
+            .backgroundColor('#161826')
+            .border({ width: 1, color: '#292D44', radius: 8 })
             .onClick(() => this.onOpenTimeline())
 
           Button('脱离 tmux', { type: ButtonType.Normal, stateEffect: false })
-            .height(26)
-            .padding({ left: 8, right: 8 })
-            .fontSize(10)
+            .layoutWeight(1)
+            .height(29)
+            .padding(0)
+            .fontSize(10.5)
             .fontColor('#F38BA8')
-            .backgroundColor('#261A23')
-            .border({ width: 1, color: '#4A2B3A', radius: 7 })
+            .backgroundColor('#211722')
+            .border({ width: 1, color: '#422837', radius: 8 })
             .onClick(() => this.detachTmuxClient())
-        }
-        .width('100%')
-      }
-
-      if (this.isRemoteConnected && this.sessions.length > 0) {
-        Row({ space: 6 }) {
-          Text(`⏳ 等待 ${this.countByStatus('waiting_input')}`)
-            .fontColor('#FAB387')
-            .fontSize(10)
-            .fontFamily('monospace')
-            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-            .backgroundColor('#2A1E1A')
-            .borderRadius(6)
-          Text(`⚡ 运行 ${this.countByStatus('running')}`)
-            .fontColor('#89B4FA')
-            .fontSize(10)
-            .fontFamily('monospace')
-            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-            .backgroundColor('#182238')
-            .borderRadius(6)
-          Text(`✓ 完成 ${this.countByStatus('completed')}`)
-            .fontColor('#A6E3A1')
-            .fontSize(10)
-            .fontFamily('monospace')
-            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-            .backgroundColor('#172920')
-            .borderRadius(6)
-          Blank()
         }
         .width('100%')
       }
@@ -417,18 +418,18 @@ export struct AiPanel {
       if (!this.isRemoteConnected) {
         Column({ space: 6 }) {
           Text('未连接远端开发机')
-            .fontColor('#CDD6F4')
+            .fontColor('#E2E8F8')
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-          Text('连接 SSH 或 Mosh 后，可自动发现远端 tmux 中的 Claude Code / Codex / Gemini / OpenCode / Aider 会话，并接收等待输入与任务完成提醒。')
+          Text('连接 SSH 或 Mosh 后，可自动发现远端 tmux 中的 Claude / Codex / Gemini / OpenCode / Aider 会话，并接收等待输入与任务完成提醒。')
             .fontColor('#7F849C')
             .fontSize(11)
         }
         .width('100%')
         .padding(12)
         .alignItems(HorizontalAlign.Start)
-        .backgroundColor('#161724')
-        .border({ width: 1, color: '#26283A', radius: 10 })
+        .backgroundColor('#161826')
+        .border({ width: 1, color: '#272B40', radius: 10 })
       } else {
         if (!this.tmuxAvailable && !this.busy) {
           Text(`当前主机 (${this.hostLabel}) 未安装 tmux，AI 会话列表依赖 tmux；OSC 99 通知与多行 AI Prompt 仍可直接使用。`)
@@ -436,8 +437,8 @@ export struct AiPanel {
             .fontSize(10)
             .width('100%')
         } else {
-          Text('ℹ 会话状态通过 tmux 进程与末行文本启发式判断（标注「启发式」）；配置 OSC 99 Hook 可获 100% 精准提醒。')
-            .fontColor('#7F849C')
+          Text('状态基于 tmux 进程与末行文本启发式判断；配置 OSC 99 Hook 可获 100% 精准提醒。')
+            .fontColor('#6F7691')
             .fontSize(10)
             .width('100%')
         }
@@ -449,14 +450,14 @@ export struct AiPanel {
             .width('100%')
         }
 
-        // Quick launch row (in current OSC 7 cwd)
+        // Quick launch strip
         if (this.tmuxAvailable) {
-          Row({ space: 5 }) {
-            Text('新开:')
+          Row({ space: 6 }) {
+            Text('新建')
               .fontColor('#7F849C')
               .fontSize(10)
             Scroll() {
-              Row({ space: 5 }) {
+              Row({ space: 6 }) {
                 ForEach(this.launchers, (l: QuickLauncher) => {
                   Button(`+ ${l.label}`, { type: ButtonType.Normal, stateEffect: false })
                     .height(26)
@@ -464,8 +465,8 @@ export struct AiPanel {
                     .fontSize(10)
                     .fontFamily('monospace')
                     .fontColor(l.color)
-                    .backgroundColor('#161724')
-                    .border({ width: 1, color: '#2A2C3E', radius: 7 })
+                    .backgroundColor('#151825')
+                    .border({ width: 1, color: '#2A2F46', radius: 8 })
                     .onClick(() => this.launchTool(l.cmd, l.label))
                 }, (l: QuickLauncher) => l.cmd)
               }
@@ -480,54 +481,62 @@ export struct AiPanel {
 
         // AI Sessions List
         if (this.sessions.length === 0 && !this.busy && this.tmuxAvailable) {
-          Column({ space: 5 }) {
+          Column({ space: 4 }) {
             Text('暂未发现运行中的 AI CLI 会话')
-              .fontColor('#A6ADC8')
+              .fontColor('#B8C0D9')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
-            Text('可在上方一键在 tmux 中启动 Claude / Codex / Gemini / OpenCode / Aider，或在电脑端 tmux 中启动后点「刷新」。')
+            Text('可在上方新建 Claude / Codex / Gemini / OpenCode / Aider，或在电脑端 tmux 中启动后点击「刷新」。')
               .fontColor('#6C7086')
               .fontSize(10)
           }
           .width('100%')
-          .padding(10)
+          .padding(11)
           .alignItems(HorizontalAlign.Start)
-          .backgroundColor('#161724')
-          .border({ width: 1, color: '#26283A', radius: 9 })
+          .backgroundColor('#151724')
+          .border({ width: 1, color: '#262A3E', radius: 10 })
         } else if (this.sessions.length > 0) {
           Scroll() {
-            Column({ space: 7 }) {
+            Column({ space: 8 }) {
               ForEach(this.sessions, (item: AiSessionItem) => {
-                Column({ space: 6 }) {
+                Column({ space: 7 }) {
                   Row({ space: 6 }) {
                     Text(item.toolLabel)
-                      .fontColor('#E2E8F8')
+                      .fontColor('#EEF2FF')
                       .fontSize(12)
                       .fontWeight(FontWeight.Bold)
-                    Text(this.statusLabel(item.status))
-                      .fontColor(this.statusColor(item.status))
-                      .fontSize(9)
-                      .fontWeight(FontWeight.Medium)
-                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                      .backgroundColor(this.statusBg(item.status))
-                      .borderRadius(5)
+                    Row({ space: 4 }) {
+                      Row()
+                        .width(5)
+                        .height(5)
+                        .borderRadius(3)
+                        .backgroundColor(this.statusColor(item.status))
+                      Text(this.statusLabel(item.status))
+                        .fontColor(this.statusColor(item.status))
+                        .fontSize(9.5)
+                        .fontWeight(FontWeight.Medium)
+                    }
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                    .backgroundColor(this.statusBg(item.status))
+                    .borderRadius(6)
+
                     Text('启发式')
-                      .fontColor('#7F849C')
+                      .fontColor('#787F99')
                       .fontSize(9)
-                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                      .backgroundColor('#141520')
-                      .borderRadius(4)
+                      .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                      .backgroundColor('#121420')
+                      .borderRadius(5)
                     Blank()
                     Text(item.target)
                       .fontColor('#6C7086')
-                      .fontSize(9)
+                      .fontSize(9.5)
                       .fontFamily('monospace')
                   }
                   .width('100%')
 
                   if (item.cwd.length > 0) {
-                    Text(`📁 ${this.shortCwd(item.cwd)}`)
-                      .fontColor('#9399B2')
+                    Text(this.shortCwd(item.cwd))
+                      .fontColor('#8C94B0')
                       .fontSize(10)
                       .fontFamily('monospace')
                       .maxLines(1)
@@ -543,84 +552,85 @@ export struct AiPanel {
                       .maxLines(2)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .width('100%')
-                      .padding({ left: 7, right: 7, top: 4, bottom: 4 })
-                      .backgroundColor('#12131C')
-                      .borderRadius(6)
+                      .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                      .backgroundColor('#10121C')
+                      .border({ width: 1, color: '#202436', radius: 7 })
                   }
 
                   Row({ space: 6 }) {
-                    Button('一键进入', { type: ButtonType.Normal, stateEffect: false })
+                    Button('进入', { type: ButtonType.Normal, stateEffect: false })
                       .layoutWeight(1)
-                      .height(26)
-                      .fontSize(10)
+                      .height(28)
+                      .fontSize(10.5)
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#11111B')
                       .backgroundColor(item.status === 'waiting_input' ? '#FAB387' : '#89B4FA')
-                      .borderRadius(6)
+                      .borderRadius(7)
                       .onClick(() => this.enterSession(item, false, false))
 
                     Button('发 Prompt', { type: ButtonType.Normal, stateEffect: false })
                       .layoutWeight(1)
-                      .height(26)
-                      .fontSize(10)
+                      .height(28)
+                      .fontSize(10.5)
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#11111B')
                       .backgroundColor('#CBA6F7')
-                      .borderRadius(6)
+                      .borderRadius(7)
                       .onClick(() => this.enterSession(item, false, true))
 
                     Button('只读', { type: ButtonType.Normal, stateEffect: false })
-                      .height(26)
-                      .padding({ left: 8, right: 8 })
+                      .height(28)
+                      .padding({ left: 9, right: 9 })
                       .fontSize(10)
                       .fontColor('#94E2D5')
-                      .backgroundColor('#1A2C30')
-                      .border({ width: 1, color: '#2F555D', radius: 6 })
+                      .backgroundColor('#162328')
+                      .border({ width: 1, color: '#28454C', radius: 7 })
                       .onClick(() => this.enterSession(item, true, false))
 
                     Button('Diff', { type: ButtonType.Normal, stateEffect: false })
-                      .height(26)
-                      .padding({ left: 7, right: 7 })
+                      .height(28)
+                      .padding({ left: 8, right: 8 })
                       .fontSize(10)
                       .fontColor('#F9E2AF')
-                      .backgroundColor('#29241A')
-                      .border({ width: 1, color: '#52462E', radius: 6 })
+                      .backgroundColor('#221E18')
+                      .border({ width: 1, color: '#453B29', radius: 7 })
                       .onClick(() => this.onOpenGitDiff(item.cwd || this.activeCwd))
 
                     Button(this.confirmKillSession === item.sessionName ? '确认' : '结束', {
                       type: ButtonType.Normal,
                       stateEffect: false
                     })
-                      .height(26)
-                      .padding({ left: 7, right: 7 })
+                      .height(28)
+                      .padding({ left: 8, right: 8 })
                       .fontSize(10)
                       .fontColor(this.confirmKillSession === item.sessionName ? '#11111B' : '#F38BA8')
-                      .backgroundColor(this.confirmKillSession === item.sessionName ? '#F38BA8' : '#261A23')
-                      .border({ width: 1, color: this.confirmKillSession === item.sessionName ? '#F38BA8' : '#4A2B3A', radius: 6 })
+                      .backgroundColor(this.confirmKillSession === item.sessionName ? '#F38BA8' : '#231822')
+                      .border({ width: 1, color: this.confirmKillSession === item.sessionName ? '#F38BA8' : '#452A38', radius: 7 })
                       .onClick(() => this.killAiSession(item.sessionName))
                   }
                   .width('100%')
                 }
                 .width('100%')
-                .padding(9)
-                .backgroundColor('#1B1C2A')
+                .padding(10)
+                .backgroundColor('#171A28')
                 .border({
                   width: 1,
-                  color: item.status === 'waiting_input' ? '#FAB387' : '#282A3D',
-                  radius: 10
+                  color: item.status === 'waiting_input' ? '#FAB387' : '#292D44',
+                  radius: 11
                 })
               }, (item: AiSessionItem) => `${item.target}_${item.status}_${item.activity}`)
             }
           }
-          .constraintSize({ maxHeight: 195 })
+          .align(Alignment.TopStart)
+          .constraintSize({ maxHeight: 205 })
         }
 
         // Collapsible OSC 99 deterministic Hook guide
-        Column({ space: 5 }) {
+        Column({ space: 6 }) {
           Row() {
             Text('精准提醒 Hook 配置（OSC 99 · 零误报）')
               .fontColor('#94E2D5')
-              .fontSize(10)
+              .fontSize(10.5)
               .fontWeight(FontWeight.Medium)
               .layoutWeight(1)
             Text(this.showHookGuide ? '收起 ▴' : '展开 ▾')
@@ -640,21 +650,21 @@ export struct AiPanel {
             Row({ space: 6 }) {
               Button('复制「等待输入」Hook', { type: ButtonType.Normal, stateEffect: false })
                 .layoutWeight(1)
-                .height(26)
+                .height(27)
                 .fontSize(10)
                 .fontColor('#FAB387')
-                .backgroundColor('#29201A')
-                .border({ width: 1, color: '#5A3A2E', radius: 6 })
+                .backgroundColor('#261D19')
+                .border({ width: 1, color: '#4E352B', radius: 7 })
                 .onClick(() => {
                   this.onCopyHook("printf '\\033]99;;Waiting for input\\033\\\\'");
                 })
               Button('复制「任务完成」Hook', { type: ButtonType.Normal, stateEffect: false })
                 .layoutWeight(1)
-                .height(26)
+                .height(27)
                 .fontSize(10)
                 .fontColor('#A6E3A1')
-                .backgroundColor('#1B2D24')
-                .border({ width: 1, color: '#325641', radius: 6 })
+                .backgroundColor('#182720')
+                .border({ width: 1, color: '#2D4F3C', radius: 7 })
                 .onClick(() => {
                   this.onCopyHook("printf '\\033]99;;Task completed\\033\\\\'");
                 })
@@ -663,9 +673,9 @@ export struct AiPanel {
           }
         }
         .width('100%')
-        .padding(8)
-        .backgroundColor('#161724')
-        .border({ width: 1, color: '#26283A', radius: 8 })
+        .padding(9)
+        .backgroundColor('#151724')
+        .border({ width: 1, color: '#262A3E', radius: 10 })
       }
     }
     .width('100%')

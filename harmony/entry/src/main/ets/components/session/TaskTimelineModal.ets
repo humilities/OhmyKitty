@@ -161,6 +161,7 @@ export struct TaskTimelineModal {
             }, (ev: TimelineEvent) => ev.id)
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: this.isLandscape ? 190 : 320 })
 
         Row() {

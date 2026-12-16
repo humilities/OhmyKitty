@@ -589,6 +589,7 @@ export struct CommandPalette {
           }, (it: PaletteAction) => it.id)
         }
       }
+      .align(Alignment.TopStart)
       .constraintSize({ maxHeight: this.isLandscape ? 210 : 340 })
     }
     .width('92%')

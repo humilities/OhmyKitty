@@ -34,18 +34,18 @@ export struct ShareReceiveModal {
   build() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        Text('📥 收到系统分享内容')
-          .fontColor('#F2F4FF')
-          .fontSize(14)
+        Text('收到系统分享内容')
+          .fontColor('#EEF2FF')
+          .fontSize(13.5)
           .fontWeight(FontWeight.Bold)
           .layoutWeight(1)
         Button('取消', { type: ButtonType.Normal, stateEffect: false })
           .height(26)
           .padding({ left: 10, right: 10 })
           .fontSize(11)
-          .fontColor('#CDD6F4')
-          .backgroundColor('#1E2030')
-          .border({ width: 1, color: '#2F3248', radius: 7 })
+          .fontColor('#BAC2DE')
+          .backgroundColor('#1A1D2D')
+          .border({ width: 1, color: '#2D324A', radius: 7 })
           .onClick(() => this.onClose())
       }
       .width('100%')

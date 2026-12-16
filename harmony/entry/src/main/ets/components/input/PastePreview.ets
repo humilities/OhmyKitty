@@ -59,6 +59,7 @@ export struct PastePreview {
             .fontColor('#CDD6F4')
             .lineHeight(17)
         }
+        .align(Alignment.TopStart)
         .width('100%')
         .constraintSize({ maxHeight: this.isLandscape ? 110 : 170 })
         .padding(9)

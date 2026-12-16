@@ -296,6 +296,7 @@ export struct ReadingModeModal {
         .alignItems(HorizontalAlign.Start)
         .padding({ left: 6, right: 6, top: 4, bottom: 12 })
       }
+      .align(Alignment.TopStart)
       .width('100%')
       .height(Math.max(190, Math.min(410, this.canvasHeightVp - (this.isLandscape ? 120 : 185))))
       .backgroundColor('#141724')

@@ -571,6 +571,7 @@ export struct HomeDashboard {
           }
           .padding({ bottom: 8 })
         }
+        .align(Alignment.TopStart)
         .layoutWeight(1)
         .scrollBar(BarState.Off)
       }

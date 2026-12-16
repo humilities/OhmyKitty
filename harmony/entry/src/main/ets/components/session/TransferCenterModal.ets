@@ -275,6 +275,7 @@ export struct TransferCenterModal {
             }, (it: TransferItemInfo) => `tr_${it.id}_${it.bytesDone}_${it.status}`)
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: this.isLandscape ? 200 : 340 })
       }
     }

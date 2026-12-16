@@ -242,6 +242,7 @@ export struct AiAlertCenterModal {
             }, (item: AiAlertItem) => `${item.id}_${item.read ? 1 : 0}_${item.repeatCount}`)
           }
         }
+        .align(Alignment.TopStart)
         .constraintSize({ maxHeight: this.isLandscape ? 190 : 320 })
 
         Row() {

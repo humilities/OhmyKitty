@@ -581,6 +581,7 @@ export struct GitDiffModal {
             .width('100%')
             .padding({ bottom: 6 })
           }
+          .align(Alignment.TopStart)
           .width('100%')
           .height(Math.max(160, Math.min(360, this.canvasHeightVp - (this.isLandscape ? 135 : 210))))
           .scrollBar(BarState.Auto)
@@ -766,6 +767,7 @@ export struct GitDiffModal {
             .scrollable(this.wrapLines ? ScrollDirection.None : ScrollDirection.Horizontal)
             .scrollBar(BarState.Off)
           }
+          .align(Alignment.TopStart)
           .width('100%')
           .height(Math.max(165, Math.min(350, this.canvasHeightVp - (this.isLandscape ? 140 : 215))))
           .backgroundColor('#0B0D15')
