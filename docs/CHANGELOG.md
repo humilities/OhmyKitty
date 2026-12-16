@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-12-16 · UX-2 落地并真机装包（3 秒续工作首页 + `Project Workspace` 项目工作区引擎 + 统一全局搜索 2.0）
+
+### Track B · UX-2（首页、项目工作区与全局搜索全链路闭环）
+- **使用技术与核心升级**：
+  1. **3 秒续工作移动端首页 & 5 档自定义启动页**（`components/session/HomeDashboard.ets`、`model/HostStore.ets`、`pages/Index.ets`）：
+     - 全新 Obsidian Glass 首页整合：**统一搜索栏**、**「继续工作」主卡片**（智能区分活跃会话回到终端 vs 冷启动一键恢复上次工作区）、**实时在线会话与 AI 待处理动态**、**项目工作区卡片组**、**常用设备横向胶囊**、**最近远端文件**与**未保存草稿快达徽章**；
+     - 在 `HostStore` 新增 `LaunchPageMode`（`首页 / 上次工作区 / 主机 / AI / 直接终端`），设置页可随心切换；同时在 T1 抽屉顶栏与 `⌘` 命令面板首行提供 **`⌂ 首页`** 一键返回入口；
+  2. **`Project Workspace` 核心对象与一键联动引擎**（`model/ProjectStore.ets`、`components/session/ProjectFormModal.ets`、`pages/Index.ets`）：
+     - 新增 `ProjectStore` 持久化项目工作区（绑定 `hostId / workDir / tmuxSession / defaultAiTool / devPort / splitMode / accentColor / pinned / notes`）与最近打开的远端文件列表（`RecentFileRecord`，最多 12 条，浏览或双击错误 `path:line` 自动沉淀）；
+     - 首页项目卡片提供 **`终端 / AI / 文件 / Git / :端口预览`** 快捷入口：点击后若目标主机已连接则直接复用对应标签秒切，未连接则自动建连并在握手成功后经 `runPendingProjectAction` 自动执行 `cd` 进目录、附着/新建项目 `tmux`、打开指定目录 SFTP / Git Diff 或拉起 `-L` 开发预览隧道；
+  3. **统一全局搜索（Command Palette 2.0）**（`components/session/CommandPalette.ets`、`pages/Index.ets`）：
+     - 升级 `CommandPalette` 支持单框跨 **9 大类别**实时检索：**项目、活跃会话标签、主机、最近远端文件、未保存草稿、AI 通知、8 大高频设置项（启动页/指纹/草稿隐私/旋屏/语言/生物锁/Neovim/kitty.conf）、运维片段与配色主题**，彻底消除功能增多后找不到设置入口的痛点。
+- **验证与实装**：`hvigorw.bat assembleHap --no-daemon` **0 Error（8.89s）**，已通过 `hdc install -r` 实装至 Huawei nova 12 Pro 真机（暂未打 Release Tag）。
+
 ## 2026-12-16 · UX-1 落地并真机装包（多标签工作区精准恢复与撤销 + `TabRuntimeContext` 状态解耦 + 64-bit 无碰撞草稿中心 + AI 通知点击直达与消息队列）
 
 ### Track B · UX-1（v1.0 发布前日常稳定期核心工程项全部落地）

@@ -14,11 +14,18 @@ import {
   HostProfile,
   HostStore,
   KnownHostEntry,
+  LaunchPageMode,
   LeaderKeyId,
   NvimPresetId,
   OrientationMode,
   ProtocolType
 } from '../model/HostStore';
+import {
+  ProjectEntryAction,
+  ProjectStore,
+  ProjectWorkspace,
+  RecentFileRecord
+} from '../model/ProjectStore';
 import { KeyVault } from '../model/KeyVault';
 import { CtrlMode, InputRouter } from '../services/InputRouter';
 import { DraftMeta, DraftMetaInput, DraftStorageMode, DraftStore } from '../services/DraftStore';
@@ -40,7 +47,9 @@ import { AiAlertCenterModal } from '../components/session/AiAlertCenterModal';
 import { DraftCenterModal } from '../components/session/DraftCenterModal';
 import { GitDiffModal } from '../components/session/GitDiffModal';
 import { HostManagerPanel } from '../components/session/HostManagerPanel';
-import { CommandPalette, PaletteAction } from '../components/session/CommandPalette';
+import { CommandPalette, PaletteAction, SearchTabEntry } from '../components/session/CommandPalette';
+import { HomeActiveTabSummary, HomeDashboard } from '../components/session/HomeDashboard';
+import { ProjectFormModal } from '../components/session/ProjectFormModal';
 import { PortForwardPanel } from '../components/session/PortForwardPanel';
 import { ServerMonitorModal } from '../components/session/ServerMonitorModal';
 import { SnippetsPanel } from '../components/session/SnippetsPanel';
@@ -217,6 +226,11 @@ type DrawerTab = 'hosts' | 'ai' | 'tmux' | 'sftp' | 'snippets' | 'forward' | 'st
 
 const IME_ANCHOR: string = 'ohmykittyanchor';
 
+interface PendingProjectLaunch {
+  project: ProjectWorkspace;
+  action: ProjectEntryAction;
+}
+
 @Entry
 @Component
 struct Index {
@@ -247,6 +261,12 @@ struct Index {
   @State showAiAlertCenter: boolean = false;
   @State draftList: DraftMeta[] = [];
   @State showDraftCenter: boolean = false;
+  @State showHomeDashboard: boolean = false;
+  @State launchPageMode: LaunchPageMode = 'home';
+  @State projects: ProjectWorkspace[] = [];
+  @State recentFiles: RecentFileRecord[] = [];
+  @State showProjectForm: boolean = false;
+  @State editingProject: ProjectWorkspace | null = null;
   @State appLanguage: AppLanguageMode = 'system';
 
   // Input Safety (Paste Preview), Broadcast & Orientation Preferences (Sprint 1A)
@@ -372,12 +392,14 @@ struct Index {
   private flingAccumVp: number = 0;
   private scrollAnchorXPx: number = 0;
   private tabRuntimeMap: Map<number, TabRuntimeContext> = new Map();
+  private pendingProjectMap: Map<number, PendingProjectLaunch> = new Map();
   private undoToastTimer: number = -1;
   private focusFlashTimer: number = -1;
   private scrollAnchorYPx: number = 0;
   private isSelecting: boolean = false;
   private toastTimer: number = -1;
   private hostStore?: HostStore;
+  private projectStore?: ProjectStore;
   private draftStore?: DraftStore;
   private workspaceStore?: WorkspaceStore;
   private hostContext?: common.UIAbilityContext;
@@ -419,6 +441,10 @@ struct Index {
         }
         this.draftStore = new DraftStore(ctx, this.draftMode);
         this.draftList = this.draftStore.listDrafts();
+        this.projectStore = new ProjectStore(ctx);
+        this.projects = this.projectStore.listProjects();
+        this.recentFiles = this.projectStore.listRecentFiles();
+        this.launchPageMode = this.hostStore.getLaunchPage();
         this.workspaceStore = new WorkspaceStore(ctx);
         const savedWs = this.workspaceStore.load();
         if (savedWs && savedWs.tabs.length > 0) {
@@ -428,10 +454,25 @@ struct Index {
             this.recoveryTabs = savedWs.tabs;
             this.recoverySavedAt = savedWs.savedAt;
             this.recoveryActiveIndex = Math.max(0, Math.min(savedWs.activeIndex ?? 0, savedWs.tabs.length - 1));
-            this.showRecoverySheet = true;
           }
         }
-        if (!this.showRecoverySheet && !this.hostStore.hasSeenOnboarding() && this.savedHosts.length === 0) {
+        // Apply user's preferred Launch Page cleanly (UX-2)
+        if (this.launchPageMode === 'home') {
+          this.showHomeDashboard = true;
+        } else if (this.launchPageMode === 'last_workspace') {
+          if (this.recoveryTabs.length > 0) {
+            this.showRecoverySheet = true;
+          }
+        } else if (this.launchPageMode === 'hosts') {
+          this.drawerTab = 'hosts';
+          this.showConnectBar = true;
+        } else if (this.launchPageMode === 'ai') {
+          this.drawerTab = 'ai';
+          this.showConnectBar = true;
+        } else if (this.recoveryTabs.length > 0) {
+          this.showRecoverySheet = true;
+        }
+        if (!this.showHomeDashboard && !this.showRecoverySheet && !this.hostStore.hasSeenOnboarding() && this.savedHosts.length === 0) {
           this.showOnboarding = true;
         }
         if (this.activeTheme === 'custom' && this.customKittyConf.length > 0) {
@@ -1075,7 +1116,8 @@ struct Index {
                 if (ev.reconnected) {
                   this.showToast(proto === 'mosh' ? 'Mosh 已恢复会话' : 'SSH 已重连（新 Shell）');
                 }
-                if (!ev.reconnected || proto === 'ssh') {
+                const handledProject = this.runPendingProjectAction(tid);
+                if (!handledProject && (!ev.reconnected || proto === 'ssh')) {
                   this.handlePostConnectTmux(tid);
                 }
               } else if (st === 'disconnected') {
@@ -1472,6 +1514,7 @@ struct Index {
         this.sftpPreviewHash = res.hash ?? '';
         this.sftpPreviewReadOnly = res.readOnly === true;
         this.sftpPreviewKind = kind;
+        this.recordRecentSftpFile(fullPath);
         this.sftpRecoveredDraft = draft;
         this.sftpJumpLine = jumpLine;
         this.sftpPreviewPath = fullPath;
@@ -2261,11 +2304,242 @@ struct Index {
     }
   }
 
+  private setLaunchPage(mode: LaunchPageMode): void {
+    this.launchPageMode = mode;
+    if (this.hostStore) {
+      this.hostStore.setLaunchPage(mode);
+    }
+    const labels: Record<LaunchPageMode, string> = {
+      'home': '启动页已设为：首页（3 秒续工作）',
+      'last_workspace': '启动页已设为：上次工作区',
+      'hosts': '启动页已设为：主机列表',
+      'ai': '启动页已设为：AI 工作台',
+      'terminal': '启动页已设为：直接进入终端'
+    };
+    this.showToast(labels[mode]);
+  }
+
+  private recordRecentSftpFile(remotePath: string): void {
+    if (!this.projectStore || !remotePath) {
+      return;
+    }
+    const active = this.activeTab();
+    const hostId = active?.lastHost?.id ?? '';
+    const hostName = active?.lastHost?.name ?? active?.label ?? 'local';
+    this.recentFiles = this.projectStore.recordRecentFile(hostId, hostName, remotePath);
+  }
+
+  private buildHomeActiveTabs(): HomeActiveTabSummary[] {
+    return this.tabs.map((t: TabItem): HomeActiveTabSummary => ({
+      id: t.id,
+      label: t.label,
+      hostName: t.lastHost?.name ?? t.label,
+      connState: t.connState ?? 'local',
+      env: t.env ?? 'default'
+    }));
+  }
+
+  private buildSearchTabEntries(): SearchTabEntry[] {
+    return this.tabs.map((t: TabItem, idx: number): SearchTabEntry => ({
+      id: t.id,
+      displayNum: idx + 1,
+      label: t.label,
+      hostName: t.lastHost?.name ?? ''
+    }));
+  }
+
+  private executeProjectEntryAction(project: ProjectWorkspace, action: ProjectEntryAction): void {
+    const dir = project.workDir.trim();
+    const rt = this.getOrInitTabRuntime(this.activeTabId);
+    if (dir.length > 0) {
+      rt.lastCwd = dir;
+      rt.sftpPath = dir;
+      this.activeCwd = dir;
+      this.sftpPath = dir;
+    }
+    if (project.tmuxSession.length > 0) {
+      rt.tmuxSession = project.tmuxSession;
+    }
+
+    if (project.splitMode !== 'none' && this.splitMode === 'none') {
+      ohmykitty.splitPane(project.splitMode === 'h');
+      this.updateActiveTabSplit(project.splitMode, 0.5);
+      ohmykitty.refreshSplitPanes();
+    }
+
+    if (action === 'sftp') {
+      this.drawerTab = 'sftp';
+      this.showConnectBar = true;
+      this.loadSftpDir(dir || '.');
+      return;
+    }
+    if (action === 'git') {
+      this.openGitDiffReview(dir || this.activeCwd);
+      return;
+    }
+    if (action === 'ai') {
+      this.drawerTab = 'ai';
+      this.showConnectBar = true;
+      this.aiRefreshSeq += 1;
+      return;
+    }
+    if (action === 'preview' && project.devPort > 0) {
+      this.startDevServerPreview(project.devPort, '/', true);
+      return;
+    }
+
+    // Default 'terminal': navigate into project dir or attach configured tmux session
+    setTimeout(() => {
+      if (project.tmuxSession.length > 0) {
+        const safeSess = this.shellQuotePath(project.tmuxSession);
+        const cdCmd = dir.length > 0 ? ` -c ${this.shellQuotePath(dir)}` : '';
+        const flag = this.tmuxProtectDesktop ? ' -f window-size=latest' : '';
+        ohmykitty.sendInput(
+          `tmux has-session -t ${safeSess} 2>/dev/null && tmux attach-session -t ${safeSess} || tmux new-session -s ${safeSess}${cdCmd}${flag}\r`
+        );
+      } else if (dir.length > 0 && dir !== '~') {
+        const cdArg = dir.startsWith('~/') ? `"$HOME/${dir.slice(2).replace(/"/g, '\\"')}"` : this.shellQuotePath(dir);
+        ohmykitty.sendInput(`cd ${cdArg}\r`);
+      }
+    }, 500);
+  }
+
+  private runPendingProjectAction(tabId: number): boolean {
+    const pending = this.pendingProjectMap.get(tabId);
+    if (!pending) {
+      return false;
+    }
+    this.pendingProjectMap.delete(tabId);
+    if (tabId === this.activeTabId) {
+      this.executeProjectEntryAction(pending.project, pending.action);
+    }
+    return true;
+  }
+
+  private async openProjectWorkspace(project: ProjectWorkspace, action: ProjectEntryAction): Promise<void> {
+    this.showHomeDashboard = false;
+    this.showCommandPalette = false;
+    this.showConnectBar = false;
+    if (this.projectStore) {
+      this.projects = this.projectStore.touchProjectOpened(project.id);
+    }
+    const host = this.savedHosts.find((h: HostProfile) => h.id === project.hostId);
+    if (!host) {
+      this.showToast(`项目「${project.name}」绑定的主机已被删除，请重新编辑绑定`);
+      this.editingProject = project;
+      this.showProjectForm = true;
+      return;
+    }
+
+    // Reuse an already-connected tab on this host if present!
+    const liveTab = this.tabs.find(
+      (t: TabItem) => t.lastHost?.id === host.id && t.connState === 'connected'
+    );
+    if (liveTab) {
+      if (liveTab.id !== this.activeTabId) {
+        this.onSwitchTab(liveTab.id);
+      }
+      this.executeProjectEntryAction(project, action);
+      this.showToast(`已切换项目：${project.name}`);
+      return;
+    }
+
+    // If current tab is busy with another remote host, open a fresh tab for this project
+    const active = this.activeTab();
+    if (active && active.connState === 'connected' && active.lastHost?.id !== host.id) {
+      this.onCreateTab();
+    }
+    const targetTabId = this.activeTabId;
+    this.pendingProjectMap.set(targetTabId, { project: project, action: action });
+    this.showToast(`正在打开项目 ${project.name} (${host.name})...`);
+    const ok = await this.connectSavedHost(host, targetTabId);
+    if (!ok) {
+      this.pendingProjectMap.delete(targetTabId);
+    }
+  }
+
+  private async openRecentFileFromHome(rec: RecentFileRecord): Promise<void> {
+    this.showHomeDashboard = false;
+    this.showCommandPalette = false;
+    const liveTab = this.tabs.find(
+      (t: TabItem) => (rec.hostId.length > 0 && t.lastHost?.id === rec.hostId && t.connState === 'connected')
+    );
+    if (liveTab) {
+      if (liveTab.id !== this.activeTabId) {
+        this.onSwitchTab(liveTab.id);
+      }
+      const parentDir = this.parentRemotePath(rec.remotePath);
+      this.drawerTab = 'sftp';
+      this.showConnectBar = true;
+      this.loadSftpDir(parentDir);
+      this.openRemotePathInSftp(rec.remotePath, 0);
+      return;
+    }
+    const host = this.savedHosts.find((h: HostProfile) => h.id === rec.hostId);
+    if (host) {
+      this.showToast(`正在连接 ${host.name}，连接后可从 SFTP 打开 ${rec.remotePath}`);
+      await this.connectSavedHost(host);
+      const rt = this.getOrInitTabRuntime(this.activeTabId);
+      rt.sftpPath = this.parentRemotePath(rec.remotePath);
+      this.sftpPath = rt.sftpPath;
+    } else {
+      this.showToast('请先连接目标主机后再打开该远端文件');
+    }
+  }
+
   private executePaletteAction(act: PaletteAction): void {
     this.showCommandPalette = false;
+    if (act.kind === 'project') {
+      const proj = this.projects.find((p: ProjectWorkspace) => p.id === act.payload);
+      if (proj) {
+        this.openProjectWorkspace(proj, 'terminal');
+      }
+      return;
+    }
+    if (act.kind === 'tab') {
+      const tid = parseInt(act.payload, 10);
+      if (!isNaN(tid) && this.tabs.some((t: TabItem) => t.id === tid)) {
+        this.showHomeDashboard = false;
+        this.onSwitchTab(tid);
+        this.triggerFocusFlash();
+      }
+      return;
+    }
+    if (act.kind === 'recent_file') {
+      const rec = this.recentFiles.find((r: RecentFileRecord) => r.id === act.payload);
+      if (rec) {
+        this.openRecentFileFromHome(rec);
+      }
+      return;
+    }
+    if (act.kind === 'draft') {
+      this.refreshDraftList();
+      this.showHomeDashboard = false;
+      this.showConnectBar = false;
+      this.showDraftCenter = true;
+      return;
+    }
+    if (act.kind === 'setting') {
+      this.showHomeDashboard = false;
+      if (act.payload === 'open_known_hosts') {
+        if (this.hostStore) {
+          this.knownHosts = this.hostStore.listKnownHosts();
+        }
+        this.showConnectBar = false;
+        this.showKnownHostsModal = true;
+      } else if (act.payload === 'open_kitty_conf') {
+        this.showConnectBar = false;
+        this.showKittyConfModal = true;
+      } else {
+        this.drawerTab = 'style';
+        this.showConnectBar = true;
+      }
+      return;
+    }
     if (act.kind === 'host') {
       const found = this.savedHosts.find((h) => h.id === act.payload);
       if (found) {
+        this.showHomeDashboard = false;
         this.connectSavedHost(found);
       }
       return;
@@ -2287,6 +2561,19 @@ struct Index {
       return;
     }
     switch (act.payload) {
+      case 'open_home':
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.refreshDraftList();
+        this.showHomeDashboard = true;
+        break;
+      case 'create_project':
+        this.showConnectBar = false;
+        this.showHomeDashboard = false;
+        this.hideKeyboard();
+        this.editingProject = null;
+        this.showProjectForm = true;
+        break;
       case 'open_ai':
         this.drawerTab = 'ai';
         this.showConnectBar = true;
@@ -2381,6 +2668,7 @@ struct Index {
     const ext = this.fileExtension(entry.name);
     const nativeMime = this.nativePreviewMimeType(ext);
     if (nativeMime.length > 0) {
+      this.recordRecentSftpFile(full);
       this.openNativePreview(full, entry.name, nativeMime);
       return;
     }
@@ -2389,6 +2677,7 @@ struct Index {
       const raw = ohmykitty.sftpReadFile(full);
       const res = JSON.parse(raw) as SftpReadResponse;
       if (res.ok) {
+        this.recordRecentSftpFile(full);
         const content = res.content ?? '';
         const kind: SftpDocKind =
           (ext === 'md' || ext === 'markdown') ? 'markdown' :
@@ -2676,6 +2965,7 @@ struct Index {
       this.showKnownHostsModal ||
       this.showAiAlertCenter ||
       this.showDraftCenter ||
+      this.showProjectForm ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -2703,6 +2993,8 @@ struct Index {
     this.showKnownHostsModal = false;
     this.showAiAlertCenter = false;
     this.showDraftCenter = false;
+    this.showProjectForm = false;
+    this.editingProject = null;
     this.showGitDiffModal = false;
     this.showFilteredLogs = false;
     this.showKittyConfModal = false;
@@ -2718,6 +3010,7 @@ struct Index {
 
   private hasOpenModal(): boolean {
     return (
+      this.showHomeDashboard ||
       this.showConnectBar ||
       this.showCommandEditor ||
       this.showCommandPalette ||
@@ -2727,6 +3020,7 @@ struct Index {
       this.showKnownHostsModal ||
       this.showAiAlertCenter ||
       this.showDraftCenter ||
+      this.showProjectForm ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -3706,6 +4000,21 @@ struct Index {
                 })
             }
 
+            Button('⌂', { type: ButtonType.Normal, stateEffect: false })
+              .height(26)
+              .width(28)
+              .padding(0)
+              .fontSize(13)
+              .fontColor('#89B4FA')
+              .backgroundColor('#182238')
+              .border({ width: 1, color: '#2E4069', radius: 7 })
+              .onClick(() => {
+                this.showConnectBar = false;
+                this.hideKeyboard();
+                this.refreshDraftList();
+                this.showHomeDashboard = true;
+              })
+
             if (this.activeConnState === 'connected') {
               Button('📊', { type: ButtonType.Normal, stateEffect: false })
                 .height(26)
@@ -4612,6 +4921,35 @@ struct Index {
                 }
                 .width('100%')
 
+                Text('启动默认页面')
+                  .fontColor('#9EA7C4')
+                  .fontSize(10)
+                  .width('100%')
+
+                Scroll() {
+                  Row({ space: 5 }) {
+                    ForEach([
+                      ['home', '首页'],
+                      ['last_workspace', '上次工作区'],
+                      ['hosts', '主机'],
+                      ['ai', 'AI'],
+                      ['terminal', '直接终端']
+                    ], (pair: string[]) => {
+                      Button(pair[1], { type: ButtonType.Normal, stateEffect: false })
+                        .height(26)
+                        .padding({ left: 8, right: 8 })
+                        .fontSize(10)
+                        .fontColor(this.launchPageMode === pair[0] ? '#11111B' : '#BAC2DE')
+                        .backgroundColor(this.launchPageMode === pair[0] ? '#89B4FA' : '#161826')
+                        .border({ width: 1, color: this.launchPageMode === pair[0] ? '#89B4FA' : '#2C324A', radius: 7 })
+                        .onClick(() => this.setLaunchPage(pair[0] as LaunchPageMode))
+                    }, (pair: string[]) => pair[0])
+                  }
+                }
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+                .width('100%')
+
                 Row({ space: 6 }) {
                   Button(`草稿中心 (${this.draftList.length})`, {
                     type: ButtonType.Normal,
@@ -4802,11 +5140,119 @@ struct Index {
         })
       }
 
-      // Global Command Palette Overlay (Sprint 4A)
+      // UX-2: 3-Second "Continue Work" Mobile Home Dashboard
+      if (this.showHomeDashboard && !this.showCommandPalette && !this.showProjectForm && !this.showDraftCenter && !this.showAiAlertCenter) {
+        HomeDashboard({
+          projects: this.projects,
+          hosts: this.savedHosts,
+          activeTabs: this.buildHomeActiveTabs(),
+          recoveryTabs: this.recoveryTabs,
+          recoverySavedAt: this.recoverySavedAt,
+          aiAlerts: this.aiAlertList,
+          recentFiles: this.recentFiles,
+          draftCount: this.draftList.length,
+          isLandscape: this.isLandscape,
+          onOpenSearch: () => {
+            this.hideKeyboard();
+            this.refreshDraftList();
+            this.showCommandPalette = true;
+          },
+          onOpenSettings: () => {
+            this.showHomeDashboard = false;
+            this.drawerTab = 'style';
+            this.showConnectBar = true;
+          },
+          onEnterTerminal: () => {
+            this.showHomeDashboard = false;
+            this.triggerFocusFlash();
+          },
+          onResumeWorkspace: () => {
+            this.showHomeDashboard = false;
+            this.restoreAllSavedTabs(true);
+          },
+          onFocusTab: (tid: number) => {
+            this.showHomeDashboard = false;
+            this.onSwitchTab(tid);
+            this.triggerFocusFlash();
+          },
+          onOpenAiAlerts: () => {
+            this.showAiAlertCenter = true;
+          },
+          onJumpAiAlert: (item: AiAlertItem) => {
+            this.showHomeDashboard = false;
+            this.jumpToAiAlert(item, item.kind === 'waiting_input');
+          },
+          onOpenProject: (proj: ProjectWorkspace, act: ProjectEntryAction) => {
+            this.openProjectWorkspace(proj, act);
+          },
+          onCreateProject: () => {
+            this.editingProject = null;
+            this.showProjectForm = true;
+          },
+          onEditProject: (proj: ProjectWorkspace) => {
+            this.editingProject = proj;
+            this.showProjectForm = true;
+          },
+          onConnectHost: (host: HostProfile) => {
+            this.showHomeDashboard = false;
+            this.connectSavedHost(host);
+          },
+          onOpenHostsPanel: () => {
+            this.showHomeDashboard = false;
+            this.drawerTab = 'hosts';
+            this.showConnectBar = true;
+          },
+          onOpenRecentFile: (rec: RecentFileRecord) => {
+            this.openRecentFileFromHome(rec);
+          },
+          onOpenDraftCenter: () => {
+            this.refreshDraftList();
+            this.showDraftCenter = true;
+          }
+        })
+      }
+
+      // UX-2: Project Workspace Create / Edit Modal
+      if (this.showProjectForm) {
+        ProjectFormModal({
+          hosts: this.savedHosts,
+          editingProject: this.editingProject,
+          defaultHostId: this.activeTab()?.lastHost?.id ?? '',
+          defaultWorkDir: this.activeCwd || this.sftpPath || '~/',
+          isLandscape: this.isLandscape,
+          onSave: (project: ProjectWorkspace) => {
+            if (this.projectStore) {
+              this.projects = this.projectStore.upsertProject(project);
+            }
+            this.showProjectForm = false;
+            this.editingProject = null;
+            this.showToast(`已保存项目工作区：${project.name}`);
+          },
+          onDelete: (id: string) => {
+            if (this.projectStore) {
+              this.projects = this.projectStore.removeProject(id);
+            }
+            this.showProjectForm = false;
+            this.editingProject = null;
+            this.showToast('已删除项目工作区');
+          },
+          onClose: () => {
+            this.showProjectForm = false;
+            this.editingProject = null;
+          }
+        })
+      }
+
+      // Global Command Palette / Unified Global Search Overlay (Sprint 4A + UX-2)
       if (this.showCommandPalette) {
         CommandPalette({
+          projects: this.projects,
           hosts: this.savedHosts,
           snippets: this.snippets,
+          openTabs: this.buildSearchTabEntries(),
+          recentFiles: this.recentFiles,
+          drafts: this.draftList,
+          aiAlerts: this.aiAlertList,
           activeCwd: this.activeCwd,
           isLandscape: this.isLandscape,
           onExecute: (act: PaletteAction) => this.executePaletteAction(act),

@@ -10,6 +10,7 @@ export type TmuxConnectMode = 'none' | 'auto' | 'ask';
 export type AppLanguageMode = 'system' | 'zh-Hans' | 'zh-Hant' | 'en-Latn';
 export type NvimPresetId = 'lazyvim' | 'nvim_default' | 'vim' | 'astronvim' | 'nvchad';
 export type LeaderKeyId = ' ' | ',' | '\\';
+export type LaunchPageMode = 'home' | 'last_workspace' | 'hosts' | 'ai' | 'terminal';
 
 export interface HostProfile {
   id: string;
@@ -57,6 +58,7 @@ const NVIM_PRESET_KEY = 'nvim_preset_id';
 const NVIM_LEADER_KEY = 'nvim_leader_key';
 const SAFE_PAD_TOP_KEY = 'safe_pad_top_px';
 const SAFE_PAD_SIDE_KEY = 'safe_pad_side_px';
+const LAUNCH_PAGE_KEY = 'launch_page_mode_v1';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -452,6 +454,33 @@ export class HostStore {
     try {
       this.pref.putSync(SAFE_PAD_TOP_KEY, Math.max(0, Math.min(240, Math.round(topPx))));
       this.pref.putSync(SAFE_PAD_SIDE_KEY, Math.max(0, Math.min(240, Math.round(sidePx))));
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getLaunchPage(): LaunchPageMode {
+    try {
+      const raw = this.pref.getSync(LAUNCH_PAGE_KEY, 'home') as string;
+      if (
+        raw === 'home' ||
+        raw === 'last_workspace' ||
+        raw === 'hosts' ||
+        raw === 'ai' ||
+        raw === 'terminal'
+      ) {
+        return raw;
+      }
+      return 'home';
+    } catch (_) {
+      return 'home';
+    }
+  }
+
+  public setLaunchPage(mode: LaunchPageMode): void {
+    try {
+      this.pref.putSync(LAUNCH_PAGE_KEY, mode);
       this.pref.flush();
     } catch (_) {
       // ignore

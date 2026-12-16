@@ -1,4 +1,14 @@
 import { CommandSnippet, HostProfile } from '../../model/HostStore';
+import { ProjectWorkspace, RecentFileRecord } from '../../model/ProjectStore';
+import { DraftMeta } from '../../services/DraftStore';
+import { AiAlertItem } from '../../services/AiNotifier';
+
+export interface SearchTabEntry {
+  id: number;
+  displayNum: number;
+  label: string;
+  hostName: string;
+}
 
 export interface PaletteAction {
   id: string;
@@ -6,19 +16,24 @@ export interface PaletteAction {
   title: string;
   subtitle: string;
   accent: string;
-  kind: 'host' | 'snippet' | 'theme' | 'action';
+  kind: 'project' | 'host' | 'tab' | 'recent_file' | 'draft' | 'snippet' | 'theme' | 'setting' | 'action';
   payload: string;
 }
 
 /**
- * Sprint 4A: Global Command Palette (VS Code / Kitty style unified quick-jump).
- * Solves T1 drawer crowding by offering instant fuzzy search across Hosts,
- * AI Workbench, tmux, SFTP, Port Forwards, Snippets, Themes, and Terminal Actions.
+ * Sprint 4A + UX-2: Unified Global Search (Command Palette 2.0).
+ * Single search box across Projects, Hosts, Open Sessions, Recent SFTP Files,
+ * Unsaved Drafts, AI Alerts, Snippets, Themes, Settings, and Workbench Actions.
  */
 @Component
 export struct CommandPalette {
+  @Prop projects: ProjectWorkspace[] = [];
   @Prop hosts: HostProfile[] = [];
   @Prop snippets: CommandSnippet[] = [];
+  @Prop openTabs: SearchTabEntry[] = [];
+  @Prop recentFiles: RecentFileRecord[] = [];
+  @Prop drafts: DraftMeta[] = [];
+  @Prop aiAlerts: AiAlertItem[] = [];
   @Prop activeCwd: string = '';
   @Prop isLandscape: boolean = false;
 
@@ -27,18 +42,101 @@ export struct CommandPalette {
 
   @State query: string = '';
 
+  private hostNameById(hostId: string): string {
+    const found = this.hosts.find((h: HostProfile) => h.id === hostId);
+    return found ? found.name : '主机';
+  }
+
   private buildAllItems(): PaletteAction[] {
     const items: PaletteAction[] = [];
 
-    // 1. Core Workbench Actions
+    // 1. Project Workspaces (highest priority when searching!)
+    for (let i = 0; i < this.projects.length; i++) {
+      const p = this.projects[i];
+      items.push({
+        id: `proj_${p.id}`,
+        category: '项目',
+        title: p.name,
+        subtitle: `${this.hostNameById(p.hostId)} · ${p.workDir}${p.tmuxSession ? ` · tmux:${p.tmuxSession}` : ''}`,
+        accent: p.accentColor || '#CBA6F7',
+        kind: 'project',
+        payload: p.id
+      });
+    }
+
+    // 2. Active Open Sessions / Tabs
+    for (let i = 0; i < this.openTabs.length; i++) {
+      const t = this.openTabs[i];
+      items.push({
+        id: `tab_${t.id}`,
+        category: '会话',
+        title: `切换到 #${t.displayNum} ${t.label}`,
+        subtitle: t.hostName.length > 0 ? `活动远程会话 · ${t.hostName}` : '本地终端标签',
+        accent: '#94E2D5',
+        kind: 'tab',
+        payload: `${t.id}`
+      });
+    }
+
+    // 3. Saved Hosts
+    for (let i = 0; i < this.hosts.length; i++) {
+      const h = this.hosts[i];
+      items.push({
+        id: `host_${h.id}`,
+        category: h.env === 'prod' ? 'PROD 主机' : '主机',
+        title: `连接 ${h.name}`,
+        subtitle: `${(h.protocol ?? 'ssh').toUpperCase()} · ${h.username}@${h.host}:${h.port}`,
+        accent: h.env === 'prod' ? '#F38BA8' : '#89B4FA',
+        kind: 'host',
+        payload: h.id
+      });
+    }
+
+    // 4. Core Workbench Actions
+    items.push({
+      id: 'act_home',
+      category: '导航',
+      title: '打开 OhmyKitty 首页（3 秒续工作）',
+      subtitle: '继续上次工作、项目工作区、常用设备与最近文件',
+      accent: '#89B4FA',
+      kind: 'action',
+      payload: 'open_home'
+    });
+    items.push({
+      id: 'act_new_project',
+      category: '项目',
+      title: '新建项目工作区（Project Workspace）',
+      subtitle: '绑定主机、默认目录、tmux、AI 工具与预览端口',
+      accent: '#CBA6F7',
+      kind: 'action',
+      payload: 'create_project'
+    });
     items.push({
       id: 'act_ai',
       category: '工作台',
       title: '打开 AI 工作台（Claude / Codex / Gemini）',
-      subtitle: '扫描远端 AI 会话、一键进入与通知配置',
+      subtitle: '扫描远端 AI 会话、一键进入、脱离 tmux 与通知配置',
       accent: '#CBA6F7',
       kind: 'action',
       payload: 'open_ai'
+    });
+    items.push({
+      id: 'act_ai_alerts',
+      category: 'AI',
+      title: `打开 AI 消息中心（${this.aiAlerts.length} 条通知）`,
+      subtitle: '查看所有等待确认/已完成提醒并一键定位会话',
+      accent: '#FAB387',
+      kind: 'action',
+      payload: 'open_ai_alerts'
+    });
+    items.push({
+      id: 'act_draft_center',
+      category: '草稿',
+      title: `打开未保存草稿中心（${this.drafts.length} 条）`,
+      subtitle: '浏览、恢复、导出或清理 HUKS 加密草稿',
+      accent: '#89B4FA',
+      kind: 'action',
+      payload: 'open_draft_center'
     });
     items.push({
       id: 'act_tmux',
@@ -134,7 +232,7 @@ export struct CommandPalette {
       id: 'act_diag',
       category: '诊断',
       title: 'GPU 性能诊断与真机回归自检清单',
-      subtitle: '实时帧耗时（ms）、网格尺寸与 T01–T12 验收表',
+      subtitle: '实时帧耗时（ms）、网格尺寸与 T01–T38 验收表',
       accent: '#A6E3A1',
       kind: 'action',
       payload: 'open_diagnostics'
@@ -176,24 +274,6 @@ export struct CommandPalette {
       payload: 'toggle_orientation'
     });
     items.push({
-      id: 'act_ai_alerts',
-      category: 'AI',
-      title: '打开 AI 消息中心（通知队列与历史）',
-      subtitle: '查看所有等待确认/已完成提醒并一键定位会话',
-      accent: '#FAB387',
-      kind: 'action',
-      payload: 'open_ai_alerts'
-    });
-    items.push({
-      id: 'act_draft_center',
-      category: '草稿',
-      title: '打开未保存草稿中心（Prompt / SFTP）',
-      subtitle: '浏览、恢复、导出或清理 HUKS 加密草稿',
-      accent: '#89B4FA',
-      kind: 'action',
-      payload: 'open_draft_center'
-    });
-    items.push({
       id: 'act_guide',
       category: '帮助',
       title: '打开新手指南 & 常见问答',
@@ -203,21 +283,61 @@ export struct CommandPalette {
       payload: 'open_guide'
     });
 
-    // 2. Saved Hosts
-    for (const h of this.hosts) {
+    // 5. Recent SFTP Files
+    for (let i = 0; i < this.recentFiles.length; i++) {
+      const f = this.recentFiles[i];
       items.push({
-        id: `host_${h.id}`,
-        category: h.env === 'prod' ? 'PROD 主机' : '主机',
-        title: `连接 ${h.name}`,
-        subtitle: `${(h.protocol ?? 'ssh').toUpperCase()} · ${h.username}@${h.host}:${h.port}`,
-        accent: h.env === 'prod' ? '#F38BA8' : '#89B4FA',
-        kind: 'host',
-        payload: h.id
+        id: `file_${f.id}`,
+        category: '文件',
+        title: f.remotePath,
+        subtitle: `最近文件 · ${f.hostName}`,
+        accent: '#94E2D5',
+        kind: 'recent_file',
+        payload: f.id
       });
     }
 
-    // 3. Command Snippets
-    for (const s of this.snippets) {
+    // 6. Unsaved Drafts
+    for (let i = 0; i < this.drafts.length; i++) {
+      const d = this.drafts[i];
+      items.push({
+        id: `draft_${d.key}`,
+        category: '草稿',
+        title: d.targetLabel,
+        subtitle: `${d.kind === 'sftp' ? 'SFTP 草稿' : 'Prompt 草稿'} · ${d.hostLabel} · ${d.charCount} 字`,
+        accent: '#F9E2AF',
+        kind: 'draft',
+        payload: d.key
+      });
+    }
+
+    // 7. Searchable Settings Entries (so users never lose any setting!)
+    const settingsEntries: string[][] = [
+      ['open_settings', '启动页面设置（首页 / 上次工作区 / 主机 / AI / 终端）', '设置打开 App 后的默认落地页'],
+      ['open_known_hosts', '已信任主机指纹管理（known_hosts）', '查看或撤销已保存的 SSH/Mosh 服务器 SHA-256 指纹'],
+      ['open_settings', '草稿隐私策略（HUKS 加密 / 仅内存 / 关闭）', '控制 Prompt 与 SFTP 未保存草稿的存储方式'],
+      ['open_settings', '屏幕旋转与陀螺仪方向策略', '跟随陀螺仪 / 锁定横屏 / 锁定竖屏 / 记住上次'],
+      ['open_settings', '界面语言设置（简中 / 繁中 / English）', '应用内切换显示语言'],
+      ['open_settings', '生物识别锁（面容 / 指纹解锁 SSH 凭据）', '连接服务器前要求生物认证'],
+      ['open_settings', 'Neovim 预设与 Leader 键配置', 'LazyVim / AstroNvim / NvChad / Vim 快捷栏适配'],
+      ['open_kitty_conf', '导入 kitty.conf 自定义配色主题', '粘贴桌面 Kitty 配置即时应用色板']
+    ];
+    for (let i = 0; i < settingsEntries.length; i++) {
+      const se = settingsEntries[i];
+      items.push({
+        id: `set_${i}_${se[0]}`,
+        category: '设置',
+        title: se[1],
+        subtitle: se[2],
+        accent: '#BAC2DE',
+        kind: 'setting',
+        payload: se[0]
+      });
+    }
+
+    // 8. Command Snippets
+    for (let i = 0; i < this.snippets.length; i++) {
+      const s = this.snippets[i];
       items.push({
         id: `snip_${s.id}`,
         category: '片段',
@@ -229,7 +349,7 @@ export struct CommandPalette {
       });
     }
 
-    // 4. Built-in Themes
+    // 9. Built-in Themes
     const themeList: string[][] = [
       ['catppuccin', 'Catppuccin Mocha', '#CBA6F7'],
       ['dracula', 'Dracula', '#FF79C6'],
@@ -237,7 +357,8 @@ export struct CommandPalette {
       ['nord', 'Nord', '#88C0D0'],
       ['gruvbox', 'Gruvbox', '#FE8019']
     ];
-    for (const t of themeList) {
+    for (let i = 0; i < themeList.length; i++) {
+      const t = themeList[i];
       items.push({
         id: `theme_${t[0]}`,
         category: '主题',
@@ -256,13 +377,13 @@ export struct CommandPalette {
     const all = this.buildAllItems();
     const q = this.query.trim().toLowerCase();
     if (!q) {
-      return all.slice(0, 14);
+      return all.slice(0, 16);
     }
-    return all.filter((it) =>
+    return all.filter((it: PaletteAction) =>
       it.title.toLowerCase().includes(q) ||
       it.subtitle.toLowerCase().includes(q) ||
       it.category.toLowerCase().includes(q)
-    ).slice(0, 18);
+    ).slice(0, 24);
   }
 
   build() {
@@ -272,9 +393,10 @@ export struct CommandPalette {
           .fontColor('#B4BEFE')
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
-        TextInput({ placeholder: '搜索主机、tmux、AI、SFTP、片段、主题或操作...', text: this.query })
+        TextInput({ placeholder: '全局搜索：项目、主机、会话、文件、草稿、设置、片段...', text: this.query })
           .layoutWeight(1)
           .height(36)
+          .padding({ left: 10, right: 10, top: 0, bottom: 0 })
           .fontSize(12)
           .fontColor('#EDF1FF')
           .placeholderColor('#636B87')
@@ -295,9 +417,21 @@ export struct CommandPalette {
       }
       .width('100%')
 
-      // Quick-Access 4-chip strip (replaces noisy dock buttons cleanly)
+      // Quick-Access 4-chip strip
       if (this.query.trim().length === 0) {
         Row({ space: 6 }) {
+          Button('⌂ 首页', { type: ButtonType.Normal, stateEffect: false })
+            .layoutWeight(1)
+            .height(28)
+            .padding(0)
+            .fontSize(10)
+            .fontColor('#89B4FA')
+            .backgroundColor('#1A233A')
+            .border({ width: 1, color: '#31446E', radius: 8 })
+            .onClick(() => this.onExecute({
+              id: 'q_home', category: '导航', title: '首页', subtitle: '', accent: '#89B4FA', kind: 'action', payload: 'open_home'
+            }))
+
           Button('⌕ 搜索', { type: ButtonType.Normal, stateEffect: false })
             .layoutWeight(1)
             .height(28)
@@ -327,23 +461,11 @@ export struct CommandPalette {
             .height(28)
             .padding(0)
             .fontSize(10)
-            .fontColor('#89B4FA')
-            .backgroundColor('#1A233A')
-            .border({ width: 1, color: '#31446E', radius: 8 })
+            .fontColor('#A6E3A1')
+            .backgroundColor('#172920')
+            .border({ width: 1, color: '#2B4E3B', radius: 8 })
             .onClick(() => this.onExecute({
-              id: 'q_mon', category: '运维', title: '监控', subtitle: '', accent: '#89B4FA', kind: 'action', payload: 'open_server_monitor'
-            }))
-
-          Button('Aa 字体', { type: ButtonType.Normal, stateEffect: false })
-            .layoutWeight(1)
-            .height(28)
-            .padding(0)
-            .fontSize(10)
-            .fontColor('#CBA6F7')
-            .backgroundColor('#231E34')
-            .border({ width: 1, color: '#42365E', radius: 8 })
-            .onClick(() => this.onExecute({
-              id: 'q_font', category: '显示', title: '字体', subtitle: '', accent: '#CBA6F7', kind: 'action', payload: 'open_font_test'
+              id: 'q_mon', category: '运维', title: '监控', subtitle: '', accent: '#A6E3A1', kind: 'action', payload: 'open_server_monitor'
             }))
         }
         .width('100%')
@@ -389,8 +511,8 @@ export struct CommandPalette {
       .constraintSize({ maxHeight: this.isLandscape ? 210 : 340 })
     }
     .width('92%')
-    .constraintSize({ maxWidth: 520 })
-    .margin({ top: this.isLandscape ? 14 : 60 })
+    .constraintSize({ maxWidth: 540 })
+    .margin({ top: this.isLandscape ? 14 : 56 })
     .padding(14)
     .backgroundColor('#F7131522')
     .border({ width: 1, color: '#30354D', radius: 18 })
