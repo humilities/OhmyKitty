@@ -19,6 +19,7 @@ import {
 import { KeyVault } from '../model/KeyVault';
 import { CtrlMode, InputRouter } from '../services/InputRouter';
 import { DraftStorageMode, DraftStore } from '../services/DraftStore';
+import { AiAlertItem, AiAlertKind, AiNotifier } from '../services/AiNotifier';
 import { PastePreview } from '../components/input/PastePreview';
 import { CommandEditor, EditorInputMode } from '../components/input/CommandEditor';
 import { BroadcastBanner } from '../components/session/BroadcastBanner';
@@ -27,6 +28,8 @@ import { ConnectionBanner } from '../components/session/ConnectionBanner';
 import { RecoverySheet } from '../components/session/RecoverySheet';
 import { OnboardingSheet } from '../components/session/OnboardingSheet';
 import { TmuxInspectResponse, TmuxPanel } from '../components/session/TmuxPanel';
+import { AiPanel } from '../components/session/AiPanel';
+import { AiAlertBanner } from '../components/session/AiAlertBanner';
 import { FileBrowser } from '../components/sftp/FileBrowser';
 import { FileEditor, SftpDocKind } from '../components/sftp/FileEditor';
 import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
@@ -74,6 +77,9 @@ interface HostBridgeEvent {
   type: string;
   text?: string;
   msg?: string;
+  kind?: string;
+  title?: string;
+  body?: string;
   mode?: string;
   ratio?: number;
   active?: boolean;
@@ -157,7 +163,7 @@ interface SftpTransferResponse {
   error?: string;
 }
 
-type DrawerTab = 'hosts' | 'tmux' | 'sftp' | 'snippets' | 'forward' | 'style';
+type DrawerTab = 'hosts' | 'ai' | 'tmux' | 'sftp' | 'snippets' | 'forward' | 'style';
 
 const IME_ANCHOR: string = 'ohmykittyanchor';
 
@@ -190,6 +196,9 @@ struct Index {
   @State tmuxSessionName: string = '';
   @State tmuxProtectDesktop: boolean = true;
   @State tmuxRefreshSeq: number = 0;
+  @State aiRefreshSeq: number = 0;
+  @State aiNotifyEnabled: boolean = true;
+  @State activeAiAlert: AiAlertItem | null = null;
   @State password: string = '';
   @State privateKeyPem: string = '';
 
@@ -370,6 +379,7 @@ struct Index {
         this.orientationMode = this.hostStore.getOrientationMode();
         this.draftMode = this.hostStore.getDraftPrivacyMode();
         this.tmuxProtectDesktop = this.hostStore.getTmuxProtectDesktop();
+        this.aiNotifyEnabled = this.hostStore.getAiNotifyEnabled();
         this.draftStore = new DraftStore(ctx, this.draftMode);
         this.workspaceStore = new WorkspaceStore(ctx);
         const savedWs = this.workspaceStore.load();
@@ -831,7 +841,18 @@ struct Index {
             if (ev.type === 'clipboard' && ev.text) {
               this.copyTextToClipboard(ev.text, `OSC 52 · Copied ${ev.text.length} chars`);
             } else if (ev.type === 'notify' && ev.msg) {
-              this.showToast(ev.msg);
+              const kind: AiAlertKind =
+                ev.kind === 'waiting_input' ? 'waiting_input' :
+                (ev.kind === 'completed' ? 'completed' : 'info');
+              if (kind === 'waiting_input' || kind === 'completed') {
+                const alertTitle = (ev.title && ev.title.length > 0)
+                  ? ev.title
+                  : (kind === 'waiting_input' ? 'AI 等待确认' : 'AI 任务已完成');
+                const alertBody = (ev.body && ev.body.length > 0) ? ev.body : ev.msg;
+                this.triggerAiAlert(kind, alertTitle, alertBody, 'osc99', ev.tabId ?? this.activeTabId);
+              } else {
+                this.showToast(ev.msg);
+              }
             } else if (ev.type === 'split') {
               const mode: SplitDirection =
                 ev.mode === 'h' ? 'h' : (ev.mode === 'v' ? 'v' : 'none');
@@ -925,6 +946,37 @@ struct Index {
       this.hostStore.saveKnownFingerprint(ch.host, ch.port, ch.fingerprint);
     }
     ohmykitty.respondHostKey(trust);
+  }
+
+  private triggerAiAlert(
+    kind: AiAlertKind,
+    title: string,
+    body: string,
+    source: 'osc99' | 'heuristic',
+    tabId: number
+  ): void {
+    this.activeAiAlert = {
+      id: Date.now(),
+      kind: kind,
+      title: title,
+      body: body,
+      source: source,
+      tabId: tabId,
+    };
+    if (this.aiNotifyEnabled) {
+      AiNotifier.publish(kind, title, body);
+    }
+  }
+
+  private async toggleAiNotifications(enabled: boolean): Promise<void> {
+    if (enabled) {
+      await AiNotifier.requestPermission(this.hostContext);
+    }
+    this.aiNotifyEnabled = enabled;
+    if (this.hostStore) {
+      this.hostStore.setAiNotifyEnabled(enabled);
+    }
+    this.showToast(enabled ? 'AI 等待输入/完成通知已开启' : 'AI 系统通知已关闭');
   }
 
   private activeTab(): TabItem | undefined {
@@ -2221,6 +2273,32 @@ struct Index {
         })
       }
 
+      // Actionable AI Waiting-for-Input / Task-Completed Alert Banner (Sprint 3C)
+      if (this.activeAiAlert !== null && !this.showCommandEditor) {
+        AiAlertBanner({
+          alert: this.activeAiAlert,
+          topOffsetVp: this.broadcastActive ? 54 : (this.searchBarVisible ? 84 : 10),
+          onOpenPrompt: () => {
+            const targetTab = this.activeAiAlert?.tabId ?? this.activeTabId;
+            this.activeAiAlert = null;
+            if (targetTab !== this.activeTabId) {
+              this.onSwitchTab(targetTab);
+            }
+            this.openCommandEditor('', 'prompt');
+          },
+          onFocusTab: (tid: number) => {
+            this.activeAiAlert = null;
+            this.showConnectBar = false;
+            if (tid !== this.activeTabId) {
+              this.onSwitchTab(tid);
+            }
+          },
+          onDismiss: () => {
+            this.activeAiAlert = null;
+          }
+        })
+      }
+
       // 5-State Connection Lifecycle & Auto-Reconnect Banner (Sprint 2A)
       if (
         this.activeConnState !== 'local' &&
@@ -2731,7 +2809,7 @@ struct Index {
               .layoutWeight(1)
               .height(28)
               .padding(0)
-              .fontSize(11)
+              .fontSize(10)
               .fontWeight(this.drawerTab === 'hosts' ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(this.drawerTab === 'hosts' ? '#E2E8F8' : '#7F849C')
               .backgroundColor(this.drawerTab === 'hosts' ? '#2A2D42' : Color.Transparent)
@@ -2739,11 +2817,26 @@ struct Index {
               .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => { this.drawerTab = 'hosts'; })
 
+            Button($r('app.string.tab_ai'), { type: ButtonType.Normal, stateEffect: false })
+              .layoutWeight(1)
+              .height(28)
+              .padding(0)
+              .fontSize(10)
+              .fontWeight(this.drawerTab === 'ai' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.drawerTab === 'ai' ? '#CBA6F7' : '#7F849C')
+              .backgroundColor(this.drawerTab === 'ai' ? '#2A223D' : Color.Transparent)
+              .borderRadius(8)
+              .animation({ duration: 120, curve: Curve.EaseOut })
+              .onClick(() => {
+                this.drawerTab = 'ai';
+                this.aiRefreshSeq += 1;
+              })
+
             Button($r('app.string.tab_tmux'), { type: ButtonType.Normal, stateEffect: false })
               .layoutWeight(1)
               .height(28)
               .padding(0)
-              .fontSize(11)
+              .fontSize(10)
               .fontWeight(this.drawerTab === 'tmux' ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(this.drawerTab === 'tmux' ? '#94E2D5' : '#7F849C')
               .backgroundColor(this.drawerTab === 'tmux' ? '#22363A' : Color.Transparent)
@@ -3162,7 +3255,43 @@ struct Index {
             }
           }
 
-          // TAB 2: TMUX GRAPHICAL SESSION MANAGER (Sprint 3A)
+          // TAB 2: AI WORKBENCH MVP (Sprint 3C: Sessions + 1-tap Enter + Prompt + Alerts)
+          if (this.drawerTab === 'ai') {
+            AiPanel({
+              isRemoteConnected: this.activeConnState === 'connected',
+              hostLabel: this.activeTabLabel(),
+              activeCwd: this.activeCwd,
+              protectDesktopSize: this.tmuxProtectDesktop,
+              notificationsEnabled: this.aiNotifyEnabled,
+              refreshTrigger: this.aiRefreshSeq,
+              onToggleNotifications: (enabled: boolean) => {
+                this.toggleAiNotifications(enabled);
+              },
+              onEnteredSession: (label: string, readOnly: boolean, openPromptAfter: boolean) => {
+                this.showConnectBar = false;
+                this.showToast(
+                  readOnly ? `只读旁观 ${label}` : `已进入 ${label}`
+                );
+                if (openPromptAfter) {
+                  setTimeout(() => {
+                    this.openCommandEditor('', 'prompt');
+                  }, 220);
+                }
+              },
+              onOpenPromptOnly: () => {
+                this.openCommandEditor('', 'prompt');
+              },
+              onDetectedWaitingOrDone: (kind: 'waiting_input' | 'completed', title: string, body: string) => {
+                this.triggerAiAlert(kind, title, body, 'heuristic', this.activeTabId);
+              },
+              onCopyHook: (snippet: string) => {
+                this.copyTextToClipboard(snippet, '已复制 OSC 99 Hook 命令');
+              },
+              onToast: (msg: string) => this.showToast(msg),
+            })
+          }
+
+          // TAB 3: TMUX GRAPHICAL SESSION MANAGER (Sprint 3A)
           if (this.drawerTab === 'tmux') {
             TmuxPanel({
               isRemoteConnected: this.activeConnState === 'connected',

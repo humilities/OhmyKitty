@@ -1,0 +1,475 @@
+//! AI CLI Agent Workbench inspection & honest status classification (Sprint 3C).
+//!
+//! Discovers running CLI AI Agents (`Claude Code`, `Codex CLI`, `Gemini CLI`, `OpenCode`,
+//! `Aider`, `Cursor Agent`) inside remote `tmux` panes over the lightweight SSH/Mosh `exec`
+//! side-channel. Always reports detection provenance (`heuristic` vs `osc99`) transparently.
+
+use crate::tmux::{shell_quote, validate_session_name};
+
+/// Detected AI CLI tool family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiToolKind {
+    ClaudeCode,
+    CodexCli,
+    GeminiCli,
+    OpenCode,
+    Aider,
+    CursorAgent,
+}
+
+impl AiToolKind {
+    pub fn as_id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::CodexCli => "codex",
+            Self::GeminiCli => "gemini",
+            Self::OpenCode => "opencode",
+            Self::Aider => "aider",
+            Self::CursorAgent => "cursor",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::CodexCli => "Codex CLI",
+            Self::GeminiCli => "Gemini CLI",
+            Self::OpenCode => "OpenCode",
+            Self::Aider => "Aider",
+            Self::CursorAgent => "Cursor Agent",
+        }
+    }
+}
+
+/// Honest status classification for an AI session pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiSessionStatus {
+    WaitingInput,
+    Running,
+    Completed,
+}
+
+impl AiSessionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WaitingInput => "waiting_input",
+            Self::Running => "running",
+            Self::Completed => "completed",
+        }
+    }
+}
+
+/// Single discovered AI agent session running in a remote `tmux` pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiSessionEntry {
+    pub target: String,
+    pub session_name: String,
+    pub window_index: u32,
+    pub window_name: String,
+    pub pane_index: u32,
+    pub tool_id: String,
+    pub tool_label: String,
+    pub status: AiSessionStatus,
+    pub confidence: &'static str,
+    pub cwd: String,
+    pub command: String,
+    pub tail_preview: String,
+    pub activity: u64,
+}
+
+/// Snapshot returned by a single-roundtrip remote AI workbench scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiWorkbenchSnapshot {
+    pub tmux_available: bool,
+    pub server_now: u64,
+    pub sessions: Vec<AiSessionEntry>,
+}
+
+/// Match an AI CLI tool from process command, window name, or pane title.
+pub fn identify_ai_tool(command: &str, window_name: &str, pane_title: &str) -> Option<AiToolKind> {
+    let combined = format!(
+        "{} {} {}",
+        command.to_ascii_lowercase(),
+        window_name.to_ascii_lowercase(),
+        pane_title.to_ascii_lowercase()
+    );
+    if combined.contains("claude") {
+        return Some(AiToolKind::ClaudeCode);
+    }
+    if combined.contains("codex") {
+        return Some(AiToolKind::CodexCli);
+    }
+    if combined.contains("gemini") {
+        return Some(AiToolKind::GeminiCli);
+    }
+    if combined.contains("opencode") {
+        return Some(AiToolKind::OpenCode);
+    }
+    if combined.contains("aider") {
+        return Some(AiToolKind::Aider);
+    }
+    if combined.contains("cursor-agent") || combined.contains("cursor agent") {
+        return Some(AiToolKind::CursorAgent);
+    }
+    None
+}
+
+/// Classify an `OSC 99` notification payload into `"waiting_input"`, `"completed"`, or `"info"`.
+pub fn classify_osc99_alert(title: &str, body: &str) -> &'static str {
+    let lower = format!("{} {}", title.to_ascii_lowercase(), body.to_ascii_lowercase());
+    let waiting_markers = [
+        "waiting",
+        "permission",
+        "approve",
+        "approval",
+        "confirm",
+        "input required",
+        "needs input",
+        "awaiting",
+        "等待输入",
+        "等待确认",
+        "需要确认",
+        "授权",
+    ];
+    if waiting_markers.iter().any(|m| lower.contains(m)) {
+        return "waiting_input";
+    }
+    let done_markers = [
+        "complete",
+        "completed",
+        "finished",
+        "done",
+        "succeeded",
+        "ready",
+        "完成",
+        "已结束",
+        "构建成功",
+    ];
+    if done_markers.iter().any(|m| lower.contains(m)) {
+        return "completed";
+    }
+    "info"
+}
+
+/// Heuristically classify an AI pane's status from its last few terminal lines + idle age.
+pub fn classify_pane_tail(tail: &str, idle_secs: u64) -> AiSessionStatus {
+    let lower = tail.to_ascii_lowercase();
+    let waiting_patterns = [
+        "(y/n)",
+        "[y/n]",
+        "[y/n/a]",
+        "do you want to proceed",
+        "do you want to",
+        "allow this",
+        "allow once",
+        "approve",
+        "press enter",
+        "waiting for",
+        "confirm?",
+        "yes, allow",
+        "是否继续",
+        "确认执行",
+        "按回车",
+    ];
+    if waiting_patterns.iter().any(|p| lower.contains(p)) {
+        return AiSessionStatus::WaitingInput;
+    }
+
+    let running_patterns = [
+        "thinking",
+        "working",
+        "running",
+        "esc to interrupt",
+        "ctrl+c to cancel",
+        "generating",
+        "searching",
+        "reading ",
+        "editing ",
+        "⠋",
+        "⠙",
+        "⠹",
+        "⠸",
+        "⠼",
+        "⠴",
+        "⠦",
+        "⠧",
+        "⠇",
+        "⠏",
+    ];
+    if idle_secs < 12 && running_patterns.iter().any(|p| lower.contains(p)) {
+        return AiSessionStatus::Running;
+    }
+
+    let trimmed_lines: Vec<&str> = tail
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if let Some(last) = trimmed_lines.last() {
+        let prompt_like = last.starts_with('❯')
+            || last.starts_with('>')
+            || last.contains("? for shortcuts")
+            || last.contains("type your message");
+        if prompt_like && idle_secs >= 15 {
+            return AiSessionStatus::Completed;
+        }
+    }
+
+    if idle_secs >= 25 {
+        AiSessionStatus::Completed
+    } else {
+        AiSessionStatus::Running
+    }
+}
+
+/// Single-roundtrip POSIX shell command that lists all `tmux` panes and captures a small
+/// 6-line tail ONLY for panes matching known AI CLI tools.
+pub fn build_ai_inspect_command() -> &'static str {
+    concat!(
+        "if ! command -v tmux >/dev/null 2>&1; then ",
+        "echo '__OMK_AI_NO_TMUX__'; ",
+        "else ",
+        "echo \"__OMK_AI_NOW__:$(date +%s 2>/dev/null || echo 0)\"; ",
+        "tmux list-panes -a -F '#{session_name}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_title}\t#{window_activity}' 2>/dev/null | ",
+        "while IFS='\t' read -r s wi wn pi cmd cwd title act; do ",
+        "  lc=$(printf '%s %s %s' \"$cmd\" \"$wn\" \"$title\" | tr 'A-Z' 'a-z'); ",
+        "  case \"$lc\" in ",
+        "    *claude*|*codex*|*gemini*|*opencode*|*aider*|*cursor-agent*) ",
+        "      printf '__OMK_AI_PANE__\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \"$s\" \"$wi\" \"$wn\" \"$pi\" \"$cmd\" \"$cwd\" \"$title\" \"$act\"; ",
+        "      tmux capture-pane -p -t \"${s}:${wi}.${pi}\" -S -6 2>/dev/null | tail -n 5 | sed 's/^/__OMK_AI_TAIL__:/'; ",
+        "      ;; ",
+        "  esac; ",
+        "done; ",
+        "fi"
+    )
+}
+
+/// Parse stdout from [`build_ai_inspect_command`] into an [`AiWorkbenchSnapshot`].
+pub fn parse_ai_inspect_output(stdout: &str) -> AiWorkbenchSnapshot {
+    let mut tmux_available = true;
+    let mut server_now: u64 = 0;
+
+    struct Pending {
+        session_name: String,
+        window_index: u32,
+        window_name: String,
+        pane_index: u32,
+        command: String,
+        cwd: String,
+        title: String,
+        activity: u64,
+        tail_lines: Vec<String>,
+    }
+
+    let mut items: Vec<Pending> = Vec::new();
+
+    for raw in stdout.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line == "__OMK_AI_NO_TMUX__" {
+            tmux_available = false;
+            continue;
+        }
+        if let Some(now_s) = line.strip_prefix("__OMK_AI_NOW__:") {
+            server_now = now_s.trim().parse::<u64>().unwrap_or(0);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("__OMK_AI_PANE__\t") {
+            let parts: Vec<&str> = rest.split('\t').collect();
+            if parts.len() >= 8 {
+                items.push(Pending {
+                    session_name: parts[0].to_string(),
+                    window_index: parts[1].parse::<u32>().unwrap_or(0),
+                    window_name: parts[2].to_string(),
+                    pane_index: parts[3].parse::<u32>().unwrap_or(0),
+                    command: parts[4].to_string(),
+                    cwd: parts[5].to_string(),
+                    title: parts[6].to_string(),
+                    activity: parts[7].parse::<u64>().unwrap_or(0),
+                    tail_lines: Vec::new(),
+                });
+            }
+            continue;
+        }
+        if let Some(tail_line) = line.strip_prefix("__OMK_AI_TAIL__:") {
+            if let Some(last) = items.last_mut() {
+                let t = tail_line.trim();
+                if !t.is_empty() {
+                    last.tail_lines.push(t.to_string());
+                }
+            }
+        }
+    }
+
+    let mut sessions = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(tool) = identify_ai_tool(&item.command, &item.window_name, &item.title) else {
+            continue;
+        };
+        let tail_joined = item.tail_lines.join("\n");
+        let idle_secs = if server_now > 0 && item.activity > 0 {
+            server_now.saturating_sub(item.activity)
+        } else {
+            0
+        };
+        let status = classify_pane_tail(&tail_joined, idle_secs);
+        let tail_preview = item
+            .tail_lines
+            .iter()
+            .rev()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let target = format!(
+            "{}:{}.{}",
+            item.session_name, item.window_index, item.pane_index
+        );
+        sessions.push(AiSessionEntry {
+            target,
+            session_name: item.session_name,
+            window_index: item.window_index,
+            window_name: item.window_name,
+            pane_index: item.pane_index,
+            tool_id: tool.as_id().to_string(),
+            tool_label: tool.display_name().to_string(),
+            status,
+            confidence: "heuristic",
+            cwd: item.cwd,
+            command: item.command,
+            tail_preview,
+            activity: item.activity,
+        });
+    }
+
+    // Prioritize waiting_input -> running -> completed, then newest activity
+    sessions.sort_by(|a, b| {
+        let rank = |s: AiSessionStatus| match s {
+            AiSessionStatus::WaitingInput => 0u8,
+            AiSessionStatus::Running => 1u8,
+            AiSessionStatus::Completed => 2u8,
+        };
+        rank(a.status)
+            .cmp(&rank(b.status))
+            .then_with(|| b.activity.cmp(&a.activity))
+    });
+
+    AiWorkbenchSnapshot {
+        tmux_available,
+        server_now,
+        sessions,
+    }
+}
+
+/// Build side-channel preparation command to select the exact `session:window.pane` before attaching.
+pub fn build_prepare_ai_pane_command(
+    session_name: &str,
+    window_index: u32,
+    pane_index: u32,
+    read_only: bool,
+    protect_desktop_size: bool,
+) -> Result<String, String> {
+    let valid = validate_session_name(session_name)?;
+    let q = shell_quote(&valid);
+    let mut cmds: Vec<String> = Vec::new();
+    if protect_desktop_size {
+        let size_policy = if read_only { "largest" } else { "latest" };
+        cmds.push(format!(
+            "tmux set-window-option -t {q} aggressive-resize on >/dev/null 2>&1 || true"
+        ));
+        cmds.push(format!(
+            "tmux set-option -t {q} window-size {size_policy} >/dev/null 2>&1 || true"
+        ));
+    }
+    let win_target = format!("{valid}:{window_index}");
+    let pane_target = format!("{valid}:{window_index}.{pane_index}");
+    cmds.push(format!(
+        "tmux select-window -t {} >/dev/null 2>&1 || true",
+        shell_quote(&win_target)
+    ));
+    cmds.push(format!(
+        "tmux select-pane -t {} >/dev/null 2>&1 || true",
+        shell_quote(&pane_target)
+    ));
+    Ok(cmds.join("; "))
+}
+
+/// Build side-channel command to launch a fresh detached `tmux` session running a chosen AI CLI.
+pub fn build_launch_ai_session_command(
+    session_name: &str,
+    tool_cmd: &str,
+    cwd: Option<&str>,
+) -> Result<String, String> {
+    let valid = validate_session_name(session_name)?;
+    let allowed_cmd = match tool_cmd.trim() {
+        "claude" | "codex" | "gemini" | "opencode" | "aider" => tool_cmd.trim(),
+        _ => return Err("Unsupported AI CLI command".to_string()),
+    };
+    let mut cmd = format!("tmux new-session -d -s {}", shell_quote(&valid));
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.push_str(&format!(" -c {}", shell_quote(dir)));
+    }
+    // Keep interactive shell open if the AI CLI exits so user can inspect output
+    let launch_inner = format!("{allowed_cmd}; exec ${{SHELL:-bash}} -l");
+    cmd.push_str(&format!(" {}", shell_quote(&launch_inner)));
+    Ok(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ai_panes_and_ranks_waiting_input_first() {
+        let raw = concat!(
+            "__OMK_AI_NOW__:1700000100\n",
+            "__OMK_AI_PANE__\tdev\t0\tcodex\t0\tnode\t/home/u/app\tcodex\t1700000095\n",
+            "__OMK_AI_TAIL__:Working on refactor (esc to interrupt)\n",
+            "__OMK_AI_PANE__\tai\t1\tclaude\t0\tclaude\t/home/u/api\tClaude Code\t1700000090\n",
+            "__OMK_AI_TAIL__:Run command `cargo test`?\n",
+            "__OMK_AI_TAIL__:Do you want to proceed? (y/n)\n",
+            "__OMK_AI_PANE__\tdocs\t0\tgemini\t0\tgemini\t/home/u/docs\tGemini CLI\t1700000020\n",
+            "__OMK_AI_TAIL__:All files updated.\n",
+            "__OMK_AI_TAIL__:❯\n",
+        );
+        let snap = parse_ai_inspect_output(raw);
+        assert!(snap.tmux_available);
+        assert_eq!(snap.sessions.len(), 3);
+        // Waiting input must be ranked first!
+        assert_eq!(snap.sessions[0].tool_id, "claude");
+        assert_eq!(snap.sessions[0].status, AiSessionStatus::WaitingInput);
+        assert_eq!(snap.sessions[0].confidence, "heuristic");
+        assert_eq!(snap.sessions[1].tool_id, "codex");
+        assert_eq!(snap.sessions[1].status, AiSessionStatus::Running);
+        assert_eq!(snap.sessions[2].tool_id, "gemini");
+        assert_eq!(snap.sessions[2].status, AiSessionStatus::Completed);
+    }
+
+    #[test]
+    fn classifies_osc99_waiting_and_completed_alerts() {
+        assert_eq!(
+            classify_osc99_alert("Claude Code", "Waiting for permission approval"),
+            "waiting_input"
+        );
+        assert_eq!(
+            classify_osc99_alert("Codex", "任务已完成"),
+            "completed"
+        );
+        assert_eq!(
+            classify_osc99_alert("Build", "All tests passed — completed"),
+            "completed"
+        );
+        assert_eq!(classify_osc99_alert("Notice", "Connected"), "info");
+    }
+
+    #[test]
+    fn builds_safe_ai_launch_command() {
+        let cmd = build_launch_ai_session_command("ai-claude", "claude", Some("/home/u/my app")).unwrap();
+        assert!(cmd.contains("tmux new-session -d -s 'ai-claude'"));
+        assert!(cmd.contains("-c '/home/u/my app'"));
+        assert!(cmd.contains("claude; exec"));
+        assert!(build_launch_ai_session_command("bad", "rm -rf /", None).is_err());
+    }
+}

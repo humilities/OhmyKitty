@@ -25,7 +25,7 @@ use napi_ohos::Env;
 use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, ExecOutput, FontCollection,
     HostKeyChallenge, OmkOp, OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing,
-    SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent,
+    SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent, ai,
     classify_disconnect_reason, compile_omk, detect_path_at_col, encode_paste_bytes,
     resolve_remote_path, spawn_mosh_session, spawn_ssh_session, tmux,
 };
@@ -3061,15 +3061,19 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                             ));
                         }
                         OscExtensionEvent::Notify { title, body } => {
+                            let kind = ai::classify_osc99_alert(&title, &body);
                             let msg = if title.is_empty() {
-                                body
+                                body.clone()
                             } else if body.is_empty() {
-                                title
+                                title.clone()
                             } else {
                                 format!("{title}: {body}")
                             };
+                            let tab_id = tab.id;
                             push_host_event(format!(
-                                "{{\"type\":\"notify\",\"msg\":\"{}\"}}",
+                                "{{\"type\":\"notify\",\"kind\":\"{kind}\",\"title\":\"{}\",\"body\":\"{}\",\"msg\":\"{}\",\"tabId\":{tab_id}}}",
+                                json_escape(&title),
+                                json_escape(&body),
                                 json_escape(&msg)
                             ));
                         }
@@ -4213,4 +4217,104 @@ pub fn tmux_attach_session(
         "{{\"ok\":true,\"readOnly\":{},\"protected\":{}}}",
         read_only, protect_desktop_size
     )
+}
+
+/// Inspect remote `tmux` panes for running AI CLI Agents (Claude Code / Codex / Gemini / OpenCode / Aider).
+#[napi]
+pub fn ai_inspect_sessions() -> String {
+    match exec_remote_sync(ai::build_ai_inspect_command().to_string(), 10) {
+        Ok(out) => {
+            let snap = ai::parse_ai_inspect_output(&out.stdout);
+            let mut items = String::new();
+            for (i, s) in snap.sessions.iter().enumerate() {
+                if i > 0 {
+                    items.push(',');
+                }
+                items.push_str(&format!(
+                    "{{\"target\":\"{}\",\"sessionName\":\"{}\",\"windowIndex\":{},\"windowName\":\"{}\",\"paneIndex\":{},\"toolId\":\"{}\",\"toolLabel\":\"{}\",\"status\":\"{}\",\"confidence\":\"{}\",\"cwd\":\"{}\",\"command\":\"{}\",\"tailPreview\":\"{}\",\"activity\":{}}}",
+                    json_escape(&s.target),
+                    json_escape(&s.session_name),
+                    s.window_index,
+                    json_escape(&s.window_name),
+                    s.pane_index,
+                    json_escape(&s.tool_id),
+                    json_escape(&s.tool_label),
+                    s.status.as_str(),
+                    s.confidence,
+                    json_escape(&s.cwd),
+                    json_escape(&s.command),
+                    json_escape(&s.tail_preview),
+                    s.activity
+                ));
+            }
+            format!(
+                "{{\"ok\":true,\"tmuxAvailable\":{},\"serverNow\":{},\"sessions\":[{items}]}}",
+                snap.tmux_available, snap.server_now
+            )
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}
+
+/// One-tap enter a specific AI CLI `tmux` pane (`session:window.pane`) with desktop size protection.
+#[napi]
+pub fn ai_enter_session(
+    session_name: String,
+    window_index: u32,
+    pane_index: u32,
+    read_only: bool,
+    protect_desktop_size: bool,
+) -> String {
+    let prep = match ai::build_prepare_ai_pane_command(
+        &session_name,
+        window_index,
+        pane_index,
+        read_only,
+        protect_desktop_size,
+    ) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    if !prep.is_empty() {
+        let _ = exec_remote_sync(prep, 6);
+    }
+    let pty_cmd = match tmux::build_pty_attach_command(&session_name, read_only) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    let _ = engine_tx().send(EngineMsg::SendInput(pty_cmd.as_bytes().to_vec()));
+    format!("{{\"ok\":true,\"readOnly\":{read_only}}}")
+}
+
+/// Launch a fresh remote `tmux` session running an AI CLI (`claude`/`codex`/`gemini`/`opencode`/`aider`)
+/// and attach cleanly without disturbing desktop tmux clients.
+#[napi]
+pub fn ai_launch_session(
+    session_name: String,
+    tool_cmd: String,
+    cwd: Option<String>,
+    protect_desktop_size: bool,
+) -> String {
+    let create_cmd = match ai::build_launch_ai_session_command(
+        &session_name,
+        &tool_cmd,
+        cwd.as_deref(),
+    ) {
+        Ok(c) => c,
+        Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    match exec_remote_sync(create_cmd, 8) {
+        Ok(out) if out.exit_code == 0 => {
+            tmux_attach_session(session_name, false, protect_desktop_size, None)
+        }
+        Ok(out) => {
+            let detail = if out.stderr.trim().is_empty() {
+                format!("launch failed (code {})", out.exit_code)
+            } else {
+                out.stderr.trim().to_string()
+            };
+            format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&detail))
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
 }

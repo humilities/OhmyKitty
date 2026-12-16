@@ -3,6 +3,7 @@
 //! Includes TOFU SHA-256 `known_hosts` host-key verification, Local Port Forwarding (`-L`),
 //! and lazy SFTP subsystem directory listing / preview / download / upload.
 
+pub mod ai;
 pub mod mosh;
 pub mod tmux;
 

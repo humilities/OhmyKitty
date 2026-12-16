@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-16 · Sprint 3C 落地（Mobile Development Workspace — AI 工作台 MVP · Roadmap V2 全线收官）
+
+### Sprint 3C — AI CLI 会话发现、一键进入、多行 Prompt 直通 & 等待输入/任务完成提醒
+- **使用技术**：
+  - **AI CLI 会话发现与状态分类引擎**（`crates/ohmykitty-net/src/ai.rs`、`crates/ohmykitty-ohos/src/lib.rs`）：复用 SSH/Mosh `exec` 侧通道，单次往返扫描远端 `tmux` 全窗格，自动识别主流 CLI Agent（**Claude Code / Codex CLI / Gemini CLI / OpenCode / Aider / Cursor Agent**），仅对命中 AI 窗格抓取末尾 6 行预览；按 `等待输入 → 运行中 → 疑似完成` 排序，并**始终诚实标注「启发式」来源**；同步实现 `classify_osc99_alert()` 对 `OSC 99` 精确通知分类为 `waiting_input` / `completed` / `info`，新增 `aiInspectSessions`、`aiEnterSession`（精确选中 `session:window.pane` 且默认开启桌面尺寸保护）与 `aiLaunchSession`（在当前 `OSC 7` 目录新建 tmux 并启动所选 AI CLI）三个 NAPI 接口；
+  - **模块化 AI 工作台与鸿蒙系统通知**（`components/session/AiPanel.ets`、`AiAlertBanner.ets`、`services/AiNotifier.ets`）：
+    - 主抽屉新增 **`AI`** 独立标签页，聚焦克制实用的 5 件事：**AI 会话列表**（含末行输出预览与状态徽章）、**一键进入 / 只读旁观**、**一键「发 Prompt」直通多行 `CommandEditor`**、**快速新开 AI 会话**、**等待输入 & 任务完成通知**；
+    - 接入鸿蒙原生 `@kit.NotificationKit`（`AiNotifier` 优雅申请权限并推送本地通知，无权限时静默降级至应用内顶部 `AiAlertBanner`）；内置可展开的 **OSC 99 精准 Hook 配置指南**（一键复制等待输入/任务完成 Hook，零误报）。
+- **问题与改进**：
+  1. 完整打通移动端远程驾驭 Claude Code / Codex / Gemini 等 AI CLI 的闭环：随时扫一眼谁在等确认、一键进窗格回复或发长 Prompt、挂后台等完成提醒；
+  2. 新增 3 项 `ohmykitty-net::ai` 专项单测（全库 **24/24** 通过），至此 **Roadmap V2 全部 9 个冲刺（Sprint 0 → 3C）全部落地收官**！
+
 ## 2026-12-16 · Sprint 3B 落地（Mobile Development Workspace — OSC 7 与终端 ↔ SFTP 双向联动）
 
 ### Sprint 3B — OSC 7 目录实时追踪、模块化 SFTP 双向联动 & 终端路径/报错行号直达定位

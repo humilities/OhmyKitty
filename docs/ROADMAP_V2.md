@@ -146,7 +146,7 @@ Wi-Fi↔5G 切换、电梯断网 30 秒、锁屏 10 分钟、切微信 5 分钟�
 | **Sprint 2B** | **SFTP 数据可靠性与全面中文化**：编辑状态机、自动草稿（绑定主机/账户/路径）、`mtime` + 内容哈希冲突检测（查看差异/另存为/重载/留草稿）、原子写入、补齐全量中文化与首次引导页 | ✅ 已完成 |
 | **Sprint 3A** | **Mobile Development Workspace — tmux 图形化集成**：检测 tmux、会话列表、新建/加入/只读/重命名/断开、避免手机接入破坏桌面端 tmux 尺寸 | ✅ 已完成 |
 | **Sprint 3B** | **Mobile Development Workspace — OSC 7 与双向联动**：终端当前目录一键开 SFTP、SFTP 在此处开终端 / 插入路径到终端或 AI 编辑框、长按路径预览与报错行号跳转 | ✅ 已完成 |
-| **Sprint 3C** | **Mobile Development Workspace — AI 工作台 MVP**：克制落地 5 件事（AI 会话列表、一键进入、多行 Prompt、等待输入通知、任务完成通知） | ⏭ 下一步 |
+| **Sprint 3C** | **Mobile Development Workspace — AI 工作台 MVP**：克制落地 5 件事（AI 会话列表、一键进入、多行 Prompt、等待输入通知、任务完成通知） | ✅ 已完成 |
 
 ### ArkTS 渐进式模块化架构（逐步从 `Index.ets` 抽离）
 ```text

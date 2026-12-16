@@ -40,6 +40,7 @@ const LAST_LANDSCAPE_KEY = 'last_landscape_state';
 const DRAFT_PRIVACY_KEY = 'draft_privacy_mode';
 const ONBOARDING_SEEN_KEY = 'onboarding_seen_v1';
 const TMUX_PROTECT_DESKTOP_KEY = 'tmux_protect_desktop_size';
+const AI_NOTIFY_ENABLED_KEY = 'ai_notify_enabled';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -270,6 +271,23 @@ export class HostStore {
   public setTmuxProtectDesktop(enabled: boolean): void {
     try {
       this.pref.putSync(TMUX_PROTECT_DESKTOP_KEY, enabled);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getAiNotifyEnabled(): boolean {
+    try {
+      return this.pref.getSync(AI_NOTIFY_ENABLED_KEY, true) as boolean;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  public setAiNotifyEnabled(enabled: boolean): void {
+    try {
+      this.pref.putSync(AI_NOTIFY_ENABLED_KEY, enabled);
       this.pref.flush();
     } catch (_) {
       // ignore

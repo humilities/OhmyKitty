@@ -1,0 +1,488 @@
+import ohmykitty from 'libohmykitty_ohos.so';
+
+export type AiSessionState = 'waiting_input' | 'running' | 'completed';
+
+export interface AiSessionItem {
+  target: string;
+  sessionName: string;
+  windowIndex: number;
+  windowName: string;
+  paneIndex: number;
+  toolId: string;
+  toolLabel: string;
+  status: AiSessionState;
+  confidence: string;
+  cwd: string;
+  command: string;
+  tailPreview: string;
+  activity: number;
+}
+
+interface AiInspectResponse {
+  ok: boolean;
+  tmuxAvailable?: boolean;
+  serverNow?: number;
+  sessions?: AiSessionItem[];
+  error?: string;
+}
+
+interface AiActionResponse {
+  ok: boolean;
+  readOnly?: boolean;
+  error?: string;
+}
+
+interface QuickLauncher {
+  cmd: string;
+  label: string;
+  color: string;
+}
+
+/**
+ * Sprint 3C: Restrained 5-Feature AI Workbench MVP.
+ *
+ * 1. AI Sessions List (Claude Code / Codex / Gemini / OpenCode / Aider inside tmux, transparently marked as heuristic)
+ * 2. One-Tap Enter Session (exact pane selection + desktop size protection + optional read-only observe)
+ * 3. Direct Multi-Line AI Prompt Entry (jumps straight into CommandEditor in AI Prompt mode)
+ * 4. Waiting-for-Input Alerting + System Notification toggle
+ * 5. Task-Completed Alerting + 1-tap OSC 99 Hook setup helper
+ */
+@Component
+export struct AiPanel {
+  @Prop isRemoteConnected: boolean = false;
+  @Prop hostLabel: string = 'local';
+  @Prop activeCwd: string = '';
+  @Prop protectDesktopSize: boolean = true;
+  @Prop notificationsEnabled: boolean = true;
+  @Prop @Watch('onRefreshSignal') refreshTrigger: number = 0;
+
+  onToggleNotifications: (enabled: boolean) => void = () => {};
+  onEnteredSession: (label: string, readOnly: boolean, openPromptAfter: boolean) => void = () => {};
+  onOpenPromptOnly: () => void = () => {};
+  onDetectedWaitingOrDone: (kind: 'waiting_input' | 'completed', title: string, body: string) => void = () => {};
+  onCopyHook: (snippet: string) => void = () => {};
+  onToast: (msg: string) => void = () => {};
+
+  @State busy: boolean = false;
+  @State tmuxAvailable: boolean = true;
+  @State sessions: AiSessionItem[] = [];
+  @State errorMsg: string = '';
+  @State showHookGuide: boolean = false;
+
+  private readonly launchers: QuickLauncher[] = [
+    { cmd: 'claude', label: 'Claude', color: '#FAB387' },
+    { cmd: 'codex', label: 'Codex', color: '#94E2D5' },
+    { cmd: 'gemini', label: 'Gemini', color: '#89B4FA' },
+    { cmd: 'opencode', label: 'OpenCode', color: '#CBA6F7' },
+    { cmd: 'aider', label: 'Aider', color: '#A6E3A1' },
+  ];
+
+  private lastAlertedKey: string = '';
+
+  aboutToAppear(): void {
+    if (this.isRemoteConnected) {
+      this.scanAiSessions();
+    }
+  }
+
+  private onRefreshSignal(): void {
+    if (this.isRemoteConnected) {
+      this.scanAiSessions();
+    }
+  }
+
+  private scanAiSessions(): void {
+    if (!this.isRemoteConnected) {
+      this.sessions = [];
+      this.errorMsg = '';
+      return;
+    }
+    this.busy = true;
+    this.errorMsg = '';
+    try {
+      const raw = ohmykitty.aiInspectSessions();
+      const res = JSON.parse(raw) as AiInspectResponse;
+      if (!res.ok) {
+        this.errorMsg = res.error ?? '扫描远端 AI 会话失败';
+        this.sessions = [];
+      } else {
+        this.tmuxAvailable = res.tmuxAvailable === true;
+        this.sessions = res.sessions ?? [];
+        // Surface waiting_input highlight once per session state change
+        const waiting = this.sessions.find((s) => s.status === 'waiting_input');
+        if (waiting) {
+          const key = `${waiting.target}:${waiting.activity}:wait`;
+          if (key !== this.lastAlertedKey) {
+            this.lastAlertedKey = key;
+            this.onDetectedWaitingOrDone(
+              'waiting_input',
+              `${waiting.toolLabel} (${waiting.sessionName}) 等待输入`,
+              waiting.tailPreview || '检测到确认提示，请回到终端回复。'
+            );
+          }
+        }
+      }
+    } catch (_) {
+      this.errorMsg = '解析 AI 会话列表失败';
+    }
+    this.busy = false;
+  }
+
+  private enterSession(item: AiSessionItem, readOnly: boolean, openPromptAfter: boolean): void {
+    try {
+      const raw = ohmykitty.aiEnterSession(
+        item.sessionName,
+        item.windowIndex,
+        item.paneIndex,
+        readOnly,
+        this.protectDesktopSize
+      );
+      const res = JSON.parse(raw) as AiActionResponse;
+      if (!res.ok) {
+        this.errorMsg = res.error ?? '进入 AI 会话失败';
+        return;
+      }
+      this.onEnteredSession(`${item.toolLabel} · ${item.sessionName}`, readOnly, openPromptAfter);
+    } catch (_) {
+      this.errorMsg = '进入 AI 会话失败';
+    }
+  }
+
+  private launchTool(cmd: string, label: string): void {
+    if (!this.isRemoteConnected) {
+      this.onToast('请先连接 SSH 或 Mosh 主机');
+      return;
+    }
+    const suffix = Math.floor(Date.now() / 1000) % 1000;
+    const sessName = `ai-${cmd}-${suffix}`;
+    this.busy = true;
+    this.errorMsg = '';
+    try {
+      const raw = ohmykitty.aiLaunchSession(
+        sessName,
+        cmd,
+        this.activeCwd.length > 0 ? this.activeCwd : undefined,
+        this.protectDesktopSize
+      );
+      const res = JSON.parse(raw) as AiActionResponse;
+      if (!res.ok) {
+        this.errorMsg = res.error ?? `启动 ${label} 失败`;
+        this.busy = false;
+        return;
+      }
+      this.busy = false;
+      this.onEnteredSession(`${label} · ${sessName}`, false, false);
+    } catch (_) {
+      this.errorMsg = `启动 ${label} 失败`;
+      this.busy = false;
+    }
+  }
+
+  private statusLabel(st: AiSessionState): string {
+    if (st === 'waiting_input') return '⏳ 等待输入';
+    if (st === 'completed') return '✓ 疑似完成';
+    return '⚡ 运行中';
+  }
+
+  private statusColor(st: AiSessionState): string {
+    if (st === 'waiting_input') return '#FAB387';
+    if (st === 'completed') return '#A6E3A1';
+    return '#89B4FA';
+  }
+
+  private statusBg(st: AiSessionState): string {
+    if (st === 'waiting_input') return '#33241C';
+    if (st === 'completed') return '#1B2D24';
+    return '#1D263B';
+  }
+
+  private shortCwd(cwd: string): string {
+    if (!cwd) {
+      return '';
+    }
+    const parts = cwd.split('/').filter((p) => p.length > 0);
+    if (parts.length <= 2) {
+      return cwd;
+    }
+    return `…/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      // Header bar
+      Row({ space: 6 }) {
+        Text('AI CLI 工作台')
+          .fontColor('#CBA6F7')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+        Blank()
+        Button(this.notificationsEnabled ? '通知 ON' : '通知 OFF', {
+          type: ButtonType.Normal,
+          stateEffect: false
+        })
+          .height(24)
+          .padding({ left: 8, right: 8 })
+          .fontSize(10)
+          .fontColor(this.notificationsEnabled ? '#A6E3A1' : '#7F849C')
+          .backgroundColor(this.notificationsEnabled ? '#1F2F28' : '#161724')
+          .border({ width: 1, color: this.notificationsEnabled ? '#3B5E48' : '#2A2C3E', radius: 6 })
+          .onClick(() => this.onToggleNotifications(!this.notificationsEnabled))
+
+        Button('写 Prompt', { type: ButtonType.Normal, stateEffect: false })
+          .height(24)
+          .padding({ left: 8, right: 8 })
+          .fontSize(10)
+          .fontColor('#11111B')
+          .backgroundColor('#CBA6F7')
+          .borderRadius(6)
+          .onClick(() => this.onOpenPromptOnly())
+
+        Button(this.busy ? '...' : $r('app.string.btn_reload'), {
+          type: ButtonType.Normal,
+          stateEffect: false
+        })
+          .height(24)
+          .padding({ left: 8, right: 8 })
+          .fontSize(10)
+          .fontColor('#89B4FA')
+          .backgroundColor('#161724')
+          .border({ width: 1, color: '#2A2C3E', radius: 6 })
+          .onClick(() => this.scanAiSessions())
+      }
+      .width('100%')
+
+      if (!this.isRemoteConnected) {
+        Column({ space: 6 }) {
+          Text('未连接远端开发机')
+            .fontColor('#CDD6F4')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+          Text('连接 SSH 或 Mosh 后，可自动发现远端 tmux 中的 Claude Code / Codex / Gemini / OpenCode / Aider 会话，并接收等待输入与任务完成提醒。')
+            .fontColor('#7F849C')
+            .fontSize(11)
+        }
+        .width('100%')
+        .padding(12)
+        .alignItems(HorizontalAlign.Start)
+        .backgroundColor('#161724')
+        .border({ width: 1, color: '#26283A', radius: 10 })
+      } else {
+        if (!this.tmuxAvailable && !this.busy) {
+          Text(`当前主机 (${this.hostLabel}) 未安装 tmux，AI 会话列表依赖 tmux；OSC 99 通知与多行 AI Prompt 仍可直接使用。`)
+            .fontColor('#F9E2AF')
+            .fontSize(10)
+            .width('100%')
+        } else {
+          Text('ℹ 会话状态通过 tmux 进程与末行文本启发式判断（标注「启发式」）；配置 OSC 99 Hook 可获 100% 精准提醒。')
+            .fontColor('#7F849C')
+            .fontSize(10)
+            .width('100%')
+        }
+
+        if (this.errorMsg.length > 0) {
+          Text(this.errorMsg)
+            .fontColor('#F38BA8')
+            .fontSize(11)
+            .width('100%')
+        }
+
+        // Quick launch row (in current OSC 7 cwd)
+        if (this.tmuxAvailable) {
+          Row({ space: 5 }) {
+            Text('新开:')
+              .fontColor('#7F849C')
+              .fontSize(10)
+            Scroll() {
+              Row({ space: 5 }) {
+                ForEach(this.launchers, (l: QuickLauncher) => {
+                  Button(`+ ${l.label}`, { type: ButtonType.Normal, stateEffect: false })
+                    .height(24)
+                    .padding({ left: 8, right: 8 })
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .fontColor(l.color)
+                    .backgroundColor('#161724')
+                    .border({ width: 1, color: '#2A2C3E', radius: 6 })
+                    .onClick(() => this.launchTool(l.cmd, l.label))
+                }, (l: QuickLauncher) => l.cmd)
+              }
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .layoutWeight(1)
+          }
+          .width('100%')
+        }
+
+        // AI Sessions List
+        if (this.sessions.length === 0 && !this.busy && this.tmuxAvailable) {
+          Column({ space: 5 }) {
+            Text('暂未发现运行中的 AI CLI 会话')
+              .fontColor('#A6ADC8')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+            Text('可在上方一键在 tmux 中启动 Claude / Codex / Gemini / OpenCode / Aider，或在电脑端 tmux 中启动后点「刷新」。')
+              .fontColor('#6C7086')
+              .fontSize(10)
+          }
+          .width('100%')
+          .padding(10)
+          .alignItems(HorizontalAlign.Start)
+          .backgroundColor('#161724')
+          .border({ width: 1, color: '#26283A', radius: 9 })
+        } else if (this.sessions.length > 0) {
+          Scroll() {
+            Column({ space: 7 }) {
+              ForEach(this.sessions, (item: AiSessionItem) => {
+                Column({ space: 6 }) {
+                  Row({ space: 6 }) {
+                    Text(item.toolLabel)
+                      .fontColor('#E2E8F8')
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Bold)
+                    Text(this.statusLabel(item.status))
+                      .fontColor(this.statusColor(item.status))
+                      .fontSize(9)
+                      .fontWeight(FontWeight.Medium)
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .backgroundColor(this.statusBg(item.status))
+                      .borderRadius(5)
+                    Text('启发式')
+                      .fontColor('#7F849C')
+                      .fontSize(9)
+                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                      .backgroundColor('#141520')
+                      .borderRadius(4)
+                    Blank()
+                    Text(item.target)
+                      .fontColor('#6C7086')
+                      .fontSize(9)
+                      .fontFamily('monospace')
+                  }
+                  .width('100%')
+
+                  if (item.cwd.length > 0) {
+                    Text(`📁 ${this.shortCwd(item.cwd)}`)
+                      .fontColor('#9399B2')
+                      .fontSize(10)
+                      .fontFamily('monospace')
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+
+                  if (item.tailPreview.length > 0) {
+                    Text(item.tailPreview)
+                      .fontColor(item.status === 'waiting_input' ? '#FCE8D5' : '#A6ADC8')
+                      .fontSize(10)
+                      .fontFamily('monospace')
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                      .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                      .backgroundColor('#12131C')
+                      .borderRadius(6)
+                  }
+
+                  Row({ space: 6 }) {
+                    Button('一键进入', { type: ButtonType.Normal, stateEffect: false })
+                      .layoutWeight(1)
+                      .height(26)
+                      .fontSize(10)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor('#11111B')
+                      .backgroundColor(item.status === 'waiting_input' ? '#FAB387' : '#89B4FA')
+                      .borderRadius(6)
+                      .onClick(() => this.enterSession(item, false, false))
+
+                    Button('发 Prompt', { type: ButtonType.Normal, stateEffect: false })
+                      .layoutWeight(1)
+                      .height(26)
+                      .fontSize(10)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor('#11111B')
+                      .backgroundColor('#CBA6F7')
+                      .borderRadius(6)
+                      .onClick(() => this.enterSession(item, false, true))
+
+                    Button('只读', { type: ButtonType.Normal, stateEffect: false })
+                      .height(26)
+                      .padding({ left: 9, right: 9 })
+                      .fontSize(10)
+                      .fontColor('#94E2D5')
+                      .backgroundColor('#1A2C30')
+                      .border({ width: 1, color: '#2F555D', radius: 6 })
+                      .onClick(() => this.enterSession(item, true, false))
+                  }
+                  .width('100%')
+                }
+                .width('100%')
+                .padding(9)
+                .backgroundColor('#1B1C2A')
+                .border({
+                  width: 1,
+                  color: item.status === 'waiting_input' ? '#FAB387' : '#282A3D',
+                  radius: 10
+                })
+              }, (item: AiSessionItem) => `${item.target}_${item.status}_${item.activity}`)
+            }
+          }
+          .constraintSize({ maxHeight: 195 })
+        }
+
+        // Collapsible OSC 99 deterministic Hook guide
+        Column({ space: 5 }) {
+          Row() {
+            Text('精准提醒 Hook 配置（OSC 99 · 零误报）')
+              .fontColor('#94E2D5')
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .layoutWeight(1)
+            Text(this.showHookGuide ? '收起 ▴' : '展开 ▾')
+              .fontColor('#7F849C')
+              .fontSize(10)
+          }
+          .width('100%')
+          .onClick(() => {
+            this.showHookGuide = !this.showHookGuide;
+          })
+
+          if (this.showHookGuide) {
+            Text('在 Claude Code / Codex / Shell Hook 中输出 OSC 99 序列，即可触发鸿蒙原生通知与顶部动作条：')
+              .fontColor('#A6ADC8')
+              .fontSize(10)
+              .width('100%')
+            Row({ space: 6 }) {
+              Button('复制「等待输入」Hook', { type: ButtonType.Normal, stateEffect: false })
+                .layoutWeight(1)
+                .height(26)
+                .fontSize(10)
+                .fontColor('#FAB387')
+                .backgroundColor('#29201A')
+                .border({ width: 1, color: '#5A3A2E', radius: 6 })
+                .onClick(() => {
+                  this.onCopyHook("printf '\\033]99;;Waiting for input\\033\\\\'");
+                })
+              Button('复制「任务完成」Hook', { type: ButtonType.Normal, stateEffect: false })
+                .layoutWeight(1)
+                .height(26)
+                .fontSize(10)
+                .fontColor('#A6E3A1')
+                .backgroundColor('#1B2D24')
+                .border({ width: 1, color: '#325641', radius: 6 })
+                .onClick(() => {
+                  this.onCopyHook("printf '\\033]99;;Task completed\\033\\\\'");
+                })
+            }
+            .width('100%')
+          }
+        }
+        .width('100%')
+        .padding(8)
+        .backgroundColor('#161724')
+        .border({ width: 1, color: '#26283A', radius: 8 })
+      }
+    }
+    .width('100%')
+  }
+}

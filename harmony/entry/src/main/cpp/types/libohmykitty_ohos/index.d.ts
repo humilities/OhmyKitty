@@ -4,6 +4,18 @@
 /** Return the currently focused split pane index (`0` or `1`) in the active tab (lock-free). */
 export declare function activePaneIndex(): number
 
+/** One-tap enter a specific AI CLI `tmux` pane (`session:window.pane`) with desktop size protection. */
+export declare function aiEnterSession(sessionName: string, windowIndex: number, paneIndex: number, readOnly: boolean, protectDesktopSize: boolean): string
+
+/** Inspect remote `tmux` panes for running AI CLI Agents (Claude Code / Codex / Gemini / OpenCode / Aider). */
+export declare function aiInspectSessions(): string
+
+/**
+  * Launch a fresh remote `tmux` session running an AI CLI (`claude`/`codex`/`gemini`/`opencode`/`aider`)
+  * and attach cleanly without disturbing desktop tmux clients.
+  */
+export declare function aiLaunchSession(sessionName: string, toolCmd: string, cwd: string | undefined | null, protectDesktopSize: boolean): string
+
 export declare function applyKittyConf(conf: string): void
 
 /** Cancel active selection highlight. */

@@ -74,6 +74,7 @@
     { "name": "onboarding_guide", "value": "查看使用指南 & 问答" },
     { "name": "onboarding_skip", "value": "直接进入终端" },
     { "name": "tab_hosts", "value": "主机" },
+    { "name": "tab_ai", "value": "AI" },
     { "name": "tab_tmux", "value": "tmux" },
     { "name": "tab_sftp", "value": "文件" },
     { "name": "tab_snippets", "value": "片段" },

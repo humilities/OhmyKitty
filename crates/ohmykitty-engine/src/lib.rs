@@ -2,7 +2,7 @@
 
 pub use ohmykitty_net::{
     AuthMethod, ExecOutput, HostKeyChallenge, SftpDirListing, SftpEntry, SftpFileRead,
-    SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent, classify_disconnect_reason,
+    SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent, ai, classify_disconnect_reason,
     spawn_mosh_session, spawn_ssh_session, tmux,
 };
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
