@@ -15,7 +15,7 @@
     { "name": "env_test", "value": "测试" },
     { "name": "env_prod", "value": "生产" },
     { "name": "orient_title", "value": "屏幕方向策略" },
-    { "name": "orient_system", "value": "跟随系统" },
+    { "name": "orient_system", "value": "陀螺仪自适应" },
     { "name": "orient_landscape", "value": "默认横屏" },
     { "name": "orient_portrait", "value": "默认竖屏" },
     { "name": "orient_remember", "value": "记住上次" },

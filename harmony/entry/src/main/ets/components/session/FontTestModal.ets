@@ -200,10 +200,10 @@ export struct FontTestModal {
       .constraintSize({ maxHeight: this.isLandscape ? 235 : 400 })
     }
     .width('92%')
-    .constraintSize({ maxWidth: 480 })
-    .padding(14)
-    .backgroundColor('#FA141520')
-    .border({ width: 1.2, color: '#CBA6F7', radius: 14 })
-    .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
+    .constraintSize({ maxWidth: 500 })
+    .padding(15)
+    .backgroundColor('#F7131522')
+    .border({ width: 1, color: '#30354D', radius: 18 })
+    .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
   }
 }

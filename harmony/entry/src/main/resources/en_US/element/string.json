@@ -15,7 +15,7 @@
     { "name": "env_test", "value": "Test" },
     { "name": "env_prod", "value": "Prod" },
     { "name": "orient_title", "value": "Screen Orientation" },
-    { "name": "orient_system", "value": "System" },
+    { "name": "orient_system", "value": "Auto (Gyro)" },
     { "name": "orient_landscape", "value": "Landscape" },
     { "name": "orient_portrait", "value": "Portrait" },
     { "name": "orient_remember", "value": "Remember" },

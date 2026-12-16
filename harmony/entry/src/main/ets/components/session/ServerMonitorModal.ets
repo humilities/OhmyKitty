@@ -345,10 +345,10 @@ export struct ServerMonitorModal {
       }
     }
     .width('92%')
-    .constraintSize({ maxWidth: 480 })
-    .padding(14)
-    .backgroundColor('#FA141520')
-    .border({ width: 1.2, color: '#3B4E75', radius: 14 })
-    .shadow({ radius: 26, color: '#AA000000', offsetX: 0, offsetY: 10 })
+    .constraintSize({ maxWidth: 500 })
+    .padding(15)
+    .backgroundColor('#F7131522')
+    .border({ width: 1, color: '#30354D', radius: 18 })
+    .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
   }
 }

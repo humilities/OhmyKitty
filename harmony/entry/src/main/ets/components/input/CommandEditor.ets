@@ -193,53 +193,55 @@ export struct CommandEditor {
 
   private editorBodyHeightVp(): number {
     if (this.fullScreen) {
-      return Math.max(180, this.canvasHeightVp - 188);
+      return Math.max(190, this.canvasHeightVp - 196);
     }
-    return this.isLandscape ? Math.max(105, Math.round(this.canvasHeightVp * 0.36)) : 195;
+    return this.isLandscape ? Math.max(120, Math.round(this.canvasHeightVp * 0.40)) : 210;
   }
 
   build() {
-    Column({ space: 8 }) {
-      // Row 1: Locked send target header + fullscreen toggle + close
-      Row({ space: 6 }) {
-        Row({ space: 5 }) {
+    Column({ space: 10 }) {
+      // Row 1: Locked send target badge + fullscreen toggle + close
+      Row({ space: 8 }) {
+        Row({ space: 6 }) {
           Row()
             .width(7)
             .height(7)
             .borderRadius(4)
             .backgroundColor(this.targetChanged() ? '#F9E2AF' : '#A6E3A1')
 
-          Text(`发送至：${this.lockedTargetLabel}`)
-            .fontColor(this.targetChanged() ? '#F9E2AF' : '#E2E8F8')
-            .fontSize(11)
+          Text(`发送至 ${this.lockedTargetLabel}`)
+            .fontColor(this.targetChanged() ? '#F9E2AF' : '#E8EEFF')
+            .fontSize(12)
             .fontFamily('monospace')
             .fontWeight(FontWeight.Medium)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
         }
+        .padding({ left: 9, right: 10, top: 5, bottom: 5 })
+        .backgroundColor('#1B1F30')
+        .border({ width: 1, color: '#2B3047', radius: 9 })
         .layoutWeight(1)
 
-        Button(this.fullScreen ? '🗗' : '⛶', { type: ButtonType.Normal, stateEffect: false })
-          .width(26)
-          .height(26)
+        Button(this.fullScreen ? '⊟' : '⛶', { type: ButtonType.Normal, stateEffect: false })
+          .width(30)
+          .height(30)
           .padding(0)
-          .fontSize(12)
-          .fontColor('#BAC2DE')
-          .backgroundColor('#242638')
-          .border({ width: 1, color: '#34374E', radius: 7 })
+          .fontSize(13)
+          .fontColor('#B8C2DE')
+          .backgroundColor('#1C2032')
+          .border({ width: 1, color: '#2E344D', radius: 9 })
           .onClick(() => {
             this.fullScreen = !this.fullScreen;
           })
 
         Button('✕', { type: ButtonType.Normal, stateEffect: false })
-          .width(26)
-          .height(26)
+          .width(30)
+          .height(30)
           .padding(0)
           .fontSize(12)
-          .fontColor('#CDD6F4')
-          .backgroundColor('#242638')
-          .border({ width: 1, color: '#34374E', radius: 7 })
+          .fontColor('#CBD5EC')
+          .backgroundColor('#1C2032')
+          .border({ width: 1, color: '#2E344D', radius: 9 })
           .onClick(() => {
             this.onDraftChange(this.text);
             this.onClose();
@@ -277,8 +279,8 @@ export struct CommandEditor {
         .border({ width: 1, color: '#F9E2AF', radius: 8 })
       }
 
-      // Row 2: 3 Input Modes (Command / Prompt / Raw Text)
-      Row({ space: 2 }) {
+      // Row 2: 3 Input Modes (Command / AI Prompt / Raw Text)
+      Row({ space: 3 }) {
         ForEach(['command', 'prompt', 'raw'] as EditorInputMode[], (m: EditorInputMode) => {
           Button(
             m === 'command' ? $r('app.string.editor_mode_cmd') :
@@ -286,22 +288,22 @@ export struct CommandEditor {
             { type: ButtonType.Normal, stateEffect: false }
           )
             .layoutWeight(1)
-            .height(25)
+            .height(29)
             .padding(0)
-            .fontSize(10)
+            .fontSize(11)
             .fontWeight(this.editorMode === m ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.editorMode === m ? '#E2E8F8' : '#7F849C')
-            .backgroundColor(this.editorMode === m ? '#2A2D42' : Color.Transparent)
-            .borderRadius(6)
+            .fontColor(this.editorMode === m ? '#F2F5FF' : '#7E86A3')
+            .backgroundColor(this.editorMode === m ? '#262B42' : Color.Transparent)
+            .border({ width: this.editorMode === m ? 1 : 0, color: '#3A4163', radius: 8 })
             .onClick(() => {
               this.editorMode = m;
             })
         })
       }
       .width('100%')
-      .padding(2)
-      .backgroundColor('#11121B')
-      .border({ width: 1, color: '#26283A', radius: 8 })
+      .padding(3)
+      .backgroundColor('#0C0E17')
+      .border({ width: 1, color: '#24283C', radius: 11 })
 
       // Native TextArea (supports Chinese IME, voice-to-text, multi-line cursor, 5000+ chars)
       TextArea({
@@ -314,12 +316,13 @@ export struct CommandEditor {
       })
         .width('100%')
         .height(this.editorBodyHeightVp())
-        .fontSize(12)
+        .padding(11)
+        .fontSize(13)
         .fontFamily('monospace')
-        .fontColor('#E2E8F8')
-        .placeholderColor('#6C7086')
-        .backgroundColor('#11111B')
-        .border({ width: 1, color: '#313244', radius: 9 })
+        .fontColor('#EDF1FF')
+        .placeholderColor('#5E6580')
+        .backgroundColor('#0B0D15')
+        .border({ width: 1, color: '#262B40', radius: 12 })
         .onChange((val: string) => {
           this.applyTextChange(val);
         })
@@ -327,57 +330,59 @@ export struct CommandEditor {
       // Live stats + encrypted draft badge
       Row() {
         Text(`${this.text.length} 字 · ${InputRouter.countLines(this.text)} 行`)
-          .fontColor('#9399B2')
+          .fontColor('#7E86A3')
           .fontSize(10)
           .fontFamily('monospace')
           .layoutWeight(1)
 
         Text(this.draftStatusLabel())
-          .fontColor(this.draftMode === 'off' ? '#6C7086' : '#94E2D5')
+          .fontColor(this.draftMode === 'off' ? '#636A84' : '#94E2D5')
           .fontSize(10)
       }
       .width('100%')
-      .padding({ left: 2, right: 2 })
+      .padding({ left: 4, right: 4 })
 
       // Bottom action bar: Undo / Redo / Clear / Paste / Fill-Only / Send+Enter
-      Row({ space: 5 }) {
+      Row({ space: 6 }) {
         Button($r('app.string.editor_undo'), { type: ButtonType.Normal, stateEffect: false })
-          .height(30)
-          .padding({ left: 8, right: 8 })
-          .fontSize(10)
-          .fontColor(this.undoStack.length > 0 ? '#CDD6F4' : '#585B70')
-          .backgroundColor('#242638')
-          .borderRadius(7)
+          .height(32)
+          .padding({ left: 10, right: 10 })
+          .fontSize(11)
+          .fontColor(this.undoStack.length > 0 ? '#D4DCF4' : '#555B75')
+          .backgroundColor('#1B1F30')
+          .border({ width: 1, color: '#2B3047', radius: 9 })
           .onClick(() => this.performUndo())
 
         Button($r('app.string.editor_redo'), { type: ButtonType.Normal, stateEffect: false })
-          .height(30)
-          .padding({ left: 8, right: 8 })
-          .fontSize(10)
-          .fontColor(this.redoStack.length > 0 ? '#CDD6F4' : '#585B70')
-          .backgroundColor('#242638')
-          .borderRadius(7)
+          .height(32)
+          .padding({ left: 10, right: 10 })
+          .fontSize(11)
+          .fontColor(this.redoStack.length > 0 ? '#D4DCF4' : '#555B75')
+          .backgroundColor('#1B1F30')
+          .border({ width: 1, color: '#2B3047', radius: 9 })
           .onClick(() => this.performRedo())
 
         Button(
           this.confirmClearArmed ? $r('app.string.editor_clear_confirm') : $r('app.string.editor_clear'),
           { type: ButtonType.Normal, stateEffect: false }
         )
-          .height(30)
-          .padding({ left: 8, right: 8 })
-          .fontSize(10)
+          .height(32)
+          .padding({ left: 10, right: 10 })
+          .fontSize(11)
           .fontColor(this.confirmClearArmed ? '#11111B' : '#F38BA8')
-          .backgroundColor(this.confirmClearArmed ? '#F38BA8' : '#242638')
-          .borderRadius(7)
+          .backgroundColor(this.confirmClearArmed ? '#F38BA8' : '#261A23')
+          .border({ width: 1, color: this.confirmClearArmed ? '#F38BA8' : '#4A2B3A', radius: 9 })
           .onClick(() => this.handleClearClick())
 
         PasteButton({ icon: PasteIconStyle.LINES, buttonType: ButtonType.Normal })
-          .height(30)
-          .padding({ left: 7, right: 7 })
-          .backgroundColor('#242638')
+          .height(32)
+          .padding({ left: 9, right: 9 })
+          .backgroundColor('#1B1F30')
           .iconColor('#F9E2AF')
           .iconSize(13)
-          .borderRadius(7)
+          .borderWidth(1)
+          .borderColor('#2B3047')
+          .borderRadius(9)
           .onClick((_ev: ClickEvent, res: PasteButtonOnClickResult) => {
             if (res === PasteButtonOnClickResult.SUCCESS) {
               this.pasteIntoEditor();
@@ -387,32 +392,33 @@ export struct CommandEditor {
         Blank()
 
         Button($r('app.string.editor_fill_only'), { type: ButtonType.Normal, stateEffect: false })
-          .height(30)
-          .padding({ left: 9, right: 9 })
+          .height(32)
+          .padding({ left: 12, right: 12 })
           .fontSize(11)
-          .fontColor('#89B4FA')
-          .backgroundColor('#1E263D')
-          .border({ width: 1, color: '#3B4E75', radius: 7 })
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#9CC2FF')
+          .backgroundColor('#1B253E')
+          .border({ width: 1, color: '#344B7A', radius: 9 })
           .onClick(() => this.triggerSend(false))
 
         Button($r('app.string.editor_send_enter'), { type: ButtonType.Normal, stateEffect: false })
-          .height(30)
-          .padding({ left: 10, right: 10 })
+          .height(32)
+          .padding({ left: 14, right: 14 })
           .fontSize(11)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#11111B')
+          .fontColor('#0E1018')
           .backgroundColor('#A6E3A1')
-          .borderRadius(7)
+          .borderRadius(9)
           .onClick(() => this.triggerSend(true))
       }
       .width('100%')
     }
-    .width(this.fullScreen ? '96%' : (this.isLandscape ? '86%' : '94%'))
-    .constraintSize({ maxWidth: this.fullScreen ? 760 : 580 })
-    .margin({ top: this.fullScreen ? 8 : (this.isLandscape ? 12 : 44) })
-    .padding(12)
-    .backgroundColor('#FA161724')
-    .border({ width: 1.5, color: '#89B4FA', radius: 14 })
-    .shadow({ radius: 28, color: '#BB000000', offsetX: 0, offsetY: 10 })
+    .width(this.fullScreen ? '96%' : (this.isLandscape ? '84%' : '93%'))
+    .constraintSize({ maxWidth: this.fullScreen ? 760 : 600 })
+    .margin({ top: this.fullScreen ? 8 : (this.isLandscape ? 14 : 52) })
+    .padding(14)
+    .backgroundColor('#F7131522')
+    .border({ width: 1, color: '#30354D', radius: 18 })
+    .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
   }
 }

@@ -248,55 +248,110 @@ export struct CommandPalette {
   }
 
   build() {
-    Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        Text('⚡')
-          .fontColor('#F9E2AF')
-          .fontSize(14)
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Text('⌘')
+          .fontColor('#B4BEFE')
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
         TextInput({ placeholder: '搜索主机、tmux、AI、SFTP、片段、主题或操作...', text: this.query })
           .layoutWeight(1)
-          .height(34)
+          .height(36)
           .fontSize(12)
-          .fontColor('#E2E8F8')
-          .placeholderColor('#6C7086')
-          .backgroundColor('#12131C')
-          .border({ width: 1, color: '#3B4E75', radius: 8 })
+          .fontColor('#EDF1FF')
+          .placeholderColor('#636B87')
+          .backgroundColor('#0C0E17')
+          .border({ width: 1, color: '#2C324A', radius: 10 })
           .onChange((v: string) => {
             this.query = v;
           })
         Button('✕', { type: ButtonType.Normal, stateEffect: false })
-          .width(30)
-          .height(30)
+          .width(32)
+          .height(32)
           .padding(0)
           .fontSize(12)
-          .fontColor('#9399B2')
-          .backgroundColor('#242638')
-          .borderRadius(8)
+          .fontColor('#9EA7C4')
+          .backgroundColor('#1C2032')
+          .border({ width: 1, color: '#2E344D', radius: 9 })
           .onClick(() => this.onClose())
       }
       .width('100%')
 
+      // Quick-Access 4-chip strip (replaces noisy dock buttons cleanly)
+      if (this.query.trim().length === 0) {
+        Row({ space: 6 }) {
+          Button('⌕ 搜索', { type: ButtonType.Normal, stateEffect: false })
+            .layoutWeight(1)
+            .height(28)
+            .padding(0)
+            .fontSize(10)
+            .fontColor('#F9E2AF')
+            .backgroundColor('#23211B')
+            .border({ width: 1, color: '#453F2B', radius: 8 })
+            .onClick(() => this.onExecute({
+              id: 'q_search', category: '终端', title: '搜索', subtitle: '', accent: '#F9E2AF', kind: 'action', payload: 'open_search'
+            }))
+
+          Button('⊹ 触控板', { type: ButtonType.Normal, stateEffect: false })
+            .layoutWeight(1)
+            .height(28)
+            .padding(0)
+            .fontSize(10)
+            .fontColor('#94E2D5')
+            .backgroundColor('#18262A')
+            .border({ width: 1, color: '#2C4A52', radius: 8 })
+            .onClick(() => this.onExecute({
+              id: 'q_trackpad', category: '输入', title: '触控板', subtitle: '', accent: '#94E2D5', kind: 'action', payload: 'open_trackpad'
+            }))
+
+          Button('◎ 状态', { type: ButtonType.Normal, stateEffect: false })
+            .layoutWeight(1)
+            .height(28)
+            .padding(0)
+            .fontSize(10)
+            .fontColor('#89B4FA')
+            .backgroundColor('#1A233A')
+            .border({ width: 1, color: '#31446E', radius: 8 })
+            .onClick(() => this.onExecute({
+              id: 'q_mon', category: '运维', title: '监控', subtitle: '', accent: '#89B4FA', kind: 'action', payload: 'open_server_monitor'
+            }))
+
+          Button('Aa 字体', { type: ButtonType.Normal, stateEffect: false })
+            .layoutWeight(1)
+            .height(28)
+            .padding(0)
+            .fontSize(10)
+            .fontColor('#CBA6F7')
+            .backgroundColor('#231E34')
+            .border({ width: 1, color: '#42365E', radius: 8 })
+            .onClick(() => this.onExecute({
+              id: 'q_font', category: '显示', title: '字体', subtitle: '', accent: '#CBA6F7', kind: 'action', payload: 'open_font_test'
+            }))
+        }
+        .width('100%')
+      }
+
       Scroll() {
-        Column({ space: 5 }) {
+        Column({ space: 6 }) {
           ForEach(this.filteredItems(), (item: PaletteAction) => {
             Row({ space: 8 }) {
               Text(item.category)
                 .fontColor(item.accent)
                 .fontSize(9)
                 .fontWeight(FontWeight.Medium)
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor('#141520')
-                .borderRadius(5)
+                .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                .backgroundColor('#11131E')
+                .border({ width: 1, color: '#24283B', radius: 6 })
 
-              Column({ space: 1 }) {
+              Column({ space: 2 }) {
                 Text(item.title)
-                  .fontColor('#E2E8F8')
+                  .fontColor('#EDF1FF')
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 Text(item.subtitle)
-                  .fontColor('#7F849C')
+                  .fontColor('#7A829E')
                   .fontSize(10)
                   .fontFamily('monospace')
                   .maxLines(1)
@@ -306,9 +361,9 @@ export struct CommandPalette {
               .layoutWeight(1)
             }
             .width('100%')
-            .padding({ left: 9, right: 9, top: 7, bottom: 7 })
-            .backgroundColor('#1B1C2A')
-            .border({ width: 1, color: '#282A3D', radius: 8 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor('#191C2B')
+            .border({ width: 1, color: '#262B40', radius: 10 })
             .onClick(() => this.onExecute(item))
           }, (it: PaletteAction) => it.id)
         }
@@ -316,11 +371,11 @@ export struct CommandPalette {
       .constraintSize({ maxHeight: this.isLandscape ? 210 : 340 })
     }
     .width('92%')
-    .constraintSize({ maxWidth: 500 })
-    .margin({ top: this.isLandscape ? 16 : 64 })
-    .padding(11)
-    .backgroundColor('#FA141520')
-    .border({ width: 1.2, color: '#45475A', radius: 14 })
-    .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
+    .constraintSize({ maxWidth: 520 })
+    .margin({ top: this.isLandscape ? 14 : 60 })
+    .padding(14)
+    .backgroundColor('#F7131522')
+    .border({ width: 1, color: '#30354D', radius: 18 })
+    .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
   }
 }

@@ -246,9 +246,9 @@ export struct DiagnosticsModal {
     }
     .width('92%')
     .constraintSize({ maxWidth: 540 })
-    .padding(14)
-    .backgroundColor('#FA141520')
-    .border({ width: 1.2, color: '#94E2D5', radius: 14 })
-    .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
+    .padding(15)
+    .backgroundColor('#F7131522')
+    .border({ width: 1, color: '#30354D', radius: 18 })
+    .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
   }
 }

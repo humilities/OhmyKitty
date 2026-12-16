@@ -10,6 +10,7 @@ const DOMAIN = 0x0000;
 export default class EntryAbility extends UIAbility {
   private keyboardListenerAttached: boolean = false;
   private orientationInitialized: boolean = false;
+  private mainWindowRef?: window.Window;
   private suspendDelayId: number = -1;
   private continuousRunning: boolean = false;
 
@@ -103,25 +104,36 @@ export default class EntryAbility extends UIAbility {
     this.suspendDelayId = -1;
   }
 
+  private applyStoredOrientation(mainWindow: window.Window): void {
+    try {
+      const store = new HostStore(this.context);
+      const mode: OrientationMode = store.getOrientationMode();
+      // Use true hardware sensor AUTO_ROTATION (not AUTO_ROTATION_RESTRICTED) so
+      // turning the phone physically always rotates smoothly even if global portrait lock is ON.
+      let target: window.Orientation = window.Orientation.AUTO_ROTATION;
+      if (mode === 'landscape') {
+        target = window.Orientation.AUTO_ROTATION_LANDSCAPE;
+      } else if (mode === 'portrait') {
+        target = window.Orientation.PORTRAIT;
+      } else if (mode === 'remember') {
+        target = store.getLastLandscape()
+          ? window.Orientation.USER_ROTATION_LANDSCAPE
+          : window.Orientation.USER_ROTATION_PORTRAIT;
+      }
+      mainWindow.setPreferredOrientation(target);
+    } catch (err) {
+      hilog.warn(DOMAIN, 'OhmyKitty', 'setPreferredOrientation failed: %{public}s', JSON.stringify(err));
+    }
+  }
+
   private applyImmersiveFullscreen(mainWindow: window.Window): void {
     try {
+      this.mainWindowRef = mainWindow;
       mainWindow.setWindowBackgroundColor('#1E1E2E');
       mainWindow.setWindowLayoutFullScreen(true);
       if (!this.orientationInitialized) {
         this.orientationInitialized = true;
-        const store = new HostStore(this.context);
-        const mode: OrientationMode = store.getOrientationMode();
-        let target: window.Orientation = window.Orientation.AUTO_ROTATION_RESTRICTED;
-        if (mode === 'landscape') {
-          target = window.Orientation.USER_ROTATION_LANDSCAPE;
-        } else if (mode === 'portrait') {
-          target = window.Orientation.USER_ROTATION_PORTRAIT;
-        } else if (mode === 'remember') {
-          target = store.getLastLandscape()
-            ? window.Orientation.USER_ROTATION_LANDSCAPE
-            : window.Orientation.USER_ROTATION_PORTRAIT;
-        }
-        mainWindow.setPreferredOrientation(target);
+        this.applyStoredOrientation(mainWindow);
       }
       // Hide both top status bar (clock/battery/signal) and bottom nav bar like Termux
       mainWindow.setWindowSystemBarEnable([]);
@@ -169,6 +181,18 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     this.releaseBackgroundKeepAlive();
+    if (this.mainWindowRef) {
+      try {
+        this.mainWindowRef.setWindowSystemBarEnable([]);
+        this.mainWindowRef.setSpecificSystemBarEnabled('navigationIndicator', false);
+        const store = new HostStore(this.context);
+        if (store.getOrientationMode() === 'system') {
+          this.mainWindowRef.setPreferredOrientation(window.Orientation.AUTO_ROTATION);
+        }
+      } catch (_) {
+        // ignore
+      }
+    }
     const prev = AppStorage.get<number>('foregroundSeq') ?? 0;
     AppStorage.setOrCreate('foregroundSeq', prev + 1);
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onForeground');

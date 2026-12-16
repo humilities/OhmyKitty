@@ -2116,11 +2116,12 @@ struct Index {
     if (!this.hostContext) {
       return;
     }
-    let target: window.Orientation = window.Orientation.AUTO_ROTATION_RESTRICTED;
+    // Use true hardware gyroscope AUTO_ROTATION so physical rotation works even if system portrait lock is on!
+    let target: window.Orientation = window.Orientation.AUTO_ROTATION;
     if (mode === 'landscape') {
-      target = window.Orientation.USER_ROTATION_LANDSCAPE;
+      target = window.Orientation.AUTO_ROTATION_LANDSCAPE;
     } else if (mode === 'portrait') {
-      target = window.Orientation.USER_ROTATION_PORTRAIT;
+      target = window.Orientation.PORTRAIT;
     } else if (mode === 'remember') {
       target = this.isLandscape
         ? window.Orientation.USER_ROTATION_LANDSCAPE
@@ -2129,14 +2130,14 @@ struct Index {
     window.getLastWindow(this.hostContext).then((win: window.Window) => {
       win.setPreferredOrientation(target);
       const labels: Record<OrientationMode, string> = {
-        'system': '方向：跟随系统',
-        'landscape': '方向：默认横屏',
-        'portrait': '方向：默认竖屏',
+        'system': '方向：陀螺仪自适应（全向旋转）',
+        'landscape': '方向：横屏自适应',
+        'portrait': '方向：锁定竖屏',
         'remember': '方向：记住上次'
       };
       this.showToast(labels[mode]);
     }).catch(() => {
-      this.showToast('Rotate unavailable');
+      this.showToast('旋转方向切换不可用');
     });
   }
 
@@ -2146,16 +2147,33 @@ struct Index {
     }
     const nextLand = !this.isLandscape;
     window.getLastWindow(this.hostContext).then((win: window.Window) => {
-      // Use USER_ROTATION_* so manual flip takes effect immediately while preserving gyroscope auto-rotation!
       win.setPreferredOrientation(
         nextLand ? window.Orientation.USER_ROTATION_LANDSCAPE : window.Orientation.USER_ROTATION_PORTRAIT
       );
       this.isLandscape = nextLand;
       this.showConnectBar = false;
-      this.showToast(nextLand ? 'Landscape (Auto-Rotate ON)' : 'Portrait (Auto-Rotate ON)');
+      this.showToast(nextLand ? '已切至横屏（旋转手机可自动适配）' : '已切至竖屏（旋转手机可自动适配）');
     }).catch(() => {
-      this.showToast('Rotate unavailable');
+      this.showToast('旋转方向切换不可用');
     });
+  }
+
+  private hasOpenModal(): boolean {
+    return (
+      this.showConnectBar ||
+      this.showCommandEditor ||
+      this.showCommandPalette ||
+      this.showFontTestModal ||
+      this.showDiagnosticsModal ||
+      this.showServerMonitor ||
+      this.showGitDiffModal ||
+      this.showFilteredLogs ||
+      this.showKittyConfModal ||
+      this.showOnboarding ||
+      this.sftpPreviewPath.length > 0 ||
+      this.pendingPasteText.length > 0 ||
+      this.pendingChallenge !== null
+    );
   }
 
   private handlePostConnectTmux(tabId: number): void {
@@ -2799,232 +2817,211 @@ struct Index {
           .borderRadius(12)
       }
 
-      // Floating Frosted Capsule Dock (responsive for phone, foldable, tablet & landscape)
-      if (this.dockExpanded) {
-        Row({ space: 5 }) {
-          Button(`T${this.activeTabId}`, { type: ButtonType.Normal })
-            .height(30)
-            .padding({ left: 8, right: 8 })
-            .fontSize(11)
-            .fontFamily('monospace')
-            .fontWeight(FontWeight.Medium)
-            .backgroundColor(this.showConnectBar ? '#89B4FA' : '#242536')
-            .fontColor(this.showConnectBar ? '#11111B' : '#89B4FA')
-            .borderRadius(9)
-            .onClick(() => {
-              this.showConnectBar = !this.showConnectBar;
-              if (this.showConnectBar) {
-                this.hideKeyboard();
-              }
-            })
+      // Floating Frosted Capsule Dock (spacious 4-button core + hairline divider + scrollable keycaps; auto-hides behind modals)
+      if (!this.hasOpenModal()) {
+        if (this.dockExpanded) {
+          Row({ space: 6 }) {
+            Button(`T${this.activeTabId}`, { type: ButtonType.Normal, stateEffect: false })
+              .height(32)
+              .padding({ left: 9, right: 9 })
+              .fontSize(11)
+              .fontFamily('monospace')
+              .fontWeight(FontWeight.Medium)
+              .backgroundColor(this.showConnectBar ? '#89B4FA' : '#1E2133')
+              .fontColor(this.showConnectBar ? '#0E1018' : '#89B4FA')
+              .border({ width: 1, color: this.showConnectBar ? '#89B4FA' : '#2E334B', radius: 10 })
+              .onClick(() => {
+                this.showConnectBar = !this.showConnectBar;
+                if (this.showConnectBar) {
+                  this.hideKeyboard();
+                }
+              })
 
-          Button('KB', { type: ButtonType.Normal, stateEffect: false })
-            .height(30)
-            .padding({ left: 8, right: 8 })
-            .fontSize(11)
-            .fontFamily('monospace')
-            .fontWeight(FontWeight.Medium)
-            .backgroundColor(this.keyboardVisible ? '#A6E3A1' : '#242536')
-            .fontColor(this.keyboardVisible ? '#11111B' : '#A6E3A1')
-            .borderRadius(9)
-            .onClick(() => this.toggleKeyboard())
+            Button('KB', { type: ButtonType.Normal, stateEffect: false })
+              .height(32)
+              .padding({ left: 9, right: 9 })
+              .fontSize(11)
+              .fontFamily('monospace')
+              .fontWeight(FontWeight.Medium)
+              .backgroundColor(this.keyboardVisible ? '#A6E3A1' : '#1E2133')
+              .fontColor(this.keyboardVisible ? '#0E1018' : '#A6E3A1')
+              .border({ width: 1, color: this.keyboardVisible ? '#A6E3A1' : '#2E334B', radius: 10 })
+              .onClick(() => this.toggleKeyboard())
 
-          Button(KeyboardPresets.sceneBadge(this.keyboardScene), { type: ButtonType.Normal, stateEffect: false })
-            .height(30)
-            .padding({ left: 7, right: 7 })
-            .fontSize(10)
-            .fontFamily('monospace')
-            .fontWeight(FontWeight.Medium)
-            .backgroundColor(this.keyboardScene === 'shell' ? '#242536' : KeyboardPresets.sceneAccent(this.keyboardScene))
-            .fontColor(this.keyboardScene === 'shell' ? '#89B4FA' : '#11111B')
-            .borderRadius(9)
-            .onClick(() => {
-              this.keyboardScene = KeyboardPresets.nextScene(this.keyboardScene);
-              this.showToast(KeyboardPresets.sceneTitle(this.keyboardScene, this.nvimPreset));
-            })
+            Button('✎', { type: ButtonType.Normal, stateEffect: false })
+              .height(32)
+              .width(32)
+              .padding(0)
+              .fontSize(13)
+              .backgroundColor(this.showCommandEditor ? '#94E2D5' : '#1E2133')
+              .fontColor(this.showCommandEditor ? '#0E1018' : '#94E2D5')
+              .border({ width: 1, color: this.showCommandEditor ? '#94E2D5' : '#2E334B', radius: 10 })
+              .onClick(() => {
+                if (this.showCommandEditor) {
+                  this.showCommandEditor = false;
+                } else {
+                  this.openCommandEditor();
+                }
+              })
 
-          Button('⊹', { type: ButtonType.Normal, stateEffect: false })
-            .height(30)
-            .width(30)
-            .padding(0)
-            .fontSize(13)
-            .backgroundColor(this.showTrackpad ? '#94E2D5' : '#242536')
-            .fontColor(this.showTrackpad ? '#11111B' : '#94E2D5')
-            .borderRadius(9)
-            .onClick(() => {
-              this.showTrackpad = !this.showTrackpad;
-            })
+            Button('⌘', { type: ButtonType.Normal, stateEffect: false })
+              .height(32)
+              .width(32)
+              .padding(0)
+              .fontSize(13)
+              .fontWeight(FontWeight.Bold)
+              .backgroundColor(this.showCommandPalette ? '#B4BEFE' : '#1E2133')
+              .fontColor(this.showCommandPalette ? '#0E1018' : '#B4BEFE')
+              .border({ width: 1, color: this.showCommandPalette ? '#B4BEFE' : '#2E334B', radius: 10 })
+              .onClick(() => {
+                this.showCommandPalette = !this.showCommandPalette;
+                if (this.showCommandPalette) {
+                  this.showConnectBar = false;
+                  this.showCommandEditor = false;
+                  this.hideKeyboard();
+                }
+              })
 
-          Button('✎', { type: ButtonType.Normal, stateEffect: false })
-            .height(30)
-            .width(30)
-            .padding(0)
-            .fontSize(13)
-            .backgroundColor(this.showCommandEditor ? '#94E2D5' : '#242536')
-            .fontColor(this.showCommandEditor ? '#11111B' : '#94E2D5')
-            .borderRadius(9)
-            .onClick(() => {
-              if (this.showCommandEditor) {
-                this.showCommandEditor = false;
-              } else {
-                this.openCommandEditor();
-              }
-            })
+            // Clean hairline divider between core tools and scrollable terminal keycaps
+            Row()
+              .width(1)
+              .height(18)
+              .backgroundColor('#2E334B')
 
-          Button('🔍', { type: ButtonType.Normal, stateEffect: false })
-            .height(30)
-            .width(30)
-            .padding(0)
-            .fontSize(12)
-            .backgroundColor(this.searchBarVisible ? '#F9E2AF' : '#242536')
-            .fontColor(this.searchBarVisible ? '#11111B' : '#F9E2AF')
-            .borderRadius(9)
-            .onClick(() => {
-              if (this.searchBarVisible) {
-                this.dismissSearchBar();
-              } else {
-                this.showConnectBar = false;
-                this.showCommandEditor = false;
-                this.showCommandPalette = false;
-                this.hideKeyboard();
-                this.searchBarVisible = true;
-              }
-            })
+            Scroll() {
+              Row({ space: 6 }) {
+                Button(KeyboardPresets.sceneBadge(this.keyboardScene), { type: ButtonType.Normal, stateEffect: false })
+                  .height(32)
+                  .padding({ left: 9, right: 9 })
+                  .fontSize(10)
+                  .fontFamily('monospace')
+                  .fontWeight(FontWeight.Medium)
+                  .backgroundColor(this.keyboardScene === 'shell' ? '#1E2133' : KeyboardPresets.sceneAccent(this.keyboardScene))
+                  .fontColor(this.keyboardScene === 'shell' ? '#9CC2FF' : '#0E1018')
+                  .border({ width: 1, color: this.keyboardScene === 'shell' ? '#2E334B' : KeyboardPresets.sceneAccent(this.keyboardScene), radius: 10 })
+                  .onClick(() => {
+                    this.keyboardScene = KeyboardPresets.nextScene(this.keyboardScene);
+                    this.showToast(KeyboardPresets.sceneTitle(this.keyboardScene, this.nvimPreset));
+                  })
 
-          Button('⚡', { type: ButtonType.Normal, stateEffect: false })
-            .height(30)
-            .width(30)
-            .padding(0)
-            .fontSize(12)
-            .backgroundColor(this.showCommandPalette ? '#FAB387' : '#242536')
-            .fontColor(this.showCommandPalette ? '#11111B' : '#FAB387')
-            .borderRadius(9)
-            .onClick(() => {
-              this.showCommandPalette = !this.showCommandPalette;
-              if (this.showCommandPalette) {
-                this.showConnectBar = false;
-                this.showCommandEditor = false;
-                this.hideKeyboard();
-              }
-            })
+                PasteButton({ icon: PasteIconStyle.LINES, buttonType: ButtonType.Normal })
+                  .height(32)
+                  .padding({ left: 8, right: 8 })
+                  .backgroundColor('#1E2133')
+                  .iconColor('#F9E2AF')
+                  .iconSize(13)
+                  .borderWidth(1)
+                  .borderColor('#2E334B')
+                  .borderRadius(10)
+                  .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+                    if (result === PasteButtonOnClickResult.SUCCESS) {
+                      this.pasteFromClipboard();
+                    }
+                  })
 
-          PasteButton({ icon: PasteIconStyle.LINES, buttonType: ButtonType.Normal })
-            .height(30)
-            .padding({ left: 7, right: 7 })
-            .backgroundColor('#242536')
-            .iconColor('#F9E2AF')
-            .iconSize(14)
-            .borderRadius(9)
-            .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
-              if (result === PasteButtonOnClickResult.SUCCESS) {
-                this.pasteFromClipboard();
-              }
-            })
-
-          Scroll() {
-            Row({ space: 5 }) {
-              ForEach(
-                KeyboardPresets.keysForScene(
-                  this.keyboardScene,
-                  this.nvimPreset,
-                  this.nvimLeader,
-                  this.kittyKeyboard
-                ),
-                (k: VirtualKey) => {
-                  Button(k.modifier === 'ctrl' ? this.ctrlButtonLabel() : k.label, { type: ButtonType.Normal, stateEffect: false })
-                    .height(30)
-                    .padding({ left: 9, right: 9 })
-                    .fontSize(11)
-                    .fontFamily('monospace')
-                    .fontWeight(FontWeight.Medium)
-                    .backgroundColor(
-                      k.modifier === 'ctrl' && this.ctrlMode === 'locked'
-                        ? '#FAB387'
-                        : ((k.modifier === 'ctrl' && this.ctrlMode === 'oneshot') || (k.modifier === 'alt' && this.altActive)
-                            ? '#89B4FA'
-                            : (this.keyboardScene === 'vim' ? '#26223A' :
-                              (this.keyboardScene === 'ai' ? '#2B221E' :
-                              (this.keyboardScene === 'code' ? '#1E2C25' : '#242536'))))
-                    )
-                    .fontColor(
-                      (k.modifier === 'ctrl' && this.ctrlMode !== 'off') || (k.modifier === 'alt' && this.altActive)
-                        ? '#11111B'
-                        : (this.keyboardScene === 'vim' ? '#E2D4FA' :
-                          (this.keyboardScene === 'ai' ? '#FCE2CC' :
-                          (this.keyboardScene === 'code' ? '#C9F2D4' : '#CDD6F4')))
-                    )
-                    .borderRadius(9)
-                    .onTouch((ev: TouchEvent) => {
-                      if (!k.repeatable || !k.bytes) {
-                        return;
-                      }
-                      if (ev.type === TouchType.Down) {
-                        this.startKeyRepeat(k.bytes);
-                      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-                        this.stopKeyRepeat();
-                      } else if (ev.type === TouchType.Move) {
-                        const t = ev.touches && ev.touches.length > 0 ? ev.touches[0] : undefined;
-                        if (t && (t.x < -8 || t.y < -8 || t.x > 58 || t.y > 46)) {
-                          this.stopKeyRepeat();
+                ForEach(
+                  KeyboardPresets.keysForScene(
+                    this.keyboardScene,
+                    this.nvimPreset,
+                    this.nvimLeader,
+                    this.kittyKeyboard
+                  ),
+                  (k: VirtualKey) => {
+                    Button(k.modifier === 'ctrl' ? this.ctrlButtonLabel() : k.label, { type: ButtonType.Normal, stateEffect: false })
+                      .height(32)
+                      .padding({ left: 10, right: 10 })
+                      .fontSize(11)
+                      .fontFamily('monospace')
+                      .fontWeight(FontWeight.Medium)
+                      .backgroundColor(
+                        k.modifier === 'ctrl' && this.ctrlMode === 'locked'
+                          ? '#FAB387'
+                          : ((k.modifier === 'ctrl' && this.ctrlMode === 'oneshot') || (k.modifier === 'alt' && this.altActive)
+                              ? '#89B4FA'
+                              : (this.keyboardScene === 'vim' ? '#242038' :
+                                (this.keyboardScene === 'ai' ? '#29201D' :
+                                (this.keyboardScene === 'code' ? '#1B2923' : '#1E2133'))))
+                      )
+                      .fontColor(
+                        (k.modifier === 'ctrl' && this.ctrlMode !== 'off') || (k.modifier === 'alt' && this.altActive)
+                          ? '#0E1018'
+                          : (this.keyboardScene === 'vim' ? '#E2D4FA' :
+                            (this.keyboardScene === 'ai' ? '#FCE2CC' :
+                            (this.keyboardScene === 'code' ? '#C9F2D4' : '#DCE3F8')))
+                      )
+                      .border({ width: 1, color: '#2B3047', radius: 10 })
+                      .onTouch((ev: TouchEvent) => {
+                        if (!k.repeatable || !k.bytes) {
+                          return;
                         }
-                      }
-                    })
-                    .gesture(
-                      LongPressGesture({ repeat: false, duration: 500 })
-                        .onAction(() => {
-                          if (k.modifier === 'ctrl') {
-                            this.showToast('单击 Ctrl：单次生效 · 双击：持续锁定');
+                        if (ev.type === TouchType.Down) {
+                          this.startKeyRepeat(k.bytes);
+                        } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                          this.stopKeyRepeat();
+                        } else if (ev.type === TouchType.Move) {
+                          const t = ev.touches && ev.touches.length > 0 ? ev.touches[0] : undefined;
+                          if (t && (t.x < -8 || t.y < -8 || t.x > 58 || t.y > 46)) {
+                            this.stopKeyRepeat();
                           }
-                        })
-                    )
-                    .onClick(() => this.onVirtualKeyClick(k))
-                },
-                (k: VirtualKey) => `${this.keyboardScene}_${this.nvimPreset}_${k.label}_${k.modifier === 'ctrl' ? this.ctrlMode : ''}`
-              )
+                        }
+                      })
+                      .gesture(
+                        LongPressGesture({ repeat: false, duration: 500 })
+                          .onAction(() => {
+                            if (k.modifier === 'ctrl') {
+                              this.showToast('单击 Ctrl：单次生效 · 双击：持续锁定');
+                            }
+                          })
+                      )
+                      .onClick(() => this.onVirtualKeyClick(k))
+                  },
+                  (k: VirtualKey) => `${this.keyboardScene}_${this.nvimPreset}_${k.label}_${k.modifier === 'ctrl' ? this.ctrlMode : ''}`
+                )
+              }
+              .padding({ left: 2, right: 4 })
             }
-            .padding({ left: 2, right: 4 })
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .layoutWeight(1)
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .layoutWeight(1)
 
-          Button('▾', { type: ButtonType.Normal, stateEffect: false })
-            .height(30)
-            .width(28)
-            .padding(0)
-            .fontSize(13)
-            .backgroundColor('#242536')
-            .fontColor('#9399B2')
-            .borderRadius(9)
+            Button('▾', { type: ButtonType.Normal, stateEffect: false })
+              .height(32)
+              .width(28)
+              .padding(0)
+              .fontSize(12)
+              .backgroundColor('#1E2133')
+              .fontColor('#8A93B0')
+              .border({ width: 1, color: '#2B3047', radius: 10 })
+              .onClick(() => {
+                this.dockExpanded = false;
+              })
+          }
+          .width(this.layoutMetrics().dockWidthPercent)
+          .constraintSize({ maxWidth: this.layoutMetrics().dockMaxWidthVp })
+          .height(46)
+          .padding({ left: 8, right: 8 })
+          .position({ x: '50%', y: '100%' })
+          .markAnchor({ x: '50%', y: 46 + this.dockBottomMarginVp() })
+          .animation({ duration: 160, curve: Curve.EaseOut })
+          .backgroundColor('#EB131520')
+          .border({ width: 1, color: '#343952', radius: 18 })
+          .shadow({ radius: 24, color: '#99000000', offsetX: 0, offsetY: 8 })
+        } else {
+          Button('⌘', { type: ButtonType.Normal, stateEffect: false })
+            .width(42)
+            .height(36)
+            .fontSize(15)
+            .fontColor('#DCE3F8')
+            .backgroundColor('#D9131520')
+            .border({ width: 1, color: '#343952', radius: 13 })
+            .shadow({ radius: 16, color: '#77000000', offsetX: 0, offsetY: 5 })
+            .position({ x: '100%', y: '100%' })
+            .markAnchor({ x: 58, y: 36 + this.dockBottomMarginVp() })
+            .animation({ duration: 160, curve: Curve.EaseOut })
             .onClick(() => {
-              this.dockExpanded = false;
+              this.dockExpanded = true;
             })
         }
-        .width(this.layoutMetrics().dockWidthPercent)
-        .constraintSize({ maxWidth: this.layoutMetrics().dockMaxWidthVp })
-        .height(42)
-        .padding({ left: 7, right: 7 })
-        .position({ x: '50%', y: '100%' })
-        .markAnchor({ x: '50%', y: 42 + this.dockBottomMarginVp() })
-        .animation({ duration: 160, curve: Curve.EaseOut })
-        .backgroundColor('#E6181825')
-        .border({ width: 1, color: '#45475A', radius: 15 })
-        .shadow({ radius: 18, color: '#80000000', offsetX: 0, offsetY: 6 })
-      } else {
-        Button('⌘', { type: ButtonType.Normal })
-          .width(40)
-          .height(34)
-          .fontSize(15)
-          .fontColor('#CDD6F4')
-          .backgroundColor('#CC181825')
-          .border({ width: 1, color: '#45475A', radius: 12 })
-          .shadow({ radius: 12, color: '#66000000', offsetX: 0, offsetY: 4 })
-          .position({ x: '100%', y: '100%' })
-          .markAnchor({ x: 58, y: 34 + this.dockBottomMarginVp() })
-          .animation({ duration: 160, curve: Curve.EaseOut })
-          .onClick(() => {
-            this.dockExpanded = true;
-          })
       }
 
       // Floating Frosted Control Sheet: Cleanly zoned Workspace + Segmented Tabs + Content
@@ -3979,11 +3976,11 @@ struct Index {
           maxWidth: this.layoutMetrics().drawerMaxWidthVp,
           maxHeight: this.isLandscape ? Math.max(210, this.canvasHeightVp - 84) : Math.max(380, this.canvasHeightVp - 108)
         })
-        .margin({ top: this.isLandscape ? 10 : 14 })
-        .padding(this.isLandscape ? 11 : 14)
-        .backgroundColor('#F513141F')
-        .border({ width: 1, color: '#2D3045', radius: 18 })
-        .shadow({ radius: 28, color: '#99000000', offsetX: 0, offsetY: 10 })
+        .margin({ top: this.isLandscape ? 12 : 18 })
+        .padding(this.isLandscape ? 13 : 15)
+        .backgroundColor('#F7131522')
+        .border({ width: 1, color: '#30354D', radius: 18 })
+        .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
       }
 
       // First-Launch Onboarding & Beginner FAQ Guide (Sprint 2B)

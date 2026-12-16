@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-16 · 真机实测 UI 深度打磨与 4 项关键体验修复（资源 ID 错位根治 + 陀螺仪真全向旋转 + 底部栏大幅减负 + Obsidian Glass 视觉统一）
+
+### 真机首测反馈即时修复与界面美化
+- **使用技术与根因修复**：
+  1. **彻底修复多行编辑框文字错乱（`CommandEditor` 按钮文案错位）**：定位根因为增量构建时 `hvigor` 缓存的旧 `.abc` 与新增字符串后的 `resources.index` ID 偏移（导致 `撤销`/`清空`/`仅填入`/`发送` 串行显示为 `改为当前`/`输入草稿隐私策略`/`重做`）；执行 `hvigorw.bat clean` 全量清空重建资源索引与 ArkTS 字节码，所有 `$r('app.string.*')` 映射 100% 精准归位；
+  2. **修复陀螺仪物理旋转无感应**（`module.json5`、`EntryAbility.ets`、`pages/Index.ets`）：原配置 `auto_rotation_restricted` / `AUTO_ROTATION_RESTRICTED` 在手机系统“方向锁定”开启时会被系统拦截；升级为硬件传感器直驱 **`auto_rotation` / `window.Orientation.AUTO_ROTATION`**（横屏模式升级为 `AUTO_ROTATION_LANDSCAPE` 支持左右 180° 翻转），并在 `onForeground()` 恢复前台时主动重申策略，旋转手机即刻流畅响应；
+  3. **底部悬浮工具栏大幅减负瘦身**（`pages/Index.ets`、`CommandPalette.ets`）：左侧固定区由 8 个拥挤图标精简为 **4 个核心胶囊（`T1` / `KB` / `✎` / `⌘`）** + 纤细竖分割线，将场景切换与粘贴移入右侧舒展滚动键轨，把 `⌕ 搜索 / ⊹ 触控板 / ◎ 状态 / Aa 字体` 置顶为 `⌘` 命令面板首行 4 颗快达胶囊，同时任意弹窗打开时自动隐去底栏，彻底消除底部遮挡与视觉拥挤；
+  4. **统一 Obsidian Glass 深邃玻璃视觉语言**（`CommandEditor.ets`、`CommandPalette.ets`、`FontTestModal.ets`、`DiagnosticsModal.ets`、`ServerMonitorModal.ets`、`Index.ets`）：去除刺眼的高饱和彩色边框（如 `#89B4FA` 1.5px 粗框）与杂乱系统 Emoji，全站统一深曜石底色（`#F7131522`）、细腻 1px 描边（`#30354D`）、柔和深投影、内凹磨砂输入框（`#0B0D15`）与克制高对比主次按钮层级。
+- **验证与实装**：全量 `hvigor clean` + `assembleHap` 零报错编译通过并已实装至 nova 12 Pro 真机。
+
 ## 2026-12-16 · Sprint 4E 落地并真机装包（多形态适配、字体对齐/缺字基准测试、GPU 实时诊断与 T01–T18 预发布验收 · 暂不发 Release）
 
 ### Sprint 4E — 折叠屏/平板响应布局、字体对齐与挖孔边距校准、窗格交换 & 实时 GPU 诊断
