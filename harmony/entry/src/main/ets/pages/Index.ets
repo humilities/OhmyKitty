@@ -23,6 +23,7 @@ import { CtrlMode, InputRouter } from '../services/InputRouter';
 import { DraftStorageMode, DraftStore } from '../services/DraftStore';
 import { AiAlertItem, AiAlertKind, AiNotifier } from '../services/AiNotifier';
 import { KeyboardPresets, KeyboardScene, VirtualKey } from '../services/KeyboardPresets';
+import { DeviceLayout, ResponsiveLayoutMetrics } from '../services/DeviceLayout';
 import { PastePreview } from '../components/input/PastePreview';
 import { CommandEditor, EditorInputMode } from '../components/input/CommandEditor';
 import { CursorTrackpad } from '../components/input/CursorTrackpad';
@@ -40,6 +41,8 @@ import { CommandPalette, PaletteAction } from '../components/session/CommandPale
 import { PortForwardPanel } from '../components/session/PortForwardPanel';
 import { ServerMonitorModal } from '../components/session/ServerMonitorModal';
 import { SnippetsPanel } from '../components/session/SnippetsPanel';
+import { FontTestModal } from '../components/session/FontTestModal';
+import { DiagnosticsModal } from '../components/session/DiagnosticsModal';
 import { FileBrowser } from '../components/sftp/FileBrowser';
 import { FileEditor, SftpDocKind } from '../components/sftp/FileEditor';
 import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
@@ -290,6 +293,10 @@ struct Index {
   @State pendingEntityTarget: DetectedTargetResponse | null = null;
   @State lastSelectedText: string = '';
   @State showServerMonitor: boolean = false;
+  @State showFontTestModal: boolean = false;
+  @State showDiagnosticsModal: boolean = false;
+  @State safeTopPx: number = 0;
+  @State safeSidePx: number = 0;
   @State showFilteredLogs: boolean = false;
   @State filteredLogLines: string[] = [];
   @State filteredLogQuery: string = '';
@@ -368,6 +375,11 @@ struct Index {
         this.appLanguage = this.hostStore.getAppLanguage();
         this.nvimPreset = this.hostStore.getNvimPreset();
         this.nvimLeader = this.hostStore.getNvimLeader();
+        this.safeTopPx = this.hostStore.getSafePadTopPx();
+        this.safeSidePx = this.hostStore.getSafePadSidePx();
+        if (this.safeTopPx > 0 || this.safeSidePx > 0) {
+          ohmykitty.setSafePadding(this.safeTopPx, this.safeSidePx, this.safeSidePx);
+        }
         this.draftStore = new DraftStore(ctx, this.draftMode);
         this.workspaceStore = new WorkspaceStore(ctx);
         const savedWs = this.workspaceStore.load();
@@ -1303,6 +1315,29 @@ struct Index {
     this.showServerMonitor = true;
   }
 
+  private layoutMetrics(): ResponsiveLayoutMetrics {
+    return DeviceLayout.metricsFor(this.canvasWidthVp, this.canvasHeightVp);
+  }
+
+  private applySafePadding(topPx: number, sidePx: number): void {
+    this.safeTopPx = topPx;
+    this.safeSidePx = sidePx;
+    ohmykitty.setSafePadding(topPx, sidePx, sidePx);
+    if (this.hostStore) {
+      this.hostStore.setSafePadding(topPx, sidePx);
+    }
+    this.showToast(`安全边距：顶 ${topPx}px · 左右 ${sidePx}px`);
+  }
+
+  private swapActiveSplitPanes(): void {
+    if (ohmykitty.swapSplitPanes()) {
+      this.activePaneIdx = ohmykitty.activePaneIndex();
+      this.showToast('已交换分屏窗格位置');
+    } else {
+      this.showToast('请先开启分屏后再交换窗格');
+    }
+  }
+
   private prettyJson(raw: string): string {
     try {
       return JSON.stringify(JSON.parse(raw), null, 2);
@@ -1778,6 +1813,19 @@ struct Index {
         break;
       case 'open_server_monitor':
         this.openServerMonitor();
+        break;
+      case 'open_font_test':
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showFontTestModal = true;
+        break;
+      case 'open_diagnostics':
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showDiagnosticsModal = true;
+        break;
+      case 'swap_split_panes':
+        this.swapActiveSplitPanes();
         break;
       case 'open_editor':
         this.openCommandEditor('', 'prompt');
@@ -2952,8 +3000,8 @@ struct Index {
               this.dockExpanded = false;
             })
         }
-        .width('90%')
-        .constraintSize({ maxWidth: 680 })
+        .width(this.layoutMetrics().dockWidthPercent)
+        .constraintSize({ maxWidth: this.layoutMetrics().dockMaxWidthVp })
         .height(42)
         .padding({ left: 7, right: 7 })
         .position({ x: '50%', y: '100%' })
@@ -3144,6 +3192,17 @@ struct Index {
                 })
 
               if (this.splitMode !== 'none') {
+                Button('⇄ 交换', { type: ButtonType.Normal, stateEffect: false })
+                  .height(22)
+                  .padding({ left: 7, right: 7 })
+                  .fontSize(10)
+                  .fontColor('#94E2D5')
+                  .backgroundColor('#18292E')
+                  .border({ width: 1, color: '#2F555D', radius: 6 })
+                  .onClick(() => {
+                    this.swapActiveSplitPanes();
+                  })
+
                 Button(this.broadcastActive ? '广播 ON' : '广播', { type: ButtonType.Normal, stateEffect: false })
                   .height(22)
                   .padding({ left: 7, right: 7 })
@@ -3872,6 +3931,37 @@ struct Index {
                     })
                 }
                 .width('100%')
+                Row({ space: 6 }) {
+                  Button('字体对齐与边距', { type: ButtonType.Normal, stateEffect: false })
+                    .layoutWeight(1)
+                    .height(28)
+                    .fontSize(10)
+                    .fontColor('#CBA6F7')
+                    .backgroundColor('#242038')
+                    .border({ width: 1, color: '#453C5C', radius: 7 })
+                    .onClick(() => {
+                      this.showConnectBar = false;
+                      this.showFontTestModal = true;
+                    })
+                  Button('GPU 诊断与自检', { type: ButtonType.Normal, stateEffect: false })
+                    .layoutWeight(1)
+                    .height(28)
+                    .fontSize(10)
+                    .fontColor('#94E2D5')
+                    .backgroundColor('#18292E')
+                    .border({ width: 1, color: '#2F555D', radius: 7 })
+                    .onClick(() => {
+                      this.showConnectBar = false;
+                      this.showDiagnosticsModal = true;
+                    })
+                }
+                .width('100%')
+
+                Text(`当前设备形态：${this.layoutMetrics().label} (${Math.round(this.canvasWidthVp)}×${Math.round(this.canvasHeightVp)} vp)`)
+                  .fontColor('#6C7086')
+                  .fontSize(9)
+                  .fontFamily('monospace')
+                  .width('100%')
               }
               .width('100%')
               .padding(10)
@@ -3884,9 +3974,9 @@ struct Index {
         }
         .scrollable(ScrollDirection.Vertical)
         .scrollBar(BarState.Off)
-        .width(this.isLandscape ? '74%' : '92%')
+        .width(this.layoutMetrics().drawerWidthPercent)
         .constraintSize({
-          maxWidth: this.isLandscape ? 540 : 500,
+          maxWidth: this.layoutMetrics().drawerMaxWidthVp,
           maxHeight: this.isLandscape ? Math.max(210, this.canvasHeightVp - 84) : Math.max(380, this.canvasHeightVp - 108)
         })
         .margin({ top: this.isLandscape ? 10 : 14 })
@@ -4083,6 +4173,46 @@ struct Index {
           }
         })
           .margin({ top: this.isLandscape ? 16 : 64 })
+      }
+
+      // Font Alignment, Missing-Glyph & Safe Padding Calibration Modal (Sprint 4E)
+      if (this.showFontTestModal) {
+        FontTestModal({
+          fontSizePx: this.fontSizePx,
+          safeTopPx: this.safeTopPx,
+          safeSidePx: this.safeSidePx,
+          formFactorLabel: this.layoutMetrics().label,
+          isLandscape: this.isLandscape,
+          onChangeFontSize: (nextPx: number) => {
+            this.fontSizePx = nextPx;
+            ohmykitty.setFontSize(nextPx);
+          },
+          onFit80Cols: () => this.fitPortrait80Cols(),
+          onChangeSafePadding: (topPx: number, sidePx: number) => this.applySafePadding(topPx, sidePx),
+          onRunTerminalBenchmark: () => {
+            this.showFontTestModal = false;
+            this.showToast('已渲染字体对齐与真彩色测试图');
+          },
+          onClose: () => {
+            this.showFontTestModal = false;
+          }
+        })
+          .margin({ top: this.isLandscape ? 14 : 60 })
+      }
+
+      // Live GPU Performance Diagnostics & Regression Self-Check Modal (Sprint 4E)
+      if (this.showDiagnosticsModal) {
+        DiagnosticsModal({
+          formFactorLabel: this.layoutMetrics().label,
+          isLandscape: this.isLandscape,
+          onCopyReport: (reportText: string) => {
+            this.copyTextToClipboard(reportText, '已复制真机诊断报告');
+          },
+          onClose: () => {
+            this.showDiagnosticsModal = false;
+          }
+        })
+          .margin({ top: this.isLandscape ? 14 : 60 })
       }
 
       // Scrollback Filtered Log Lines Modal (Sprint 4D)

@@ -76,6 +76,9 @@ export declare function getActiveGridSize(): string
 /** Read the active pane's independent search state (used when switching tabs/panes). */
 export declare function getPaneSearchState(): string
 
+/** Return live OpenGL ES frame-time & terminal engine diagnostics JSON (Sprint 4E). */
+export declare function getPerfStats(): string
+
 /** Inspect remote `git status` + unified `git diff` in `cwd` (or current active pane OSC 7 cwd). */
 export declare function gitInspectDiff(cwd?: string | undefined | null): string
 
@@ -100,6 +103,9 @@ export declare function respondHostKey(trusted: boolean): void
 
 /** Exit offline-hold state after disconnect and cleanly return the active pane to local shell. */
 export declare function returnToLocal(): void
+
+/** Render an ANSI font alignment, CJK 2:1 grid, Nerd Font & TrueColor test sheet into active pane (Sprint 4E). */
+export declare function runFontBenchmark(): void
 
 /** Compile and execute an OMK-IR script directly from ArkTS UI or automation. */
 export declare function runOmkScript(source: string): string
@@ -160,6 +166,9 @@ export declare function setFontSize(sizePx: number): void
 /** Mark whether the active pane is connected to a Production (`prod`) host (auto-excluded from Broadcast). */
 export declare function setPaneProd(isProd: boolean): void
 
+/** Configure custom safe-area terminal viewport padding in physical pixels (Sprint 4E). */
+export declare function setSafePadding(topPx: number, leftPx: number, rightPx: number): void
+
 /** Adjust active split pane ratio (`0.2`..=`0.8`, default `0.5`). */
 export declare function setSplitRatio(ratio: number): void
 
@@ -199,6 +208,9 @@ export declare function startSelection(xPx: number, yPx: number): boolean
 
 /** Stop an active local port forwarding tunnel by its `id`. */
 export declare function stopLocalForward(id: number): boolean
+
+/** Swap split panes 0 and 1 in the active tab (Sprint 4E). */
+export declare function swapSplitPanes(): boolean
 
 export declare function switchTab(tabId: number): void
 

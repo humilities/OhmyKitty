@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-12-16 · Sprint 4E 落地并真机装包（多形态适配、字体对齐/缺字基准测试、GPU 实时诊断与 T01–T18 预发布验收 · 暂不发 Release）
+
+### Sprint 4E — 折叠屏/平板响应布局、字体对齐与挖孔边距校准、窗格交换 & 实时 GPU 诊断
+- **使用技术**：
+  - **Rust 渲染器安全边距、窗格交换、字体基准图与 GPU 帧耗时遥测**（`crates/ohmykitty-ohos/src/lib.rs`）：
+    - 在 `TabSession` 统一引入 `safe_top / safe_left / safe_right` 物理像素安全边距（`setSafePadding` NAPI），`pane_rects`、`update_all_grids` 与触摸 `hit_test_pane` 全链路同步生效，彻底解决横屏前摄挖孔/曲面屏边缘遮字；
+    - 新增 `swapSplitPanes` NAPI（一键互换左右/上下两块分屏窗格并保持各自会话与焦点）；
+    - 新增 `runFontBenchmark` NAPI，直接向活跃窗格输出 **10/8/8/8 精确等宽标尺**（2:1 中英对齐、Box-Drawing 表格边框、Starship/LazyVim Nerd Font 图标、Emoji 宽字符、粗体/斜体/下划线/反显与 24-bit TrueColor 渐变条），离线可用且不污染远端 Shell；
+    - 在 OpenGL ES 3.0 渲染循环采集真实逐帧耗时（`frameCount / lastFrameMs / avgFrameMs / maxFrameMs`），暴露 `getPerfStats` NAPI；
+  - **多形态自适应布局引擎**（`services/DeviceLayout.ets`、`model/HostStore.ets`、`pages/Index.ets`）：自动识别 `手机竖屏 / 手机横屏 / 折叠屏展开 / MatePad 大屏多窗` 四类形态并动态调整抽屉与悬浮工具栏宽幅比例，持久化保存用户自定义安全边距；工作区栏新增 **`⇄ 交换`** 分屏按钮；
+  - **字体对齐校准面板 & GPU 性能诊断面板**（`components/session/FontTestModal.ets`、`components/session/DiagnosticsModal.ets`、`CommandPalette.ets`）：支持实时调字号/80列适配/顶左右边距、一键渲染对齐测试图、查看实时 GPU 帧耗时与 120Hz 预算着色、勾选真机回归项并一键复制诊断报告；
+  - **发布前回归验证报告**（`docs/PERF_AND_REGRESSION_REPORT.md`）：完整沉淀实测包体数据（Release `.so` `9.39 MB` / 签名 `.hap` `11.49 MB` / Rust `13,644` 行 + ArkTS `12,592` 行）与 T01–T18 真机回归验证矩阵；按用户要求**暂不创建 GitHub Release**，先在真机充分体验与微调后再发 v1.0.0。
+- **验证与实装**：全库 `cargo test` **28/28 全部通过**，Release `arm64-v8a` `.so`（`9.39 MB`）与签名 HAP（`11.49 MB`）零报错构建通过，已通过 `hdc install -r` 实装到 Huawei nova 12 Pro（`ADA-AL00` · `OpenHarmony-7.0.0.111`）。
+
 ## 2026-12-16 · Sprint 4D 落地并真机装包（智能交互与深度运维包：ProxyJump `-J` + 服务器状态监控 + 参数化 Snippets + 扩展实体识别 + 日志过滤跳错 + `~/.ssh/config` 导入）
 
 ### Sprint 4D — 智能交互升级、跳板机与深度运维闭环

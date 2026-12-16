@@ -229,6 +229,14 @@ enum EngineMsg {
         command: String,
         reply: Sender<Result<ExecOutput, String>>,
     },
+    SwapSplitPanes(Sender<bool>),
+    SetSafePadding {
+        top_px: u32,
+        left_px: u32,
+        right_px: u32,
+    },
+    RunFontBenchmark,
+    GetPerfStats(Sender<String>),
 }
 
 static ENGINE_TX: OnceLock<Sender<EngineMsg>> = OnceLock::new();
@@ -1538,6 +1546,9 @@ struct TabSession {
     broadcast: bool,
     panes: Vec<PaneState>,
     active_pane: usize,
+    safe_top: u32,
+    safe_left: u32,
+    safe_right: u32,
 }
 
 impl TabSession {
@@ -1549,66 +1560,74 @@ impl TabSession {
             broadcast: false,
             panes: vec![PaneState::new(id, cols, rows, theme, custom_conf)],
             active_pane: 0,
+            safe_top: 0,
+            safe_left: 0,
+            safe_right: 0,
         }
     }
 
     fn pane_rects(&self, vw: u32, vh: u32) -> Vec<PaneRect> {
+        let ox = self.safe_left.min(vw / 4);
+        let oy = self.safe_top.min(vh / 4);
+        let eff_w = vw.saturating_sub(ox + self.safe_right.min(vw / 4)).max(120);
+        let eff_h = vh.saturating_sub(oy).max(120);
+
         if self.panes.len() <= 1 || self.split_mode == SplitMode::None {
             return vec![PaneRect {
-                x: 0,
-                y: 0,
-                w: vw,
-                h: vh,
+                x: ox,
+                y: oy,
+                w: eff_w,
+                h: eff_h,
             }];
         }
         let gap = 4u32;
         let ratio = self.split_ratio.clamp(0.2, 0.8);
         match self.split_mode {
             SplitMode::Horizontal => {
-                let usable = vh.saturating_sub(gap);
+                let usable = eff_h.saturating_sub(gap);
                 let h1 = ((usable as f32) * ratio).round() as u32;
                 let h1 = h1.clamp(1, usable.saturating_sub(1).max(1));
                 let h2 = usable.saturating_sub(h1);
                 vec![
                     PaneRect {
-                        x: 0,
-                        y: 0,
-                        w: vw,
+                        x: ox,
+                        y: oy,
+                        w: eff_w,
                         h: h1.max(1),
                     },
                     PaneRect {
-                        x: 0,
-                        y: h1 + gap,
-                        w: vw,
+                        x: ox,
+                        y: oy + h1 + gap,
+                        w: eff_w,
                         h: h2.max(1),
                     },
                 ]
             }
             SplitMode::Vertical => {
-                let usable = vw.saturating_sub(gap);
+                let usable = eff_w.saturating_sub(gap);
                 let w1 = ((usable as f32) * ratio).round() as u32;
                 let w1 = w1.clamp(1, usable.saturating_sub(1).max(1));
                 let w2 = usable.saturating_sub(w1);
                 vec![
                     PaneRect {
-                        x: 0,
-                        y: 0,
+                        x: ox,
+                        y: oy,
                         w: w1.max(1),
-                        h: vh,
+                        h: eff_h,
                     },
                     PaneRect {
-                        x: w1 + gap,
-                        y: 0,
+                        x: ox + w1 + gap,
+                        y: oy,
                         w: w2.max(1),
-                        h: vh,
+                        h: eff_h,
                     },
                 ]
             }
             SplitMode::None => vec![PaneRect {
-                x: 0,
-                y: 0,
-                w: vw,
-                h: vh,
+                x: ox,
+                y: oy,
+                w: eff_w,
+                h: eff_h,
             }],
         }
     }
@@ -1805,6 +1824,13 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
     let mut viewport_w: u32 = 1080;
     let mut viewport_h: u32 = 1920;
     let mut bottom_inset_px: u32 = 0;
+    let mut safe_top_px: u32 = 0;
+    let mut safe_left_px: u32 = 0;
+    let mut safe_right_px: u32 = 0;
+    let mut frame_count: u64 = 0;
+    let mut last_frame_us: u64 = 0;
+    let mut total_frame_us: u64 = 0;
+    let mut max_frame_us: u64 = 0;
     let mut needs_redraw = false;
     let mut last_emitted_unread: usize = 0;
     let started_at = std::time::Instant::now();
@@ -2706,6 +2732,9 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 }
                 EngineMsg::CreateTab(new_id) => {
                     let mut tab = TabSession::new(new_id, 54, 24, &active_theme, &custom_conf);
+                    tab.safe_top = safe_top_px;
+                    tab.safe_left = safe_left_px;
+                    tab.safe_right = safe_right_px;
                     tab.update_all_grids(viewport_w, usable_h, &fonts);
                     seed_welcome_banner(&mut tab.panes[0]);
                     tabs.push(tab);
@@ -3100,6 +3129,81 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
+                EngineMsg::SwapSplitPanes(reply) => {
+                    let mut swapped = false;
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        if tab.panes.len() >= 2 && tab.split_mode != SplitMode::None {
+                            tab.panes.swap(0, 1);
+                            tab.active_pane = if tab.active_pane == 0 { 1 } else { 0 };
+                            sync_active_pane(tab.active_pane);
+                            tab.update_all_grids(viewport_w, usable_h, &fonts);
+                            for pane in &mut tab.panes {
+                                pane.refresh_after_resize();
+                            }
+                            needs_redraw = true;
+                            swapped = true;
+                        }
+                    }
+                    let _ = reply.send(swapped);
+                }
+                EngineMsg::SetSafePadding {
+                    top_px,
+                    left_px,
+                    right_px,
+                } => {
+                    safe_top_px = top_px.min(240);
+                    safe_left_px = left_px.min(240);
+                    safe_right_px = right_px.min(240);
+                    for tab in &mut tabs {
+                        tab.safe_top = safe_top_px;
+                        tab.safe_left = safe_left_px;
+                        tab.safe_right = safe_right_px;
+                        tab.update_all_grids(viewport_w, usable_h, &fonts);
+                        for pane in &mut tab.panes {
+                            pane.refresh_after_resize();
+                        }
+                    }
+                    needs_redraw = true;
+                }
+                EngineMsg::RunFontBenchmark => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let pane = tab.active_pane_mut();
+                        let sheet = build_font_alignment_benchmark(pane.last_cols);
+                        pane.engine.scroll_to_bottom();
+                        pane.engine.feed_output(sheet.as_bytes());
+                        needs_redraw = true;
+                    }
+                }
+                EngineMsg::GetPerfStats(reply) => {
+                    let (cols, rows) = tabs
+                        .get(active_idx)
+                        .map(|t| {
+                            let p = t.active_pane_ref();
+                            (p.last_cols, p.last_rows)
+                        })
+                        .unwrap_or((80, 24));
+                    let (font_px, cell_w, cell_h) = fonts
+                        .as_ref()
+                        .map(|f| {
+                            let m = f.metrics();
+                            (m.font_size, m.cell_width, m.cell_height)
+                        })
+                        .unwrap_or((36.0, 21.0, 44.0));
+                    let total_panes: usize = tabs.iter().map(|t| t.panes.len()).sum();
+                    let avg_ms = if frame_count > 0 {
+                        (total_frame_us as f64) / (frame_count as f64) / 1000.0
+                    } else {
+                        0.0
+                    };
+                    let last_ms = (last_frame_us as f64) / 1000.0;
+                    let max_ms = (max_frame_us as f64) / 1000.0;
+                    let json = format!(
+                        "{{\"engineVersion\":\"{ENGINE_VERSION}\",\"frameCount\":{frame_count},\"lastFrameMs\":{last_ms:.2},\"avgFrameMs\":{avg_ms:.2},\"maxFrameMs\":{max_ms:.2},\"viewportW\":{viewport_w},\"viewportH\":{viewport_h},\"cols\":{cols},\"rows\":{rows},\"cellW\":{cell_w:.1},\"cellH\":{cell_h:.1},\"fontPx\":{font_px:.1},\"tabCount\":{},\"paneCount\":{total_panes},\"uptimeSecs\":{}}}",
+                        tabs.len(),
+                        started_at.elapsed().as_secs()
+                    );
+                    let _ = reply.send(json);
+                }
             }
         }
 
@@ -3311,8 +3415,8 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                 let rects = tab.pane_rects(viewport_w, usable_h);
                 let is_split = tab.panes.len() > 1 && tab.split_mode != SplitMode::None;
 
-                // Clear full surface (theme bg below keyboard inset, subtle divider in split gap)
-                if is_split || bottom_inset_px > 0 {
+                // Clear full surface (theme bg below keyboard inset / safe margins, subtle divider in split gap)
+                if is_split || bottom_inset_px > 0 || safe_top_px > 0 || safe_left_px > 0 || safe_right_px > 0 {
                     let bg = if is_split {
                         [0.192, 0.196, 0.267, 1.0]
                     } else {
@@ -3327,6 +3431,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     }
                 }
 
+                let frame_start = std::time::Instant::now();
                 let focused_idx = tab.active_pane;
                 for (idx, (pane, rect)) in tab.panes.iter_mut().zip(rects.iter()).enumerate() {
                     let mut snap = pane.engine.take_snapshot();
@@ -3346,6 +3451,13 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     }
                 }
                 ctx.swap_buffers();
+                let elapsed_us = frame_start.elapsed().as_micros() as u64;
+                frame_count = frame_count.saturating_add(1);
+                last_frame_us = elapsed_us;
+                total_frame_us = total_frame_us.saturating_add(elapsed_us);
+                if elapsed_us > max_frame_us {
+                    max_frame_us = elapsed_us;
+                }
             }
             needs_redraw = false;
         }
@@ -4755,4 +4867,59 @@ pub fn server_inspect_stats() -> String {
         }
         Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
     }
+}
+
+fn build_font_alignment_benchmark(cols: usize) -> String {
+    let mut out = String::from("\r\n\x1b[1;38;2;203;166;247m╭─── OhmyKitty 字体对齐 · 缺字 · 真彩色基准测试 ───╮\x1b[0m\r\n");
+    out.push_str("\x1b[38;2;147;153;178m[1] 2:1 中英等宽网格对齐（上下竖线 │ 应严格垂直对齐）\x1b[0m\r\n");
+    out.push_str("│1234567890│ABCDEFGH│abcdefgh│0O1lI|`~│\r\n");
+    out.push_str("│中文等宽测│全角标点│表格边框│鸿蒙终端│\r\n");
+    out.push_str("│Mix中1英2!│A中B文C!│🚀🔥🐱📁│✓ ✗ ⚡🔍│\r\n");
+    out.push_str("\x1b[38;2;147;153;178m[2] Box-Drawing & Nerd Font / Powerline / LazyVim 图标\x1b[0m\r\n");
+    out.push_str("┌──────┬──────┐  \x1b[38;2;203;166;247m\u{f011b}\x1b[0m Kitty  \x1b[38;2;166;227;161m\u{e0a0}\x1b[0m main  \x1b[38;2;137;180;250m\u{e0b6}pill\u{e0b4}\x1b[0m  \x1b[38;2;249;226;175m\u{f43a}\x1b[0m clock\r\n");
+    out.push_str("│ 单元格 │ 对齐项 │  -> => != === <= >= :: // /* */\r\n");
+    out.push_str("└──────┴──────┘  \x1b[1mBold\x1b[0m \x1b[3mItalic\x1b[0m \x1b[4mUnderline\x1b[0m \x1b[9mStrike\x1b[0m \x1b[7mInverse\x1b[0m\r\n");
+    out.push_str("\x1b[38;2;147;153;178m[3] 24-bit TrueColor 渐变条\x1b[0m\r\n");
+    let bar_len = cols.clamp(24, 48);
+    for i in 0..bar_len {
+        let r = ((i * 255) / bar_len) as u8;
+        let g = (180usize.saturating_sub((i * 120) / bar_len)) as u8;
+        let b = (255usize.saturating_sub((i * 200) / bar_len)) as u8;
+        out.push_str(&format!("\x1b[48;2;{r};{g};{b}m "));
+    }
+    out.push_str("\x1b[0m\r\n\x1b[38;2;166;227;161m╰─── 测试完成 · 如存在缺字或错位请在「字体与边距」微调 ───╯\x1b[0m\r\n");
+    out
+}
+
+/// Swap split panes 0 and 1 in the active tab (Sprint 4E).
+#[napi]
+pub fn swap_split_panes() -> bool {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SwapSplitPanes(tx));
+    rx.recv_timeout(Duration::from_millis(400)).unwrap_or(false)
+}
+
+/// Configure custom safe-area terminal viewport padding in physical pixels (Sprint 4E).
+#[napi]
+pub fn set_safe_padding(top_px: u32, left_px: u32, right_px: u32) {
+    let _ = engine_tx().send(EngineMsg::SetSafePadding {
+        top_px,
+        left_px,
+        right_px,
+    });
+}
+
+/// Render an ANSI font alignment, CJK 2:1 grid, Nerd Font & TrueColor test sheet into active pane (Sprint 4E).
+#[napi]
+pub fn run_font_benchmark() {
+    let _ = engine_tx().send(EngineMsg::RunFontBenchmark);
+}
+
+/// Return live OpenGL ES frame-time & terminal engine diagnostics JSON (Sprint 4E).
+#[napi]
+pub fn get_perf_stats() -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::GetPerfStats(tx));
+    rx.recv_timeout(Duration::from_millis(400))
+        .unwrap_or_else(|_| "{}".to_string())
 }

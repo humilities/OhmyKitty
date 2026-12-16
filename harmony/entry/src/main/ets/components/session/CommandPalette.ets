@@ -122,6 +122,33 @@ export struct CommandPalette {
       payload: 'open_server_monitor'
     });
     items.push({
+      id: 'act_font_test',
+      category: '显示',
+      title: '字体对齐 · 缺字测试与挖孔边距校准',
+      subtitle: '2:1 中英网格测试、Nerd Font 图标、安全区微调',
+      accent: '#CBA6F7',
+      kind: 'action',
+      payload: 'open_font_test'
+    });
+    items.push({
+      id: 'act_diag',
+      category: '诊断',
+      title: 'GPU 性能诊断与真机回归自检清单',
+      subtitle: '实时帧耗时（ms）、网格尺寸与 T01–T12 验收表',
+      accent: '#A6E3A1',
+      kind: 'action',
+      payload: 'open_diagnostics'
+    });
+    items.push({
+      id: 'act_swap_pane',
+      category: '分屏',
+      title: '交换左右 / 上下分屏窗格位置',
+      subtitle: '保留会话状态，即时互换两块窗格',
+      accent: '#89B4FA',
+      kind: 'action',
+      payload: 'swap_split_panes'
+    });
+    items.push({
       id: 'act_split_h',
       category: '分屏',
       title: '左右分屏（Horizontal Split）',

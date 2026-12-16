@@ -43,4 +43,4 @@
 | **Sprint 4B** | **日常高频补齐包**：SFTP **新建文件/目录、重命名、二次确认删除、鸿蒙系统文件选择器上传**；Rust & UI **活跃端口转发列表与停止**；**终端 `localhost:PORT` / `127.0.0.1:PORT` 自动识别一键建 `-L` 隧道并在手机浏览器预览** | ✅ 已完成并真机装包 |
 | **Sprint 4C** | **输入与 AI 进阶体验包**：4 套场景键盘（Shell / 编程 / Vim / AI）+ 多 Neovim 预设与自定义 Leader + 局部光标触控板 + 远端 `Git Diff` 卡片 + 手机选图上传插路径 | ✅ 已完成并真机装包 |
 | **Sprint 4D** | **智能交互与深度运维包**：长按划词操作栏 + 扩展实体识别（IP:Port / Git Commit / JSON 美化 / `#RRGGBB` 色块）+ 参数化 Snippets（`{{var=default}}`）+ 纯 Rust 跳板机 `ProxyJump (-J)` + 主机分组/置顶/搜索与 `~/.ssh/config` 导入 + 轻量服务器状态面板（CPU/RAM/Disk/GPU）+ 日志一键跳错与过滤视图 | ✅ 已完成并真机装包 |
-| **Sprint 4E** | **多形态适配与 v1.0 正式发布**：折叠屏/MatePad 适配 + 字体对齐与缺字测试页 + 18 项真机回归压测与公开性能报告 + GitHub Release v1.0.0 | ⏭ 下一步 |
+| **Sprint 4E** | **多形态适配与预发布验收**：折叠屏/MatePad 响应式布局（`DeviceLayout`）+ 挖孔安全边距校准 + 分屏交换窗格 + 字体对齐与缺字基准测试（`FontTestModal`）+ 实时 GPU 帧耗时诊断（`DiagnosticsModal`）+ [T01–T18 回归与性能报告](./PERF_AND_REGRESSION_REPORT.md) | ✅ 代码与真机装包已完成（🧪 待真机实测调优后再发 v1.0.0 Release） |

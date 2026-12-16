@@ -50,6 +50,8 @@ const AI_NOTIFY_ENABLED_KEY = 'ai_notify_enabled';
 const APP_LANGUAGE_KEY = 'app_language_mode';
 const NVIM_PRESET_KEY = 'nvim_preset_id';
 const NVIM_LEADER_KEY = 'nvim_leader_key';
+const SAFE_PAD_TOP_KEY = 'safe_pad_top_px';
+const SAFE_PAD_SIDE_KEY = 'safe_pad_side_px';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -395,6 +397,34 @@ export class HostStore {
   public setNvimLeader(leader: LeaderKeyId): void {
     try {
       this.pref.putSync(NVIM_LEADER_KEY, leader);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getSafePadTopPx(): number {
+    try {
+      const val = this.pref.getSync(SAFE_PAD_TOP_KEY, 0) as number;
+      return Math.max(0, Math.min(240, Math.round(val)));
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  public getSafePadSidePx(): number {
+    try {
+      const val = this.pref.getSync(SAFE_PAD_SIDE_KEY, 0) as number;
+      return Math.max(0, Math.min(240, Math.round(val)));
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  public setSafePadding(topPx: number, sidePx: number): void {
+    try {
+      this.pref.putSync(SAFE_PAD_TOP_KEY, Math.max(0, Math.min(240, Math.round(topPx))));
+      this.pref.putSync(SAFE_PAD_SIDE_KEY, Math.max(0, Math.min(240, Math.round(sidePx))));
       this.pref.flush();
     } catch (_) {
       // ignore
