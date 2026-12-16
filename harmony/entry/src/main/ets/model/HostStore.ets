@@ -7,6 +7,7 @@ export type HostEnv = 'default' | 'dev' | 'test' | 'prod';
 export type OrientationMode = 'system' | 'landscape' | 'portrait' | 'remember';
 export type DraftPrivacyMode = 'encrypted' | 'memory' | 'off';
 export type TmuxConnectMode = 'none' | 'auto' | 'ask';
+export type AppLanguageMode = 'system' | 'zh-Hans' | 'zh-Hant' | 'en-Latn';
 
 export interface HostProfile {
   id: string;
@@ -41,6 +42,7 @@ const DRAFT_PRIVACY_KEY = 'draft_privacy_mode';
 const ONBOARDING_SEEN_KEY = 'onboarding_seen_v1';
 const TMUX_PROTECT_DESKTOP_KEY = 'tmux_protect_desktop_size';
 const AI_NOTIFY_ENABLED_KEY = 'ai_notify_enabled';
+const APP_LANGUAGE_KEY = 'app_language_mode';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -288,6 +290,27 @@ export class HostStore {
   public setAiNotifyEnabled(enabled: boolean): void {
     try {
       this.pref.putSync(AI_NOTIFY_ENABLED_KEY, enabled);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getAppLanguage(): AppLanguageMode {
+    try {
+      const raw = this.pref.getSync(APP_LANGUAGE_KEY, 'system') as string;
+      if (raw === 'system' || raw === 'zh-Hans' || raw === 'zh-Hant' || raw === 'en-Latn') {
+        return raw;
+      }
+      return 'system';
+    } catch (_) {
+      return 'system';
+    }
+  }
+
+  public setAppLanguage(lang: AppLanguageMode): void {
+    try {
+      this.pref.putSync(APP_LANGUAGE_KEY, lang);
       this.pref.flush();
     } catch (_) {
       // ignore

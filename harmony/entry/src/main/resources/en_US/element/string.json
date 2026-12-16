@@ -81,12 +81,23 @@
     { "name": "tab_forward", "value": "Fwd" },
     { "name": "tab_style", "value": "Settings" },
     { "name": "btn_connect", "value": "Connect" },
+    { "name": "btn_edit", "value": "Edit" },
     { "name": "btn_reconn", "value": "Reconn" },
     { "name": "btn_copy", "value": "Copy" },
     { "name": "btn_disc", "value": "Disc" },
     { "name": "btn_reload", "value": "Reload" },
     { "name": "btn_new_host", "value": "+ New Host" },
     { "name": "btn_saved_list", "value": "Saved List" },
-    { "name": "btn_open_guide", "value": "Guide" }
+    { "name": "btn_open_guide", "value": "Guide" },
+    { "name": "lang_title", "value": "Language" },
+    { "name": "lang_system", "value": "System" },
+    { "name": "settings_font", "value": "Terminal Font Size" },
+    { "name": "settings_theme", "value": "Color Theme" },
+    { "name": "settings_biometric", "value": "HUKS Biometric Lock" },
+    { "name": "settings_kitty_kb", "value": "Kitty Keyboard (CSI-u)" },
+    { "name": "settings_kitty_gfx", "value": "Kitty Graphics Protocol" },
+    { "name": "fwd_start", "value": "Start Local Tunnel" },
+    { "name": "snip_run", "value": "Run" },
+    { "name": "snip_add", "value": "Add" }
   ]
 }

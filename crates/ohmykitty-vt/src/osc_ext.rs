@@ -27,6 +27,32 @@ pub struct DetectedPath {
     pub col: Option<u32>,
 }
 
+/// Detect if a URL points to a remote loopback dev server (`localhost:PORT`, `127.0.0.1:PORT`,
+/// `0.0.0.0:PORT`, or `[::1]:PORT`), returning `(port, path_and_query)` for 1-tap `-L` preview.
+pub fn parse_local_dev_url(url: &str) -> Option<(u16, String)> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
+    let (authority, tail) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let (host, port_str) = if let Some(after_bracket) = authority.strip_prefix("[::1]:") {
+        ("[::1]", after_bracket)
+    } else {
+        authority.rsplit_once(':')?
+    };
+    let h_lower = host.to_ascii_lowercase();
+    if h_lower != "localhost" && h_lower != "127.0.0.1" && h_lower != "0.0.0.0" && h_lower != "[::1]" {
+        return None;
+    }
+    let port = port_str.parse::<u16>().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some((port, tail.to_string()))
+}
+
 /// Percent-decode a UTF-8 URI path (`%20` -> ` `, `%E4%B8%AD` -> `中`).
 pub fn percent_decode_utf8(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -526,5 +552,26 @@ mod tests {
         // Must ignore URLs and numeric ratios like 12/86
         assert!(detect_path_at_col("Visit https://example.com/a/b:80", 10).is_none());
         assert!(detect_path_at_col("Matches 12/86 found", 9).is_none());
+    }
+
+    #[test]
+    fn parses_local_dev_server_urls_for_one_tap_preview() {
+        assert_eq!(
+            parse_local_dev_url("http://localhost:5173/dashboard?tab=1"),
+            Some((5173, "/dashboard?tab=1".to_string()))
+        );
+        assert_eq!(
+            parse_local_dev_url("http://127.0.0.1:8000"),
+            Some((8000, "/".to_string()))
+        );
+        assert_eq!(
+            parse_local_dev_url("http://0.0.0.0:3000/api"),
+            Some((3000, "/api".to_string()))
+        );
+        assert_eq!(
+            parse_local_dev_url("http://[::1]:4321/"),
+            Some((4321, "/".to_string()))
+        );
+        assert_eq!(parse_local_dev_url("https://github.com/humilities/OhmyKitty"), None);
     }
 }

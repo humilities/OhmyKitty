@@ -138,6 +138,15 @@ pub struct SftpSaveOutcome {
     pub warning: String,
 }
 
+/// Snapshot of an active local SSH port forwarding tunnel (`-L`).
+#[derive(Debug, Clone)]
+pub struct PortForwardInfo {
+    pub id: u32,
+    pub local_port: u16,
+    pub remote_host: String,
+    pub remote_port: u16,
+}
+
 /// Output captured from a lightweight SSH `exec` side-channel command (e.g. `tmux` control).
 #[derive(Debug, Clone)]
 pub struct ExecOutput {
@@ -192,6 +201,14 @@ pub enum TransportCommand {
         local_port: u16,
         remote_host: String,
         remote_port: u16,
+        reply: crossbeam_channel::Sender<Result<PortForwardInfo, String>>,
+    },
+    ListLocalForwards {
+        reply: crossbeam_channel::Sender<Vec<PortForwardInfo>>,
+    },
+    StopLocalForward {
+        id: u32,
+        reply: crossbeam_channel::Sender<bool>,
     },
     SftpListDir {
         path: String,
@@ -214,6 +231,29 @@ pub enum TransportCommand {
         expected_hash: Option<String>,
         force_overwrite: bool,
         reply: crossbeam_channel::Sender<Result<SftpSaveOutcome, String>>,
+    },
+    SftpMkdir {
+        path: String,
+        reply: crossbeam_channel::Sender<Result<(), String>>,
+    },
+    SftpCreateFile {
+        path: String,
+        reply: crossbeam_channel::Sender<Result<(), String>>,
+    },
+    SftpRename {
+        old_path: String,
+        new_path: String,
+        reply: crossbeam_channel::Sender<Result<(), String>>,
+    },
+    SftpDelete {
+        path: String,
+        is_dir: bool,
+        reply: crossbeam_channel::Sender<Result<(), String>>,
+    },
+    SftpUploadFile {
+        local_path: String,
+        remote_path: String,
+        reply: crossbeam_channel::Sender<Result<u64, String>>,
     },
     ExecCommand {
         command: String,
@@ -248,13 +288,34 @@ impl SshSessionHandle {
         local_port: u16,
         remote_host: String,
         remote_port: u16,
+        reply: crossbeam_channel::Sender<Result<PortForwardInfo, String>>,
     ) -> Result<(), NetError> {
         self.cmd_tx
             .send(TransportCommand::StartLocalForward {
                 local_port,
                 remote_host,
                 remote_port,
+                reply,
             })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn list_local_forwards(
+        &self,
+        reply: crossbeam_channel::Sender<Vec<PortForwardInfo>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::ListLocalForwards { reply })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn stop_local_forward(
+        &self,
+        id: u32,
+        reply: crossbeam_channel::Sender<bool>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::StopLocalForward { id, reply })
             .map_err(|_| NetError::Closed)
     }
 
@@ -314,6 +375,71 @@ impl SshSessionHandle {
                 expected_mtime,
                 expected_hash,
                 force_overwrite,
+                reply,
+            })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_mkdir(
+        &self,
+        path: String,
+        reply: crossbeam_channel::Sender<Result<(), String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpMkdir { path, reply })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_create_file(
+        &self,
+        path: String,
+        reply: crossbeam_channel::Sender<Result<(), String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpCreateFile { path, reply })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_rename(
+        &self,
+        old_path: String,
+        new_path: String,
+        reply: crossbeam_channel::Sender<Result<(), String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpRename {
+                old_path,
+                new_path,
+                reply,
+            })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_delete(
+        &self,
+        path: String,
+        is_dir: bool,
+        reply: crossbeam_channel::Sender<Result<(), String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpDelete {
+                path,
+                is_dir,
+                reply,
+            })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_upload_file(
+        &self,
+        local_path: String,
+        remote_path: String,
+        reply: crossbeam_channel::Sender<Result<u64, String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpUploadFile {
+                local_path,
+                remote_path,
                 reply,
             })
             .map_err(|_| NetError::Closed)
@@ -621,6 +747,63 @@ impl client::Handler for SftpSideChannelHandler {
 }
 
 /// Open an on-demand SSH SFTP side-channel (enables SFTP inside Mosh UDP sessions).
+pub(crate) async fn sftp_mkdir_with(sftp: &SftpSession, path: String) -> Result<(), String> {
+    sftp.create_dir(path.as_str())
+        .await
+        .map_err(|e| format!("mkdir failed: {e}"))
+}
+
+pub(crate) async fn sftp_create_file_with(sftp: &SftpSession, path: String) -> Result<(), String> {
+    if sftp.metadata(path.as_str()).await.is_ok() {
+        return Err("file already exists".to_string());
+    }
+    sftp.write(path.as_str(), &[])
+        .await
+        .map_err(|e| format!("create file failed: {e}"))
+}
+
+pub(crate) async fn sftp_rename_with(
+    sftp: &SftpSession,
+    old_path: String,
+    new_path: String,
+) -> Result<(), String> {
+    sftp.rename(old_path.as_str(), new_path.as_str())
+        .await
+        .map_err(|e| format!("rename failed: {e}"))
+}
+
+pub(crate) async fn sftp_delete_with(
+    sftp: &SftpSession,
+    path: String,
+    is_dir: bool,
+) -> Result<(), String> {
+    if is_dir {
+        sftp.remove_dir(path.as_str())
+            .await
+            .map_err(|e| format!("remove_dir failed (folder must be empty): {e}"))
+    } else {
+        sftp.remove_file(path.as_str())
+            .await
+            .map_err(|e| format!("remove_file failed: {e}"))
+    }
+}
+
+pub(crate) async fn sftp_upload_file_with(
+    sftp: &SftpSession,
+    local_path: String,
+    remote_path: String,
+) -> Result<u64, String> {
+    let data = tokio::task::spawn_blocking(move || std::fs::read(&local_path))
+        .await
+        .map_err(|e| format!("read task failed: {e}"))?
+        .map_err(|e| format!("read local file failed: {e}"))?;
+    let bytes = data.len() as u64;
+    sftp.write(remote_path.as_str(), &data)
+        .await
+        .map_err(|e| format!("sftp upload failed: {e}"))?;
+    Ok(bytes)
+}
+
 pub(crate) async fn open_sftp_side_channel(
     cfg: &SshConfig,
 ) -> Result<(Arc<client::Handle<SftpSideChannelHandler>>, Arc<SftpSession>), String> {
@@ -872,7 +1055,12 @@ async fn run_ssh_loop(
 
     let _ = event_tx.send(TransportEvent::Connected);
 
-    let mut forward_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    struct ActiveForward {
+        info: PortForwardInfo,
+        task: tokio::task::JoinHandle<()>,
+    }
+    let mut forward_tasks: Vec<ActiveForward> = Vec::new();
+    let mut next_forward_id: u32 = 1;
     let mut last_cols = cfg.cols;
     let mut last_rows = cfg.rows;
 
@@ -909,11 +1097,25 @@ async fn run_ssh_loop(
                         channel.window_change(cols, rows, 0, 0).await
                             .map_err(|e| NetError::Channel(e.to_string()))?;
                     }
-                    Some(TransportCommand::StartLocalForward { local_port, remote_host, remote_port }) => {
-                        match TcpListener::bind(("127.0.0.1", local_port)).await {
+                    Some(TransportCommand::StartLocalForward { local_port, remote_host, remote_port, reply }) => {
+                        let bind_res = match TcpListener::bind(("127.0.0.1", local_port)).await {
+                            Ok(l) => Ok(l),
+                            Err(_) if local_port > 0 => TcpListener::bind(("127.0.0.1", 0)).await,
+                            Err(e) => Err(e),
+                        };
+                        match bind_res {
                             Ok(listener) => {
+                                let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(local_port);
+                                let id = next_forward_id;
+                                next_forward_id += 1;
+                                let info = PortForwardInfo {
+                                    id,
+                                    local_port: bound_port,
+                                    remote_host: remote_host.clone(),
+                                    remote_port,
+                                };
                                 let _ = event_tx.send(TransportEvent::Notice(format!(
-                                    "[Forward] 127.0.0.1:{local_port} -> {remote_host}:{remote_port} listening"
+                                    "[Forward #{id}] 127.0.0.1:{bound_port} -> {remote_host}:{remote_port} listening"
                                 )));
                                 let sess = session.clone();
                                 let r_host = remote_host.clone();
@@ -937,14 +1139,33 @@ async fn run_ssh_loop(
                                         });
                                     }
                                 });
-                                forward_tasks.push(task);
+                                forward_tasks.push(ActiveForward { info: info.clone(), task });
+                                let _ = reply.send(Ok(info));
                             }
                             Err(e) => {
-                                let _ = event_tx.send(TransportEvent::Notice(format!(
-                                    "[Forward Error] bind 127.0.0.1:{local_port}: {e}"
-                                )));
+                                let msg = format!("bind 127.0.0.1:{local_port} failed: {e}");
+                                let _ = event_tx.send(TransportEvent::Notice(format!("[Forward Error] {msg}")));
+                                let _ = reply.send(Err(msg));
                             }
                         }
+                    }
+                    Some(TransportCommand::ListLocalForwards { reply }) => {
+                        let list: Vec<PortForwardInfo> =
+                            forward_tasks.iter().map(|f| f.info.clone()).collect();
+                        let _ = reply.send(list);
+                    }
+                    Some(TransportCommand::StopLocalForward { id, reply }) => {
+                        let mut stopped = false;
+                        if let Some(pos) = forward_tasks.iter().position(|f| f.info.id == id) {
+                            let removed = forward_tasks.remove(pos);
+                            removed.task.abort();
+                            let _ = event_tx.send(TransportEvent::Notice(format!(
+                                "[Forward #{id}] stopped 127.0.0.1:{}",
+                                removed.info.local_port
+                            )));
+                            stopped = true;
+                        }
+                        let _ = reply.send(stopped);
                     }
                     Some(TransportCommand::SftpListDir { path, reply }) => {
                         let sess = session.clone();
@@ -1009,6 +1230,66 @@ async fn run_ssh_loop(
                             let _ = reply.send(res);
                         });
                     }
+                    Some(TransportCommand::SftpMkdir { path, reply }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                sftp_mkdir_with(&sftp, path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpCreateFile { path, reply }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                sftp_create_file_with(&sftp, path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpRename { old_path, new_path, reply }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                sftp_rename_with(&sftp, old_path, new_path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpDelete { path, is_dir, reply }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                sftp_delete_with(&sftp, path, is_dir).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpUploadFile { local_path, remote_path, reply }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                sftp_upload_file_with(&sftp, local_path, remote_path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
                     Some(TransportCommand::ExecCommand { command, reply }) => {
                         let sess = session.clone();
                         tokio::spawn(async move {
@@ -1047,8 +1328,8 @@ async fn run_ssh_loop(
         }
     }
 
-    for t in forward_tasks {
-        t.abort();
+    for f in forward_tasks {
+        f.task.abort();
     }
 
     Ok(())

@@ -81,12 +81,23 @@
     { "name": "tab_forward", "value": "转发" },
     { "name": "tab_style", "value": "设置" },
     { "name": "btn_connect", "value": "连接" },
+    { "name": "btn_edit", "value": "编辑" },
     { "name": "btn_reconn", "value": "重连" },
     { "name": "btn_copy", "value": "复制" },
     { "name": "btn_disc", "value": "断开" },
     { "name": "btn_reload", "value": "刷新" },
     { "name": "btn_new_host", "value": "+ 新建主机" },
     { "name": "btn_saved_list", "value": "已保存列表" },
-    { "name": "btn_open_guide", "value": "新手指南" }
+    { "name": "btn_open_guide", "value": "新手指南" },
+    { "name": "lang_title", "value": "界面语言" },
+    { "name": "lang_system", "value": "跟随系统" },
+    { "name": "settings_font", "value": "终端字体大小" },
+    { "name": "settings_theme", "value": "配色主题" },
+    { "name": "settings_biometric", "value": "HUKS 生物识别锁" },
+    { "name": "settings_kitty_kb", "value": "Kitty 键盘协议 (CSI-u)" },
+    { "name": "settings_kitty_gfx", "value": "Kitty 图形协议" },
+    { "name": "fwd_start", "value": "启动本地隧道" },
+    { "name": "snip_run", "value": "运行" },
+    { "name": "snip_add", "value": "添加" }
   ]
 }

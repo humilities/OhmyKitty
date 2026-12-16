@@ -29,9 +29,11 @@ use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::{
-    AuthMethod, ClientHandler, NetError, SshConfig, SshSessionHandle, TransportCommand,
-    TransportEvent, exec_command_with, open_sftp_side_channel, sftp_download_with,
-    sftp_list_dir_with, sftp_read_text_with, sftp_upload_text_with,
+    AuthMethod, ClientHandler, NetError, PortForwardInfo, SshConfig, SshSessionHandle,
+    TransportCommand, TransportEvent, exec_command_with, open_sftp_side_channel,
+    sftp_create_file_with, sftp_delete_with, sftp_download_with, sftp_list_dir_with,
+    sftp_mkdir_with, sftp_read_text_with, sftp_rename_with, sftp_upload_file_with,
+    sftp_upload_text_with,
 };
 
 const MOSH_PROTOCOL_VERSION: u64 = 2;
@@ -610,6 +612,12 @@ async fn run_mosh_session(
         Mutex<Option<(Arc<client::Handle<crate::SftpSideChannelHandler>>, Arc<russh_sftp::client::SftpSession>)>>,
     > = Arc::new(Mutex::new(None));
     let sftp_cfg = Arc::new(cfg.clone());
+    struct MoshForward {
+        info: PortForwardInfo,
+        task: tokio::task::JoinHandle<()>,
+    }
+    let mut forward_tasks: Vec<MoshForward> = Vec::new();
+    let mut next_forward_id: u32 = 1;
 
     // Helper: build cumulative UserMessage diff from `acked_client_num` -> `client_state_num`
     // and transmit an authenticated OCB3 UDP packet (rebinding socket automatically on roam).
@@ -894,6 +902,191 @@ async fn run_mosh_session(
                             let _ = reply.send(res);
                         });
                     }
+                    Some(TransportCommand::SftpMkdir { path, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_mkdir_with(&sftp, path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpCreateFile { path, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_create_file_with(&sftp, path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpRename { old_path, new_path, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_rename_with(&sftp, old_path, new_path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpDelete { path, is_dir, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_delete_with(&sftp, path, is_dir).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpUploadFile { local_path, remote_path, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_upload_file_with(&sftp, local_path, remote_path).await
+                            }
+                            .await;
+                            let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::StartLocalForward { local_port, remote_host, remote_port, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        let sess_res: Result<Arc<client::Handle<crate::SftpSideChannelHandler>>, String> = async {
+                            let mut guard = slot.lock().await;
+                            if let Some((existing, _)) = guard.as_ref() {
+                                Ok(existing.clone())
+                            } else {
+                                let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                *guard = Some((sess.clone(), sftp));
+                                Ok(sess)
+                            }
+                        }
+                        .await;
+                        match sess_res {
+                            Ok(sess) => {
+                                let bind_res = match tokio::net::TcpListener::bind(("127.0.0.1", local_port)).await {
+                                    Ok(l) => Ok(l),
+                                    Err(_) if local_port > 0 => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
+                                    Err(e) => Err(e),
+                                };
+                                match bind_res {
+                                    Ok(listener) => {
+                                        let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(local_port);
+                                        let id = next_forward_id;
+                                        next_forward_id += 1;
+                                        let info = PortForwardInfo {
+                                            id,
+                                            local_port: bound_port,
+                                            remote_host: remote_host.clone(),
+                                            remote_port,
+                                        };
+                                        let r_host = remote_host.clone();
+                                        let task = tokio::spawn(async move {
+                                            while let Ok((mut inbound, peer)) = listener.accept().await {
+                                                let sess_inner = sess.clone();
+                                                let host_inner = r_host.clone();
+                                                tokio::spawn(async move {
+                                                    if let Ok(ch) = sess_inner
+                                                        .channel_open_direct_tcpip(
+                                                            host_inner,
+                                                            remote_port as u32,
+                                                            "127.0.0.1",
+                                                            peer.port() as u32,
+                                                        )
+                                                        .await
+                                                    {
+                                                        let mut stream = ch.into_stream();
+                                                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut stream).await;
+                                                    }
+                                                });
+                                            }
+                                        });
+                                        forward_tasks.push(MoshForward { info: info.clone(), task });
+                                        let _ = reply.send(Ok(info));
+                                    }
+                                    Err(e) => {
+                                        let _ = reply.send(Err(format!("bind failed: {e}")));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let _ = reply.send(Err(e));
+                            }
+                        }
+                    }
+                    Some(TransportCommand::ListLocalForwards { reply }) => {
+                        let list: Vec<PortForwardInfo> =
+                            forward_tasks.iter().map(|f| f.info.clone()).collect();
+                        let _ = reply.send(list);
+                    }
+                    Some(TransportCommand::StopLocalForward { id, reply }) => {
+                        let mut stopped = false;
+                        if let Some(pos) = forward_tasks.iter().position(|f| f.info.id == id) {
+                            let removed = forward_tasks.remove(pos);
+                            removed.task.abort();
+                            stopped = true;
+                        }
+                        let _ = reply.send(stopped);
+                    }
                     Some(TransportCommand::ExecCommand { command, reply }) => {
                         let slot = sftp_side_slot.clone();
                         let cfg_c = sftp_cfg.clone();
@@ -929,7 +1122,6 @@ async fn run_mosh_session(
                     Some(TransportCommand::Disconnect) | None => {
                         break;
                     }
-                    _ => {}
                 }
             }
             recv_res = socket.recv_from(&mut recv_buf) => {
@@ -1003,6 +1195,9 @@ async fn run_mosh_session(
         }
     }
 
+    for f in forward_tasks {
+        f.task.abort();
+    }
     Ok(())
 }
 

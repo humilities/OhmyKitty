@@ -4,6 +4,24 @@
 
 ---
 
+## 2026-12-16 · 蓝图升级 v3.0 & Sprint 4A + 4B 落地（工程欠账清零 + SFTP 写/上传 + 活跃端口转发与 `localhost:PORT` 一键预览）
+
+### Sprint 4A — 工程欠账清零、主机编辑、全局命令面板（Command Palette）与繁中/多语言切换
+- **使用技术**：
+  - **新蓝图建档**（`docs/ROADMAP_V3.md`）：将 Roadmap V2 全量工程审计表沉淀为 v3.0 冲刺排期（Sprint 4A → 4E）；
+  - **模块化主机管理与编辑已有主机**（`components/session/HostManagerPanel.ets`）：从 `Index.ets` 抽离全部主机列表与表单逻辑，新增**编辑已有主机**（留空密码/私钥自动保留原 HUKS 加密凭据，支持“仅保存修改”或“保存并连接”）与两步删除确认；
+  - **全局 Command Palette 与防挤压导航**（`components/session/CommandPalette.ets`、`pages/Index.ets`）：悬浮胶囊新增 `⚡` 快捷入口，一处模糊搜索直达主机、AI 工作台、tmux、SFTP、转发、搜索、分屏、方向、命令片段与主题；T1 抽屉 7 标签栏升级为横向防挤压滑动条，竖屏不再拥挤；
+  - **繁体中文与全量设置中文化**（`resources/zh_TW/element/string.json`、`EntryAbility.ets`、`HostStore.ets`）：补齐 `zh_CN` / `zh_TW` / `en_US` 字符串资源，清理设置/片段/转发页残余英文，接入 `@kit.LocalizationKit`（`i18n.System.setAppPreferredLanguage`）支持应用内切换「跟随系统 / 简体中文 / 繁體中文 / English」。
+
+### Sprint 4B — SFTP 完整文件操作/本地上传 + 活跃隧道管理 + 远程开发服务 `localhost:PORT` 一键预览
+- **使用技术**：
+  - **Rust SFTP 写操作与本地上传**（`crates/ohmykitty-net/src/lib.rs`、`mosh.rs`、`crates/ohmykitty-ohos/src/lib.rs`）：在 SSH 与 Mosh 双协议下新增 `sftpMkdir`、`sftpCreateFile`（防覆盖已有文件）、`sftpRename`、`sftpDelete`（文件/空目录）与 `sftpUploadFile`（`spawn_blocking` 非阻塞读本地缓存二进制上传）；
+  - **鸿蒙系统文件选择器上传**（`components/sftp/FileBrowser.ets`、`pages/Index.ets`）：工具栏新增 `+ 文件`、`+ 目录`、`↑ 上传本地文件`（接入 `@kit.CoreFileKit` `picker.DocumentViewPicker` + `fileIo.copyFileSync` 转存并上传，传完自动清理临时缓存）；条目动作条补齐行内 `改名` 与两步确认 `删除`；
+  - **活跃端口转发管理与 `localhost:PORT` 一键预览**（`crates/ohmykitty-vt/src/osc_ext.rs`、`crates/ohmykitty-net/src/lib.rs`、`mosh.rs`、`components/session/PortForwardPanel.ets`）：
+    - Rust 侧将转发隧道升级为带 ID 跟踪的 `ActiveForward`（绑定端口冲突时自动回退系统分配空闲端口），新增 `listLocalForwards()` 与 `stopLocalForward(id)` NAPI，并在 `PortForwardPanel.ets` 展示活跃隧道列表、一键浏览器预览与单条停止；
+    - `parse_local_dev_url()` 精准识别终端中的 `http(s)://localhost:PORT` / `127.0.0.1:PORT` / `0.0.0.0:PORT` / `[::1]:PORT`，双击弹出「远程开发服务预览」卡片，一键创建 `-L` 隧道并在手机浏览器打开！
+- **验证**：全库 `cargo test` **25/25 全部通过**（新增 `parse_local_dev_url` 单测），Release `arm64-v8a` `.so` 与签名 HAP 编译通过。
+
 ## 2026-12-16 · Sprint 3C 落地（Mobile Development Workspace — AI 工作台 MVP · Roadmap V2 全线收官）
 
 ### Sprint 3C — AI CLI 会话发现、一键进入、多行 Prompt 直通 & 等待输入/任务完成提醒

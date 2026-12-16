@@ -24,10 +24,10 @@ use napi_ohos::bindgen_prelude::Object;
 use napi_ohos::Env;
 use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, ExecOutput, FontCollection,
-    HostKeyChallenge, OmkOp, OscExtensionEvent, SelectionRange, SessionEngine, SftpDirListing,
-    SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent, ai,
-    classify_disconnect_reason, compile_omk, detect_path_at_col, encode_paste_bytes,
-    resolve_remote_path, spawn_mosh_session, spawn_ssh_session, tmux,
+    HostKeyChallenge, OmkOp, OscExtensionEvent, PortForwardInfo, SelectionRange, SessionEngine,
+    SftpDirListing, SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent,
+    ai, classify_disconnect_reason, compile_omk, detect_path_at_col, encode_paste_bytes,
+    parse_local_dev_url, resolve_remote_path, spawn_mosh_session, spawn_ssh_session, tmux,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -90,6 +90,12 @@ enum EngineMsg {
         local_port: u16,
         remote_host: String,
         remote_port: u16,
+        reply: Sender<Result<PortForwardInfo, String>>,
+    },
+    ListLocalForwards(Sender<Vec<PortForwardInfo>>),
+    StopLocalForward {
+        id: u32,
+        reply: Sender<bool>,
     },
     DisconnectSsh,
     ReturnToLocal,
@@ -187,6 +193,29 @@ enum EngineMsg {
         expected_hash: Option<String>,
         force_overwrite: bool,
         reply: Sender<Result<SftpSaveOutcome, String>>,
+    },
+    SftpMkdir {
+        path: String,
+        reply: Sender<Result<(), String>>,
+    },
+    SftpCreateFile {
+        path: String,
+        reply: Sender<Result<(), String>>,
+    },
+    SftpRename {
+        old_path: String,
+        new_path: String,
+        reply: Sender<Result<(), String>>,
+    },
+    SftpDelete {
+        path: String,
+        is_dir: bool,
+        reply: Sender<Result<(), String>>,
+    },
+    SftpUploadFile {
+        local_path: String,
+        remote_path: String,
+        reply: Sender<Result<u64, String>>,
     },
     ExecRemote {
         command: String,
@@ -497,6 +526,14 @@ impl PaneState {
     fn detect_target_at_cell(&mut self, col: usize, row: usize) -> String {
         let url = self.detect_url_at_cell(col, row);
         if !url.is_empty() {
+            if let Some((port, path)) = parse_local_dev_url(&url) {
+                return format!(
+                    "{{\"kind\":\"dev_url\",\"url\":\"{}\",\"port\":{},\"path\":\"{}\"}}",
+                    json_escape(&url),
+                    port,
+                    json_escape(&path)
+                );
+            }
             return format!("{{\"kind\":\"url\",\"url\":\"{}\"}}", json_escape(&url));
         }
         let snap = self.engine.take_snapshot();
@@ -2057,17 +2094,45 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     local_port,
                     remote_host,
                     remote_port,
+                    reply,
                 } => {
                     if let Some(tab) = tabs.get_mut(active_idx) {
                         let pane = tab.active_pane_mut();
                         if let Some(h) = &pane.ssh_handle {
-                            let _ = h.start_local_forward(local_port, remote_host, remote_port);
+                            if h.start_local_forward(local_port, remote_host, remote_port, reply.clone())
+                                .is_err()
+                            {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
                         } else {
-                            pane.engine.feed_output(
-                                b"\r\n\x1b[38;2;243;139;168m[Forward] Connect SSH first.\x1b[0m\r\n",
-                            );
-                            needs_redraw = true;
+                            let _ = reply.send(Err("请先连接 SSH 或 Mosh 主机".to_string()));
                         }
+                    }
+                }
+                EngineMsg::ListLocalForwards(reply) => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            if h.list_local_forwards(reply.clone()).is_err() {
+                                let _ = reply.send(Vec::new());
+                            }
+                        } else {
+                            let _ = reply.send(Vec::new());
+                        }
+                    } else {
+                        let _ = reply.send(Vec::new());
+                    }
+                }
+                EngineMsg::StopLocalForward { id, reply } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            if h.stop_local_forward(id, reply.clone()).is_err() {
+                                let _ = reply.send(false);
+                            }
+                        } else {
+                            let _ = reply.send(false);
+                        }
+                    } else {
+                        let _ = reply.send(false);
                     }
                 }
                 EngineMsg::SendPaste { text, broadcast_all } => {
@@ -2904,6 +2969,61 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
+                EngineMsg::SftpMkdir { path, reply } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            if h.sftp_mkdir(path, reply.clone()).is_err() {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
+                }
+                EngineMsg::SftpCreateFile { path, reply } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            if h.sftp_create_file(path, reply.clone()).is_err() {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
+                }
+                EngineMsg::SftpRename { old_path, new_path, reply } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            if h.sftp_rename(old_path, new_path, reply.clone()).is_err() {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
+                }
+                EngineMsg::SftpDelete { path, is_dir, reply } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            if h.sftp_delete(path, is_dir, reply.clone()).is_err() {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
+                }
+                EngineMsg::SftpUploadFile { local_path, remote_path, reply } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            if h.sftp_upload_file(local_path, remote_path, reply.clone()).is_err() {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("Connect SSH first".to_string()));
+                        }
+                    }
+                }
                 EngineMsg::ExecRemote { command, reply } => {
                     if let Some(tab) = tabs.get(active_idx) {
                         if let Some(h) = &tab.active_pane_ref().ssh_handle {
@@ -3585,12 +3705,55 @@ pub fn respond_host_key(trusted: bool) {
 }
 
 #[napi]
-pub fn start_local_forward(local_port: u32, remote_host: String, remote_port: u32) {
+pub fn start_local_forward(local_port: u32, remote_host: String, remote_port: u32) -> String {
+    let (tx, rx) = unbounded();
     let _ = engine_tx().send(EngineMsg::StartLocalForward {
         local_port: local_port as u16,
         remote_host,
         remote_port: remote_port as u16,
+        reply: tx,
     });
+    match rx.recv_timeout(Duration::from_secs(6)) {
+        Ok(Ok(info)) => format!(
+            "{{\"ok\":true,\"id\":{},\"localPort\":{},\"remoteHost\":\"{}\",\"remotePort\":{}}}",
+            info.id,
+            info.local_port,
+            json_escape(&info.remote_host),
+            info.remote_port
+        ),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"Port forward request timed out\"}".to_string(),
+    }
+}
+
+/// List all active local port forwarding tunnels (`-L`) on the active session.
+#[napi]
+pub fn list_local_forwards() -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::ListLocalForwards(tx));
+    let items = rx.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
+    let mut arr = String::new();
+    for (i, f) in items.iter().enumerate() {
+        if i > 0 {
+            arr.push(',');
+        }
+        arr.push_str(&format!(
+            "{{\"id\":{},\"localPort\":{},\"remoteHost\":\"{}\",\"remotePort\":{}}}",
+            f.id,
+            f.local_port,
+            json_escape(&f.remote_host),
+            f.remote_port
+        ));
+    }
+    format!("{{\"ok\":true,\"forwards\":[{arr}]}}")
+}
+
+/// Stop an active local port forwarding tunnel by its `id`.
+#[napi]
+pub fn stop_local_forward(id: u32) -> bool {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::StopLocalForward { id, reply: tx });
+    rx.recv_timeout(Duration::from_secs(3)).unwrap_or(false)
 }
 
 #[napi]
@@ -4026,6 +4189,73 @@ pub fn sftp_save_file_safe(
 #[napi]
 pub fn sftp_upload_text(remote_path: String, content: String) -> String {
     sftp_save_file_safe(remote_path, content, None, None, true)
+}
+
+#[napi]
+pub fn sftp_mkdir(path: String) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpMkdir { path, reply: tx });
+    match rx.recv_timeout(Duration::from_secs(12)) {
+        Ok(Ok(())) => "{\"ok\":true}".to_string(),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP mkdir timed out\"}".to_string(),
+    }
+}
+
+#[napi]
+pub fn sftp_create_file(path: String) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpCreateFile { path, reply: tx });
+    match rx.recv_timeout(Duration::from_secs(12)) {
+        Ok(Ok(())) => "{\"ok\":true}".to_string(),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP create file timed out\"}".to_string(),
+    }
+}
+
+#[napi]
+pub fn sftp_rename(old_path: String, new_path: String) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpRename {
+        old_path,
+        new_path,
+        reply: tx,
+    });
+    match rx.recv_timeout(Duration::from_secs(12)) {
+        Ok(Ok(())) => "{\"ok\":true}".to_string(),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP rename timed out\"}".to_string(),
+    }
+}
+
+#[napi]
+pub fn sftp_delete(path: String, is_dir: bool) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpDelete {
+        path,
+        is_dir,
+        reply: tx,
+    });
+    match rx.recv_timeout(Duration::from_secs(12)) {
+        Ok(Ok(())) => "{\"ok\":true}".to_string(),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP delete timed out\"}".to_string(),
+    }
+}
+
+#[napi]
+pub fn sftp_upload_file(local_path: String, remote_path: String) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpUploadFile {
+        local_path,
+        remote_path,
+        reply: tx,
+    });
+    match rx.recv_timeout(Duration::from_secs(45)) {
+        Ok(Ok(bytes)) => format!("{{\"ok\":true,\"bytes\":{bytes}}}"),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SFTP upload timed out\"}".to_string(),
+    }
 }
 
 fn exec_remote_sync(command: String, timeout_secs: u64) -> Result<ExecOutput, String> {

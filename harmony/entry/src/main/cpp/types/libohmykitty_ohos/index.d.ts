@@ -73,6 +73,9 @@ export declare function getActiveGridSize(): string
 /** Read the active pane's independent search state (used when switching tabs/panes). */
 export declare function getPaneSearchState(): string
 
+/** List all active local port forwarding tunnels (`-L`) on the active session. */
+export declare function listLocalForwards(): string
+
 /** Notify native session layer when entering background (auto-disables Broadcast safety lock). */
 export declare function onAppBackground(): void
 
@@ -150,27 +153,40 @@ export declare function setSplitRatio(ratio: number): void
 
 export declare function setTheme(name: string): void
 
+export declare function sftpCreateFile(path: string): string
+
+export declare function sftpDelete(path: string, isDir: boolean): string
+
 export declare function sftpDownloadFile(remotePath: string, localPath: string): string
 
 export declare function sftpListDir(path: string): string
 
+export declare function sftpMkdir(path: string): string
+
 export declare function sftpReadFile(path: string): string
+
+export declare function sftpRename(oldPath: string, newPath: string): string
 
 /** Conflict-checked, atomic-write SFTP save (checks `expectedMtime` + FNV-1a `expectedHash`). */
 export declare function sftpSaveFileSafe(remotePath: string, content: string, expectedMtime: number | undefined | null, expectedHash: string | undefined | null, forceOverwrite: boolean): string
+
+export declare function sftpUploadFile(localPath: string, remotePath: string): string
 
 export declare function sftpUploadText(remotePath: string, content: string): string
 
 /** Split the active tab into 2 independent panes (`vertical=true` side-by-side, `false` top/bottom). */
 export declare function splitPane(vertical: boolean): void
 
-export declare function startLocalForward(localPort: number, remoteHost: string, remotePort: number): void
+export declare function startLocalForward(localPort: number, remoteHost: string, remotePort: number): string
 
 /**
   * Begin free-selection text highlight at physical pixel `(xPx, yPx)`.
   * Returns `true` only if the touch landed on an actual text cell; returns `false` on empty space.
   */
 export declare function startSelection(xPx: number, yPx: number): boolean
+
+/** Stop an active local port forwarding tunnel by its `id`. */
+export declare function stopLocalForward(id: number): boolean
 
 export declare function switchTab(tabId: number): void
 

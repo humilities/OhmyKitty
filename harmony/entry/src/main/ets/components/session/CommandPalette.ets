@@ -1,0 +1,263 @@
+import { CommandSnippet, HostProfile } from '../../model/HostStore';
+
+export interface PaletteAction {
+  id: string;
+  category: string;
+  title: string;
+  subtitle: string;
+  accent: string;
+  kind: 'host' | 'snippet' | 'theme' | 'action';
+  payload: string;
+}
+
+/**
+ * Sprint 4A: Global Command Palette (VS Code / Kitty style unified quick-jump).
+ * Solves T1 drawer crowding by offering instant fuzzy search across Hosts,
+ * AI Workbench, tmux, SFTP, Port Forwards, Snippets, Themes, and Terminal Actions.
+ */
+@Component
+export struct CommandPalette {
+  @Prop hosts: HostProfile[] = [];
+  @Prop snippets: CommandSnippet[] = [];
+  @Prop activeCwd: string = '';
+  @Prop isLandscape: boolean = false;
+
+  onExecute: (action: PaletteAction) => void = () => {};
+  onClose: () => void = () => {};
+
+  @State query: string = '';
+
+  private buildAllItems(): PaletteAction[] {
+    const items: PaletteAction[] = [];
+
+    // 1. Core Workbench Actions
+    items.push({
+      id: 'act_ai',
+      category: '工作台',
+      title: '打开 AI 工作台（Claude / Codex / Gemini）',
+      subtitle: '扫描远端 AI 会话、一键进入与通知配置',
+      accent: '#CBA6F7',
+      kind: 'action',
+      payload: 'open_ai'
+    });
+    items.push({
+      id: 'act_tmux',
+      category: '工作台',
+      title: '打开 tmux 图形化会话管理',
+      subtitle: '新建 / 加入 / 只读观察 / 保护桌面尺寸',
+      accent: '#94E2D5',
+      kind: 'action',
+      payload: 'open_tmux'
+    });
+    items.push({
+      id: 'act_sftp',
+      category: '工作台',
+      title: this.activeCwd.length > 0 ? `打开 SFTP 文件浏览（${this.activeCwd}）` : '打开 SFTP 远程文件浏览器',
+      subtitle: '预览、编辑、上传、新建与双向路径联动',
+      accent: '#89B4FA',
+      kind: 'action',
+      payload: 'open_sftp'
+    });
+    items.push({
+      id: 'act_prompt',
+      category: '输入',
+      title: '打开多行命令 / AI Prompt 编辑器',
+      subtitle: '支持中文长提示词、语音输入与加密草稿',
+      accent: '#CBA6F7',
+      kind: 'action',
+      payload: 'open_editor'
+    });
+    items.push({
+      id: 'act_search',
+      category: '终端',
+      title: '终端全文回滚搜索（支持正则与中文）',
+      subtitle: '独立 GPU 高亮层，退出还原阅读位置',
+      accent: '#F9E2AF',
+      kind: 'action',
+      payload: 'open_search'
+    });
+    items.push({
+      id: 'act_fwd',
+      category: '网络',
+      title: '端口转发管理（-L 隧道与开发预览）',
+      subtitle: '查看活跃隧道、停止转发或新建本地映射',
+      accent: '#A6E3A1',
+      kind: 'action',
+      payload: 'open_forward'
+    });
+    items.push({
+      id: 'act_split_h',
+      category: '分屏',
+      title: '左右分屏（Horizontal Split）',
+      subtitle: '双窗格并行终端，拖动分割条调整比例',
+      accent: '#89B4FA',
+      kind: 'action',
+      payload: 'split_h'
+    });
+    items.push({
+      id: 'act_split_v',
+      category: '分屏',
+      title: '上下分屏（Vertical Split）',
+      subtitle: '竖屏手机友好的上下双终端布局',
+      accent: '#89B4FA',
+      kind: 'action',
+      payload: 'split_v'
+    });
+    items.push({
+      id: 'act_rotate',
+      category: '视图',
+      title: '切换横屏 / 竖屏方向',
+      subtitle: '立即翻转并保持陀螺仪自动感应',
+      accent: '#94E2D5',
+      kind: 'action',
+      payload: 'toggle_orientation'
+    });
+    items.push({
+      id: 'act_guide',
+      category: '帮助',
+      title: '打开新手指南 & 常见问答',
+      subtitle: 'SSH vs Mosh、TOFU、tmux 与移动端 Neovim',
+      accent: '#F9E2AF',
+      kind: 'action',
+      payload: 'open_guide'
+    });
+
+    // 2. Saved Hosts
+    for (const h of this.hosts) {
+      items.push({
+        id: `host_${h.id}`,
+        category: h.env === 'prod' ? 'PROD 主机' : '主机',
+        title: `连接 ${h.name}`,
+        subtitle: `${(h.protocol ?? 'ssh').toUpperCase()} · ${h.username}@${h.host}:${h.port}`,
+        accent: h.env === 'prod' ? '#F38BA8' : '#89B4FA',
+        kind: 'host',
+        payload: h.id
+      });
+    }
+
+    // 3. Command Snippets
+    for (const s of this.snippets) {
+      items.push({
+        id: `snip_${s.id}`,
+        category: '片段',
+        title: s.label,
+        subtitle: s.command.trim(),
+        accent: '#A6E3A1',
+        kind: 'snippet',
+        payload: s.command
+      });
+    }
+
+    // 4. Built-in Themes
+    const themeList: string[][] = [
+      ['catppuccin', 'Catppuccin Mocha', '#CBA6F7'],
+      ['dracula', 'Dracula', '#FF79C6'],
+      ['tokyo-night', 'Tokyo Night', '#7AA2F7'],
+      ['nord', 'Nord', '#88C0D0'],
+      ['gruvbox', 'Gruvbox', '#FE8019']
+    ];
+    for (const t of themeList) {
+      items.push({
+        id: `theme_${t[0]}`,
+        category: '主题',
+        title: `切换主题：${t[1]}`,
+        subtitle: t[0],
+        accent: t[2],
+        kind: 'theme',
+        payload: t[0]
+      });
+    }
+
+    return items;
+  }
+
+  private filteredItems(): PaletteAction[] {
+    const all = this.buildAllItems();
+    const q = this.query.trim().toLowerCase();
+    if (!q) {
+      return all.slice(0, 14);
+    }
+    return all.filter((it) =>
+      it.title.toLowerCase().includes(q) ||
+      it.subtitle.toLowerCase().includes(q) ||
+      it.category.toLowerCase().includes(q)
+    ).slice(0, 18);
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        Text('⚡')
+          .fontColor('#F9E2AF')
+          .fontSize(14)
+        TextInput({ placeholder: '搜索主机、tmux、AI、SFTP、片段、主题或操作...', text: this.query })
+          .layoutWeight(1)
+          .height(34)
+          .fontSize(12)
+          .fontColor('#E2E8F8')
+          .placeholderColor('#6C7086')
+          .backgroundColor('#12131C')
+          .border({ width: 1, color: '#3B4E75', radius: 8 })
+          .onChange((v: string) => {
+            this.query = v;
+          })
+        Button('✕', { type: ButtonType.Normal, stateEffect: false })
+          .width(30)
+          .height(30)
+          .padding(0)
+          .fontSize(12)
+          .fontColor('#9399B2')
+          .backgroundColor('#242638')
+          .borderRadius(8)
+          .onClick(() => this.onClose())
+      }
+      .width('100%')
+
+      Scroll() {
+        Column({ space: 5 }) {
+          ForEach(this.filteredItems(), (item: PaletteAction) => {
+            Row({ space: 8 }) {
+              Text(item.category)
+                .fontColor(item.accent)
+                .fontSize(9)
+                .fontWeight(FontWeight.Medium)
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .backgroundColor('#141520')
+                .borderRadius(5)
+
+              Column({ space: 1 }) {
+                Text(item.title)
+                  .fontColor('#E2E8F8')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(item.subtitle)
+                  .fontColor('#7F849C')
+                  .fontSize(10)
+                  .fontFamily('monospace')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 9, right: 9, top: 7, bottom: 7 })
+            .backgroundColor('#1B1C2A')
+            .border({ width: 1, color: '#282A3D', radius: 8 })
+            .onClick(() => this.onExecute(item))
+          }, (it: PaletteAction) => it.id)
+        }
+      }
+      .constraintSize({ maxHeight: this.isLandscape ? 210 : 340 })
+    }
+    .width('92%')
+    .constraintSize({ maxWidth: 500 })
+    .margin({ top: this.isLandscape ? 16 : 64 })
+    .padding(11)
+    .backgroundColor('#FA141520')
+    .border({ width: 1.2, color: '#45475A', radius: 14 })
+    .shadow({ radius: 24, color: '#AA000000', offsetX: 0, offsetY: 8 })
+  }
+}

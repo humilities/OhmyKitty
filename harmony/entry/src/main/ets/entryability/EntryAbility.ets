@@ -1,5 +1,6 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want, wantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { i18n } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { HostStore, OrientationMode } from '../model/HostStore';
@@ -16,6 +17,15 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('foregroundSeq', 0);
     AppStorage.setOrCreate('backgroundSeq', 0);
     AppStorage.setOrCreate('remoteSessionActive', false);
+    try {
+      const store = new HostStore(this.context);
+      const lang = store.getAppLanguage();
+      if (lang !== 'system') {
+        i18n.System.setAppPreferredLanguage(lang);
+      }
+    } catch (_) {
+      // ignore on devices without preferred language API
+    }
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onCreate');
   }
 

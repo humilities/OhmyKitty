@@ -21,6 +21,11 @@ export struct FileBrowser {
   @Prop isRemoteConnected: boolean = false;
 
   @State expandedEntryName: string = '';
+  @State createMode: '' | 'file' | 'dir' = '';
+  @State createName: string = '';
+  @State renamingEntry: string = '';
+  @State renameDraft: string = '';
+  @State confirmDeleteEntry: string = '';
 
   onNavigate: (path: string) => void = () => {};
   onOpenEntry: (entry: SftpEntryItem) => void = () => {};
@@ -29,6 +34,10 @@ export struct FileBrowser {
   onInsertToTerminal: (fullPath: string) => void = () => {};
   onInsertToAiEditor: (fullPath: string) => void = () => {};
   onDownloadFile: (fullPath: string) => void = () => {};
+  onCreateItem: (fullPath: string, isDir: boolean) => void = () => {};
+  onRenameItem: (oldPath: string, newPath: string) => void = () => {};
+  onDeleteItem: (fullPath: string, isDir: boolean) => void = () => {};
+  onUploadLocalFile: (targetDir: string) => void = () => {};
 
   private parentRemotePath(p: string): string {
     const clean = p.replace(/\/+$/, '');
@@ -151,6 +160,95 @@ export struct FileBrowser {
           })
       }
       .width('100%')
+
+      // SFTP Write & Upload Toolbar (+ File / + Folder / Upload Local)
+      if (this.isRemoteConnected) {
+        Row({ space: 6 }) {
+          Button('+ 文件', { type: ButtonType.Normal, stateEffect: false })
+            .height(24)
+            .padding({ left: 8, right: 8 })
+            .fontSize(10)
+            .fontColor(this.createMode === 'file' ? '#11111B' : '#CDD6F4')
+            .backgroundColor(this.createMode === 'file' ? '#89B4FA' : '#161724')
+            .border({ width: 1, color: '#2A2C3E', radius: 6 })
+            .onClick(() => {
+              this.createMode = this.createMode === 'file' ? '' : 'file';
+              this.createName = '';
+            })
+
+          Button('+ 目录', { type: ButtonType.Normal, stateEffect: false })
+            .height(24)
+            .padding({ left: 8, right: 8 })
+            .fontSize(10)
+            .fontColor(this.createMode === 'dir' ? '#11111B' : '#89B4FA')
+            .backgroundColor(this.createMode === 'dir' ? '#89B4FA' : '#161724')
+            .border({ width: 1, color: '#2A2C3E', radius: 6 })
+            .onClick(() => {
+              this.createMode = this.createMode === 'dir' ? '' : 'dir';
+              this.createName = '';
+            })
+
+          Button('↑ 上传本地文件', { type: ButtonType.Normal, stateEffect: false })
+            .height(24)
+            .padding({ left: 8, right: 8 })
+            .fontSize(10)
+            .fontColor('#A6E3A1')
+            .backgroundColor('#192A22')
+            .border({ width: 1, color: '#325641', radius: 6 })
+            .onClick(() => this.onUploadLocalFile(this.currentPath))
+
+          Blank()
+        }
+        .width('100%')
+
+        if (this.createMode !== '') {
+          Row({ space: 6 }) {
+            TextInput({
+              placeholder: this.createMode === 'dir' ? '输入新目录名...' : '输入新文件名（如 notes.md）...',
+              text: this.createName
+            })
+              .layoutWeight(1)
+              .height(30)
+              .fontSize(11)
+              .fontColor('#E2E8F8')
+              .placeholderColor('#6C7086')
+              .backgroundColor('#12131C')
+              .border({ width: 1, color: '#89B4FA', radius: 7 })
+              .onChange((v: string) => { this.createName = v; })
+
+            Button('创建', { type: ButtonType.Normal, stateEffect: false })
+              .height(30)
+              .padding({ left: 10, right: 10 })
+              .fontSize(10)
+              .fontColor('#11111B')
+              .backgroundColor('#A6E3A1')
+              .borderRadius(7)
+              .onClick(() => {
+                const name = this.createName.trim();
+                if (name.length > 0 && !name.includes('/')) {
+                  const full = this.joinRemotePath(this.currentPath, name);
+                  const isDir = this.createMode === 'dir';
+                  this.createMode = '';
+                  this.createName = '';
+                  this.onCreateItem(full, isDir);
+                }
+              })
+
+            Button('取消', { type: ButtonType.Normal, stateEffect: false })
+              .height(30)
+              .padding({ left: 8, right: 8 })
+              .fontSize(10)
+              .fontColor('#9399B2')
+              .backgroundColor('#161724')
+              .borderRadius(7)
+              .onClick(() => {
+                this.createMode = '';
+                this.createName = '';
+              })
+          }
+          .width('100%')
+        }
+      }
 
       // OSC 7 Terminal CWD quick sync strip
       if (this.terminalCwd.length > 0 && this.terminalCwd !== this.currentPath) {
@@ -316,10 +414,89 @@ export struct FileBrowser {
                             this.onDownloadFile(this.joinRemotePath(this.currentPath, entry.name));
                           })
                       }
+
+                      Button('改名', { type: ButtonType.Normal, stateEffect: false })
+                        .height(24)
+                        .padding({ left: 8, right: 8 })
+                        .fontSize(10)
+                        .fontColor('#CDD6F4')
+                        .backgroundColor('#242638')
+                        .borderRadius(6)
+                        .onClick(() => {
+                          this.renamingEntry = entry.name;
+                          this.renameDraft = entry.name;
+                          this.confirmDeleteEntry = '';
+                        })
+
+                      Button(this.confirmDeleteEntry === entry.name ? '确认删除?' : '删除', {
+                        type: ButtonType.Normal,
+                        stateEffect: false
+                      })
+                        .height(24)
+                        .padding({ left: 8, right: 8 })
+                        .fontSize(10)
+                        .fontColor(this.confirmDeleteEntry === entry.name ? '#11111B' : '#F38BA8')
+                        .backgroundColor(this.confirmDeleteEntry === entry.name ? '#F38BA8' : '#2B1F29')
+                        .border({ width: 1, color: '#5A3444', radius: 6 })
+                        .onClick(() => {
+                          if (this.confirmDeleteEntry === entry.name) {
+                            this.confirmDeleteEntry = '';
+                            this.expandedEntryName = '';
+                            this.onDeleteItem(this.joinRemotePath(this.currentPath, entry.name), entry.isDir);
+                          } else {
+                            this.confirmDeleteEntry = entry.name;
+                          }
+                        })
                     }
                   }
                   .scrollable(ScrollDirection.Horizontal)
                   .scrollBar(BarState.Off)
+                  .width('100%')
+                }
+
+                // Inline Rename Row
+                if (this.renamingEntry === entry.name) {
+                  Row({ space: 6 }) {
+                    TextInput({ text: this.renameDraft, placeholder: '输入新名称' })
+                      .layoutWeight(1)
+                      .height(28)
+                      .fontSize(11)
+                      .fontColor('#E2E8F8')
+                      .backgroundColor('#12131C')
+                      .border({ width: 1, color: '#89B4FA', radius: 6 })
+                      .onChange((v: string) => { this.renameDraft = v; })
+
+                    Button('确定', { type: ButtonType.Normal, stateEffect: false })
+                      .height(28)
+                      .padding({ left: 9, right: 9 })
+                      .fontSize(10)
+                      .fontColor('#11111B')
+                      .backgroundColor('#A6E3A1')
+                      .borderRadius(6)
+                      .onClick(() => {
+                        const next = this.renameDraft.trim();
+                        if (next.length > 0 && next !== entry.name && !next.includes('/')) {
+                          const oldFull = this.joinRemotePath(this.currentPath, entry.name);
+                          const newFull = this.joinRemotePath(this.currentPath, next);
+                          this.renamingEntry = '';
+                          this.expandedEntryName = '';
+                          this.onRenameItem(oldFull, newFull);
+                        } else {
+                          this.renamingEntry = '';
+                        }
+                      })
+
+                    Button('取消', { type: ButtonType.Normal, stateEffect: false })
+                      .height(28)
+                      .padding({ left: 8, right: 8 })
+                      .fontSize(10)
+                      .fontColor('#9399B2')
+                      .backgroundColor('#161724')
+                      .borderRadius(6)
+                      .onClick(() => {
+                        this.renamingEntry = '';
+                      })
+                  }
                   .width('100%')
                 }
               }
