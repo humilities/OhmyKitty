@@ -4,6 +4,26 @@
 
 ---
 
+## 2026-12-16 · UX-1 落地并真机装包（多标签工作区精准恢复与撤销 + `TabRuntimeContext` 状态解耦 + 64-bit 无碰撞草稿中心 + AI 通知点击直达与消息队列）
+
+### Track B · UX-1（v1.0 发布前日常稳定期核心工程项全部落地）
+- **使用技术与根因修复**：
+  1. **多标签工作区精准恢复 & 最近关闭标签即时撤销**（`model/WorkspaceState.ets`、`components/session/RecoverySheet.ets`、`pages/Index.ets`）：
+     - 彻底修复 `restoreAllSavedTabs()` 过去仅连首标签与异步切标签错位问题：先同步重建全部标签布局与每标签运行上下文，再按显式 `targetTabId` 逐一并发绑定连接所有远程标签（启用生物锁时整批恢复仅验证一次），最后切回上次活跃标签并弹出诚实汇总提示（已恢复标签数 / 已发起连接数 / 已删除主机数）；
+     - `RecoverySheet` 新增 **「仅恢复布局」** 与 **「恢复全部」** 双路径，并展示各标签上次保存的 `cwd` 与 `tmuxSession`；
+     - 关闭任意标签自动写入 `recentlyClosedTabs`（最多保留 8 条），在底栏上方弹出 5.5 秒 **「已关闭 xxx · [撤销]」** 悬浮条，并在 T1 工作区栏提供 **`↺ 恢复 (N)`** 一键找回原分屏布局与主机连接；
+  2. **`Tab / Pane / Session` 运行态解耦与回前台焦点高亮**（`model/WorkspaceState.ets`、`pages/Index.ets`）：
+     - 新增 `TabRuntimeContext` 与 `tabRuntimeMap`（按 `tabId` 独立持久化保存 `sftpPath / lastCwd / tmuxSession / activePaneIdx`），切换标签、自动重连（`scheduleAutoReconnect` / `triggerReconnectNow`）均严格绑定目标 `tabId`，杜绝跨标签状态污染；
+     - 应用从外部（如微信/浏览器）切回前台时，顶部短暂弹出 1.8 秒 **`当前焦点 · #N label · Pane M`** 提示胶囊，立刻明确输入去向；
+  3. **64-bit 无碰撞草稿键 & 统一加密草稿中心**（`services/DraftStore.ets`、`components/session/DraftCenterModal.ets`、`pages/Index.ets`）：
+     - 将 SFTP 草稿键由有损截断升级为**双种子 64-bit FNV-1a 哈希**（基于 `hostId + host:port + username + 规范化路径`），彻底消除同主机不同端口、中文目录与超长路径碰撞且严格满足 ArkData 80 字节键长限制；
+     - 在 `DraftStore` 新增轻量元数据索引（内容仍保持 HUKS 硬件加密、绝不打日志），构建 **`DraftCenterModal`**（支持按类型/主机筛选、在线解密预览、恢复到输入框、复制导出、单条删除、一键清理 7 天前过期草稿与清空全部），接入 `⌘` 命令面板与设置页；
+  4. **AI 系统通知点击直达原会话 & 多条提醒排队消息中心**（`services/AiNotifier.ets`、`entryability/EntryAbility.ets`、`components/session/AiAlertBanner.ets`、`components/session/AiAlertCenterModal.ets`、`pages/Index.ets`）：
+     - `AiNotifier.publish()` 为每条系统通知挂载携带 `alertId / tabId / paneIdx / hostId / hostName / kind` 的 HarmonyOS **`WantAgent`**，`EntryAbility` 在 `onCreate`（冷启动）与 `onNewWant`（热切回）统一派发 `pendingAiJumpSeq`，点击系统通知即刻跳转原标签并拉起回复框（原标签已关或冷启动时自动重连原主机）；
+     - 废除单槽覆盖，改为最多 40 条的 **`aiAlertList` 队列**（20 秒内同会话同标题自动合并计数 `×N`），`AiAlertBanner` 增加主机胶囊与 **`队列 N`** 快捷入口，新增 **`AiAlertCenterModal`**（未读计数、全部已读、定位会话、直达回复与清空历史）；
+  5. **扩容发布前极端场景回归清单**（`docs/PERF_AND_REGRESSION_REPORT.md`、`docs/ROADMAP_UX_V4.md`）：补齐 **T19–T38** 压力测试矩阵。
+- **验证与实装**：`hvigorw.bat assembleHap --no-daemon` **0 Error（9.71s）**，签名 HAP **`11.43 MB`**，已通过 `hdc install -r` 实装至 Huawei nova 12 Pro 真机（暂未打 Release Tag）。
+
 ## 2026-12-16 · 确立双轨并列演进蓝图（Track A `ROADMAP_V4.md` × Track B `ROADMAP_UX_V4.md`）
 
 - **文档沉淀与双轨规划**（`docs/ROADMAP_UX_V4.md`、`docs/ROADMAP_V4.md`）：

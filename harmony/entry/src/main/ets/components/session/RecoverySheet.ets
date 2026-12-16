@@ -8,6 +8,7 @@ export struct RecoverySheet {
   @Prop isLandscape: boolean = false;
 
   onRestoreAll: () => void = () => {};
+  onRestoreLayoutOnly: () => void = () => {};
   onRestoreOne: (tab: SavedTabSnapshot) => void = () => {};
   onDismiss: () => void = () => {};
 
@@ -28,16 +29,26 @@ export struct RecoverySheet {
     return '单窗格';
   }
 
+  private remoteCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.savedTabs.length; i++) {
+      if (this.savedTabs[i].wasRemote) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
   build() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
         Column({ space: 2 }) {
           Text($r('app.string.recovery_title'))
-            .fontColor('#E2E8F8')
+            .fontColor('#EDF1FF')
             .fontSize(14)
             .fontWeight(FontWeight.Bold)
-          Text(`上次工作区 · ${formatRelativeTime(this.savedAt)} · ${this.savedTabs.length} 个标签`)
-            .fontColor('#9399B2')
+          Text(`${this.savedTabs.length} 个标签 · ${this.remoteCount()} 个远程会话 · ${formatRelativeTime(this.savedAt)}`)
+            .fontColor('#8A93B2')
             .fontSize(10)
             .fontFamily('monospace')
         }
@@ -45,13 +56,13 @@ export struct RecoverySheet {
         .layoutWeight(1)
 
         Button('✕', { type: ButtonType.Normal, stateEffect: false })
-          .width(26)
-          .height(26)
+          .width(28)
+          .height(28)
           .padding(0)
           .fontSize(11)
           .fontColor('#CDD6F4')
-          .backgroundColor('#242638')
-          .borderRadius(7)
+          .backgroundColor('#1C2032')
+          .border({ width: 1, color: '#2E344D', radius: 8 })
           .onClick(() => this.onDismiss())
       }
       .width('100%')
@@ -68,8 +79,8 @@ export struct RecoverySheet {
 
               Column({ space: 2 }) {
                 Row({ space: 6 }) {
-                  Text(tab.hostName || tab.label)
-                    .fontColor('#E2E8F8')
+                  Text(`#${idx + 1} ${tab.hostName || tab.label}`)
+                    .fontColor('#EDF1FF')
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
                     .maxLines(1)
@@ -80,14 +91,28 @@ export struct RecoverySheet {
                       .fontSize(9)
                       .fontFamily('monospace')
                       .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                      .backgroundColor('#141520')
+                      .backgroundColor('#10121C')
                       .borderRadius(4)
                   }
+                  if (tab.tmuxSession && tab.tmuxSession.length > 0) {
+                    Text(`tmux:${tab.tmuxSession}`)
+                      .fontColor('#CBA6F7')
+                      .fontSize(9)
+                      .fontFamily('monospace')
+                      .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                      .backgroundColor('#1F1930')
+                      .borderRadius(4)
+                      .maxLines(1)
+                  }
                 }
-                Text(`${this.splitLabel(tab)} · ${formatRelativeTime(tab.lastActiveAt)}`)
-                  .fontColor('#7F849C')
+                Text(
+                  `${this.splitLabel(tab)}${tab.lastCwd && tab.lastCwd.length > 0 ? ` · ${tab.lastCwd}` : ''} · ${formatRelativeTime(tab.lastActiveAt)}`
+                )
+                  .fontColor('#7A829E')
                   .fontSize(10)
                   .fontFamily('monospace')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
@@ -107,27 +132,27 @@ export struct RecoverySheet {
             }
             .width('100%')
             .padding(9)
-            .backgroundColor('#1B1C2A')
-            .border({ width: 1, color: '#282A3D', radius: 9 })
+            .backgroundColor('#191C2B')
+            .border({ width: 1, color: '#262B40', radius: 10 })
           }, (tab: SavedTabSnapshot, idx: number) => `${idx}_${tab.label}_${tab.hostId ?? ''}`)
         }
       }
       .constraintSize({ maxHeight: this.isLandscape ? 140 : 220 })
 
-      Text($r('app.string.recovery_honest_note'))
-        .fontColor('#6C7086')
+      Text('恢复所有标签将逐一精准绑定对应主机并还原分屏/目录，不会自动重放历史危险命令。')
+        .fontColor('#6C738F')
         .fontSize(10)
         .width('100%')
 
       Row({ space: 8 }) {
-        Button($r('app.string.recovery_ignore'), { type: ButtonType.Normal, stateEffect: false })
+        Button('仅恢复布局', { type: ButtonType.Normal, stateEffect: false })
           .layoutWeight(1)
           .height(32)
           .fontSize(11)
           .fontColor('#CDD6F4')
-          .backgroundColor('#242638')
-          .border({ width: 1, color: '#34374E', radius: 8 })
-          .onClick(() => this.onDismiss())
+          .backgroundColor('#1C2032')
+          .border({ width: 1, color: '#2E344D', radius: 8 })
+          .onClick(() => this.onRestoreLayoutOnly())
 
         Button($r('app.string.recovery_restore_all'), { type: ButtonType.Normal, stateEffect: false })
           .layoutWeight(1)
@@ -145,8 +170,8 @@ export struct RecoverySheet {
     .constraintSize({ maxWidth: 500 })
     .margin({ top: this.isLandscape ? 14 : 52 })
     .padding(14)
-    .backgroundColor('#FA161724')
-    .border({ width: 1.5, color: '#89B4FA', radius: 14 })
-    .shadow({ radius: 28, color: '#BB000000', offsetX: 0, offsetY: 10 })
+    .backgroundColor('#F7131522')
+    .border({ width: 1, color: '#30354D', radius: 16 })
+    .shadow({ radius: 32, color: '#CC000000', offsetX: 0, offsetY: 12 })
   }
 }

@@ -14,10 +14,35 @@ export default class EntryAbility extends UIAbility {
   private suspendDelayId: number = -1;
   private continuousRunning: boolean = false;
 
+  private dispatchNotificationWant(want?: Want): void {
+    if (!want || !want.parameters) {
+      return;
+    }
+    const params = want.parameters as Record<string, Object>;
+    const action = params['omkAction'];
+    if (action !== 'open_ai_alert') {
+      return;
+    }
+    const payload = JSON.stringify({
+      alertId: typeof params['alertId'] === 'number' ? params['alertId'] : 0,
+      tabId: typeof params['tabId'] === 'number' ? params['tabId'] : -1,
+      paneIdx: typeof params['paneIdx'] === 'number' ? params['paneIdx'] : 0,
+      hostId: typeof params['hostId'] === 'string' ? params['hostId'] : '',
+      hostName: typeof params['hostName'] === 'string' ? params['hostName'] : '',
+      kind: typeof params['kind'] === 'string' ? params['kind'] : 'waiting_input'
+    });
+    AppStorage.setOrCreate('pendingAiJumpJson', payload);
+    const seq = AppStorage.get<number>('pendingAiJumpSeq') ?? 0;
+    AppStorage.setOrCreate('pendingAiJumpSeq', seq + 1);
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate('foregroundSeq', 0);
     AppStorage.setOrCreate('backgroundSeq', 0);
     AppStorage.setOrCreate('remoteSessionActive', false);
+    AppStorage.setOrCreate('pendingAiJumpSeq', 0);
+    AppStorage.setOrCreate('pendingAiJumpJson', '');
+    this.dispatchNotificationWant(want);
     try {
       const store = new HostStore(this.context);
       const lang = store.getAppLanguage();
@@ -28,6 +53,11 @@ export default class EntryAbility extends UIAbility {
       // ignore on devices without preferred language API
     }
     hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onCreate');
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.dispatchNotificationWant(want);
+    hilog.info(DOMAIN, 'OhmyKitty', '%{public}s', 'Ability onNewWant');
   }
 
   onDestroy(): void {

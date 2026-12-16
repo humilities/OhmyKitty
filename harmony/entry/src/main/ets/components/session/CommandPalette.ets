@@ -176,6 +176,24 @@ export struct CommandPalette {
       payload: 'toggle_orientation'
     });
     items.push({
+      id: 'act_ai_alerts',
+      category: 'AI',
+      title: '打开 AI 消息中心（通知队列与历史）',
+      subtitle: '查看所有等待确认/已完成提醒并一键定位会话',
+      accent: '#FAB387',
+      kind: 'action',
+      payload: 'open_ai_alerts'
+    });
+    items.push({
+      id: 'act_draft_center',
+      category: '草稿',
+      title: '打开未保存草稿中心（Prompt / SFTP）',
+      subtitle: '浏览、恢复、导出或清理 HUKS 加密草稿',
+      accent: '#89B4FA',
+      kind: 'action',
+      payload: 'open_draft_center'
+    });
+    items.push({
       id: 'act_guide',
       category: '帮助',
       title: '打开新手指南 & 常见问答',

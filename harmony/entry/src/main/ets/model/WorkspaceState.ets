@@ -19,12 +19,30 @@ export interface SavedTabSnapshot {
   splitRatio: number;
   lastActiveAt: number;
   wasRemote: boolean;
+  // UX-1 extended per-tab workspace restoration fields (optional for backward compatibility)
+  activePaneIdx?: number;
+  sftpPath?: string;
+  lastCwd?: string;
+  tmuxSession?: string;
 }
 
 export interface SavedWorkspaceSnapshot {
   tabs: SavedTabSnapshot[];
   activeIndex: number;
   savedAt: number;
+}
+
+export interface TabRuntimeContext {
+  sftpPath: string;
+  lastCwd: string;
+  tmuxSession: string;
+  activePaneIdx: number;
+}
+
+export interface ClosedTabRecord {
+  id: string;
+  closedAt: number;
+  snapshot: SavedTabSnapshot;
 }
 
 export function reasonTitle(code: DisconnectReasonCode): string {

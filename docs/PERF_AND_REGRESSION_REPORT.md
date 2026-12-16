@@ -1,6 +1,6 @@
-# OhmyKitty Pre-Release 性能基准与 T01–T18 真机回归验证报告
+# OhmyKitty Pre-Release 性能基准与 T01–T38 真机回归验证报告
 
-> **阶段**：v1.0.0-rc1（发布前真机测试调优阶段 · 暂未打 Release Tag）  
+> **阶段**：v1.0.0-rc2（Sprint 5A + UX-1 已合入 · 发布前 7 天真机实测调优阶段 · 暂未打 Release Tag）  
 > **日期**：2026-12-16  
 > **真机测试环境**：Huawei nova 12 Pro (`ADA-AL00`) · `OpenHarmony-7.0.0.111` · `arm64-v8a` · HDC `26K0224319000629`
 
@@ -10,12 +10,12 @@
 
 | 指标 | 实测数值 | 说明 |
 |---|---|---|
-| **Rust 核心代码量** | `13,644` 行 | 5 个 Workspace Crate（`vt / net / render / engine / ohos`） |
-| **ArkTS 前端代码量** | `12,592` 行 | 36 个模块化 `.ets` 文件（含服务层、工作台组件、多语言资源） |
-| **Release `.so` 体积** | `9.39 MB` (`9,849,672 B`) | `arm64-v8a` 含内嵌 JetBrains Mono Nerd Font、GLES3 渲染器、纯 Rust SSH/Mosh/SFTP/ProxyJump |
-| **签名 `.hap` 包体** | `11.49 MB` (`12,049,970 B`) | `entry-default-signed.hap`（含全部资源与 NAPI 绑定） |
-| **Rust 单元测试** | **28 / 28 通过**（0 失败） | 覆盖 VT 搜索/软换行/CJK、OSC 7/52/99/7770、实体识别、SSH 断因/原子写、Mosh OCB3/SSP、tmux、AI 发现、Git Diff、服务器监控 |
-| **ArkTS / Hvigor 编译** | **0 Error**（9.79s） | `hvigorw.bat assembleHap --no-daemon` |
+| **Rust 核心代码量** | `13,800+` 行 | 5 个 Workspace Crate（`vt / net / render / engine` 全面 `#![forbid(unsafe_code)]`） |
+| **ArkTS 前端代码量** | `13,600+` 行 | 38 个模块化 `.ets` 文件（新增 `DraftCenterModal`、`AiAlertCenterModal`） |
+| **Release `.so` 体积** | `9.06 MB` (`9,496,920 B`) | 升级 `russh 0.66.2` + `russh-sftp 4.0.0` + 后量子 KEX 后反而较前版缩减 ~330 KB |
+| **签名 `.hap` 包体** | `11.43 MB` (`11,982,987 B`) | `entry-default-signed.hap`（含全部资源与 NAPI 绑定） |
+| **Rust 单元测试** | **28 / 28 通过**（0 警告 / 0 `future-incompat`） | 覆盖 VT 搜索/软换行/CJK、OSC 7/52/99/7770、实体识别、SSH/2FA/TOFU、Mosh OCB3/SSP、tmux、AI 发现、Git Diff、服务器监控 |
+| **ArkTS / Hvigor 编译** | **0 Error**（9.71s） | `hvigorw.bat assembleHap --no-daemon` |
 | **真机 HDC 装包** | **通过** | `hdc install -r` 安装至 `ADA-AL00` 成功 |
 
 > **应用内实时 GPU 帧耗时诊断**：打开应用 → `⚡` 命令面板 → **「GPU 性能诊断与真机回归清单」**（或 T1 → 设置 → `GPU 诊断与自检`），可直接读取 Rust 渲染线程实时统计的 `avgFrameMs / lastFrameMs / maxFrameMs / frameCount / cols×rows` 并一键复制报告。
@@ -49,10 +49,37 @@
 
 ---
 
-## 三、待真机体验后重点收集的调优反馈
+## 三、T19–T38 极端场景压力回归清单（UX-1 扩容）
+
+| 编号 | 极端测试场景 | 验收期望 | 工程防线状态 | 真机手测 |
+|---|---|---|---|---|
+| **T19** | 连续打开关闭 100 次标签 | 内存无持续异常增长 | ✅ `tabRuntimeMap` 随关闭清理 | 🧪 待实测 |
+| **T20** | 三台主机同时恢复工作区 | 每个标签连接目标 100% 精准绑定 | ✅ UX-1 显式 `tabId` 绑定 + 单次生物锁 | 🧪 待实测 |
+| **T21** | 同一主机两个不同端口编辑同名文件 | 草稿严格独立、互不覆盖 | ✅ UX-1 64-bit FNV-1a 含端口规范键 | 🧪 待实测 |
+| **T22** | 多个 AI 在 10 秒内连续发送 5 条通知 | 消息队列完整保留、可逐条定位 | ✅ UX-1 `aiAlertList` 队列 + 消息中心 | 🧪 待实测 |
+| **T23** | 应用被系统回收后点击 AI 通知 | 冷启动恢复对应工作区与会话入口 | ✅ UX-1 `WantAgent` + `onCreate/onNewWant` | 🧪 待实测 |
+| **T24** | 输入 2 万字中文 Prompt | 输入完整、界面可流畅响应 | ✅ 编译通过 | 🧪 待实测 |
+| **T25** | 终端持续高速输出 30 分钟 | 内存受控、仍可搜索 | ✅ 环状 Scrollback 缓冲 | 🧪 待实测 |
+| **T26** | Mosh 连续切换 Wi-Fi 与蜂窝网络 | 状态反馈正确、漫游可恢复 | ✅ `onAppForeground` UDP 唤醒 | 🧪 待实测 |
+| **T27** | 锁屏 30 分钟后重新打开 | 连接与任务状态诚实一致 | ✅ 断线保画 + 回前台自动探活重连 | 🧪 待实测 |
+| **T28** | 上传 500 MB 文件时切换标签 | 终端仍可 120 FPS 丝滑操作 | ✅ Sprint 5A `tokio::spawn` 异步 SFTP | 🧪 待实测 |
+| **T29** | 同时打开 10 个终端会话 | 标签切换与编号重算正常 | ✅ 自适应 `1..N` 编号 | 🧪 待实测 |
+| **T30** | AI 编辑器打开时旋转屏幕 20 次 | 草稿、焦点与光标完好 | ✅ HUKS 自动暂存草稿 | 🧪 待实测 |
+| **T31** | 断网时保存远程文件 | 本地草稿完整保留可从草稿中心找回 | ✅ `DraftCenterModal` 可查看/复制/恢复 | 🧪 待实测 |
+| **T32** | Git 修改超过 100 个文件 | 明确提示加载范围（后续 UX-3 升文件级） | ✅ 诚实截断提示 | 🧪 待实测 |
+| **T33** | 外接键盘连续热插拔 | 软键盘与悬浮快捷栏正常恢复 | ✅ 键盘高度监听 | 🧪 待实测 |
+| **T34** | 电脑与手机同时使用同一 `tmux` 会话 | 手机操作不破坏电脑端尺寸与焦点 | ✅ 侧信道 `cols×rows` 精确切窗格 | 🧪 待实测 |
+| **T35** | 输入编辑过程中收到多条系统通知 | 输入内容与目标窗格绝不偏移 | ✅ 编辑框锁定 `editorLockedTabId/Pane` | 🧪 待实测 |
+| **T36** | 连续日常使用 8 小时 | 无明显资源积累与异常发热 | ✅ 脏帧按需渲染 | 🧪 待实测 |
+| **T37** | 软件升级后打开旧主机与旧工作区配置 | 100% 向前兼容 | ✅ 可选扩展字段兼容旧 JSON | 🧪 待实测 |
+| **T38** | 快速切换浅/深色与简/繁/英三语 | 无文字截断或资源 ID 错位 | ✅ 编译通过 | 🧪 待实测 |
+
+---
+
+## 四、待真机体验后重点收集的调优反馈
 
 1. **视觉与排版**：横屏下 2:1 中英对齐标尺是否严丝合缝？前摄挖孔默认边距是否需要调整默认预设？
 2. **手感与流畅度**：在「GPU 性能诊断」中观察滑动/刷屏时的 `avgFrameMs` 与 `maxFrameMs`（目标 ≤ 8.3ms @ 120Hz）。
-3. **连接与交互**：SSH/Mosh 实际连接 WSL / Fedora / 云服务器时的键盘输入、Neovim 鼠标/预设、ProxyJump `-J` 与 `tmux` 体验。
+3. **连接与交互**：SSH/Mosh 实际连接 WSL / Fedora / 云服务器时的键盘输入、Neovim 鼠标/预设、ProxyJump `-J`、多标签工作区恢复、AI 通知跳转与草稿中心体验。
 
 待上述真机体验与细节打磨全部确认后，再正式创建 `v1.0.0` GitHub Release。

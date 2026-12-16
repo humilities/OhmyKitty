@@ -21,8 +21,8 @@ import {
 } from '../model/HostStore';
 import { KeyVault } from '../model/KeyVault';
 import { CtrlMode, InputRouter } from '../services/InputRouter';
-import { DraftStorageMode, DraftStore } from '../services/DraftStore';
-import { AiAlertItem, AiAlertKind, AiNotifier } from '../services/AiNotifier';
+import { DraftMeta, DraftMetaInput, DraftStorageMode, DraftStore } from '../services/DraftStore';
+import { AiAlertItem, AiAlertKind, AiNotificationTarget, AiNotifier } from '../services/AiNotifier';
 import { KeyboardPresets, KeyboardScene, VirtualKey } from '../services/KeyboardPresets';
 import { DeviceLayout, ResponsiveLayoutMetrics } from '../services/DeviceLayout';
 import { PastePreview } from '../components/input/PastePreview';
@@ -36,6 +36,8 @@ import { OnboardingSheet } from '../components/session/OnboardingSheet';
 import { TmuxInspectResponse, TmuxPanel } from '../components/session/TmuxPanel';
 import { AiPanel } from '../components/session/AiPanel';
 import { AiAlertBanner } from '../components/session/AiAlertBanner';
+import { AiAlertCenterModal } from '../components/session/AiAlertCenterModal';
+import { DraftCenterModal } from '../components/session/DraftCenterModal';
 import { GitDiffModal } from '../components/session/GitDiffModal';
 import { HostManagerPanel } from '../components/session/HostManagerPanel';
 import { CommandPalette, PaletteAction } from '../components/session/CommandPalette';
@@ -50,10 +52,12 @@ import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
 import { NewOutputBadge } from '../components/terminal/NewOutputBadge';
 import {
   canAutoReconnect,
+  ClosedTabRecord,
   DisconnectReasonCode,
   SavedTabSnapshot,
   SavedWorkspaceSnapshot,
   SessionConnectionState,
+  TabRuntimeContext,
   WorkspaceStore
 } from '../model/WorkspaceState';
 
@@ -222,6 +226,7 @@ struct Index {
   @StorageProp('keyboardHeightPx') @Watch('onKeyboardHeightChange') keyboardHeightPx: number = 0;
   @StorageProp('foregroundSeq') @Watch('onAppForeground') foregroundSeq: number = 0;
   @StorageProp('backgroundSeq') @Watch('onAppBackground') backgroundSeq: number = 0;
+  @StorageProp('pendingAiJumpSeq') @Watch('onPendingAiJump') pendingAiJumpSeq: number = 0;
 
   @State showConnectBar: boolean = false;
   @State showCommandPalette: boolean = false;
@@ -238,6 +243,10 @@ struct Index {
   @State fwdRefreshSeq: number = 0;
   @State aiNotifyEnabled: boolean = true;
   @State activeAiAlert: AiAlertItem | null = null;
+  @State aiAlertList: AiAlertItem[] = [];
+  @State showAiAlertCenter: boolean = false;
+  @State draftList: DraftMeta[] = [];
+  @State showDraftCenter: boolean = false;
   @State appLanguage: AppLanguageMode = 'system';
 
   // Input Safety (Paste Preview), Broadcast & Orientation Preferences (Sprint 1A)
@@ -281,6 +290,10 @@ struct Index {
   @State showRecoverySheet: boolean = false;
   @State recoveryTabs: SavedTabSnapshot[] = [];
   @State recoverySavedAt: number = 0;
+  @State recoveryActiveIndex: number = 0;
+  @State recentlyClosedTabs: ClosedTabRecord[] = [];
+  @State undoClosedRecord: ClosedTabRecord | null = null;
+  @State focusFlashLabel: string = '';
 
   // Selection, Split Pane & Toast feedback state
   @State toastText: string = '';
@@ -358,6 +371,9 @@ struct Index {
   private flingTimer: number = -1;
   private flingAccumVp: number = 0;
   private scrollAnchorXPx: number = 0;
+  private tabRuntimeMap: Map<number, TabRuntimeContext> = new Map();
+  private undoToastTimer: number = -1;
+  private focusFlashTimer: number = -1;
   private scrollAnchorYPx: number = 0;
   private isSelecting: boolean = false;
   private toastTimer: number = -1;
@@ -402,6 +418,7 @@ struct Index {
           ohmykitty.setSafePadding(this.safeTopPx, this.safeSidePx, this.safeSidePx);
         }
         this.draftStore = new DraftStore(ctx, this.draftMode);
+        this.draftList = this.draftStore.listDrafts();
         this.workspaceStore = new WorkspaceStore(ctx);
         const savedWs = this.workspaceStore.load();
         if (savedWs && savedWs.tabs.length > 0) {
@@ -410,6 +427,7 @@ struct Index {
           if (hasInteresting && ageMs < 7 * 24 * 3600 * 1000) {
             this.recoveryTabs = savedWs.tabs;
             this.recoverySavedAt = savedWs.savedAt;
+            this.recoveryActiveIndex = Math.max(0, Math.min(savedWs.activeIndex ?? 0, savedWs.tabs.length - 1));
             this.showRecoverySheet = true;
           }
         }
@@ -426,6 +444,7 @@ struct Index {
       this.savedHosts = [];
     }
     this.startTofuPoller();
+    this.consumePendingAiJumpIfAny();
   }
 
   aboutToDisappear(): void {
@@ -436,6 +455,14 @@ struct Index {
     if (this.toastTimer >= 0) {
       clearTimeout(this.toastTimer);
       this.toastTimer = -1;
+    }
+    if (this.undoToastTimer >= 0) {
+      clearTimeout(this.undoToastTimer);
+      this.undoToastTimer = -1;
+    }
+    if (this.focusFlashTimer >= 0) {
+      clearTimeout(this.focusFlashTimer);
+      this.focusFlashTimer = -1;
     }
     if (this.wakeReconnectTimer >= 0) {
       clearTimeout(this.wakeReconnectTimer);
@@ -455,25 +482,81 @@ struct Index {
     this.reconnCountdownSec = 0;
   }
 
+  private getOrInitTabRuntime(tabId: number): TabRuntimeContext {
+    const existing = this.tabRuntimeMap.get(tabId);
+    if (existing) {
+      return existing;
+    }
+    const fresh: TabRuntimeContext = {
+      sftpPath: '.',
+      lastCwd: '',
+      tmuxSession: '',
+      activePaneIdx: 0,
+    };
+    this.tabRuntimeMap.set(tabId, fresh);
+    return fresh;
+  }
+
+  private saveCurrentTabRuntime(): void {
+    const rt = this.getOrInitTabRuntime(this.activeTabId);
+    rt.sftpPath = this.sftpPath;
+    rt.lastCwd = this.activeCwd;
+    rt.activePaneIdx = this.activePaneIdx;
+  }
+
+  private restoreTabRuntime(tabId: number): void {
+    const rt = this.getOrInitTabRuntime(tabId);
+    this.sftpPath = rt.sftpPath || '.';
+    this.activeCwd = rt.lastCwd || '';
+    this.activePaneIdx = rt.activePaneIdx;
+  }
+
+  private refreshDraftList(): void {
+    this.draftList = this.draftStore ? this.draftStore.listDrafts() : [];
+  }
+
+  private triggerFocusFlash(): void {
+    const tab = this.activeTab();
+    const label = tab ? tab.label : 'local';
+    const paneNum = ohmykitty.activePaneIndex() + 1;
+    this.activePaneIdx = paneNum - 1;
+    this.focusFlashLabel = `当前焦点 · #${this.activeTabDisplayNum()} ${label}${this.splitMode !== 'none' ? ` · Pane ${paneNum}` : ''}`;
+    if (this.focusFlashTimer >= 0) {
+      clearTimeout(this.focusFlashTimer);
+    }
+    this.focusFlashTimer = setTimeout(() => {
+      this.focusFlashLabel = '';
+      this.focusFlashTimer = -1;
+    }, 1800);
+  }
+
+  private buildSavedTabSnapshot(t: TabItem, now: number): SavedTabSnapshot {
+    const isRemote = t.lastHost !== undefined && t.connState !== 'local';
+    const rt = this.tabRuntimeMap.get(t.id);
+    return {
+      label: t.label,
+      hostId: t.lastHost?.id,
+      hostName: t.lastHost?.name,
+      protocol: t.protocol ?? t.lastHost?.protocol ?? 'ssh',
+      env: t.env ?? t.lastHost?.env ?? 'default',
+      splitMode: t.splitMode ?? 'none',
+      splitRatio: t.splitRatio ?? 0.5,
+      lastActiveAt: now,
+      wasRemote: isRemote,
+      activePaneIdx: rt ? rt.activePaneIdx : (t.id === this.activeTabId ? this.activePaneIdx : 0),
+      sftpPath: rt ? rt.sftpPath : (t.id === this.activeTabId ? this.sftpPath : '.'),
+      lastCwd: rt ? rt.lastCwd : (t.id === this.activeTabId ? this.activeCwd : ''),
+      tmuxSession: rt ? rt.tmuxSession : '',
+    };
+  }
+
   private persistWorkspace(): void {
     if (!this.workspaceStore) {
       return;
     }
+    this.saveCurrentTabRuntime();
     const now = Date.now();
-    const snapshots: SavedTabSnapshot[] = this.tabs.map((t): SavedTabSnapshot => {
-      const isRemote = t.lastHost !== undefined && t.connState !== 'local';
-      return {
-        label: t.label,
-        hostId: t.lastHost?.id,
-        hostName: t.lastHost?.name,
-        protocol: t.protocol ?? t.lastHost?.protocol ?? 'ssh',
-        env: t.env ?? t.lastHost?.env ?? 'default',
-        splitMode: t.splitMode ?? 'none',
-        splitRatio: t.splitRatio ?? 0.5,
-        lastActiveAt: now,
-        wasRemote: isRemote,
-      };
-    });
+    const snapshots: SavedTabSnapshot[] = this.tabs.map((t): SavedTabSnapshot => this.buildSavedTabSnapshot(t, now));
     const activeIdx = Math.max(0, this.tabs.findIndex((t) => t.id === this.activeTabId));
     const snap: SavedWorkspaceSnapshot = {
       tabs: snapshots,
@@ -565,7 +648,7 @@ struct Index {
       this.stopReconnectTimer();
       const targetTab = this.tabs.find((t) => t.id === tabId);
       if (targetTab && targetTab.lastHost && targetTab.connState === 'reconnecting') {
-        this.connectSavedHost(targetTab.lastHost);
+        this.connectSavedHost(targetTab.lastHost, targetTab.id);
       }
     }, 1000);
   }
@@ -577,7 +660,7 @@ struct Index {
     }
     this.stopReconnectTimer();
     this.userManualDisconnect = false;
-    this.connectSavedHost(active.lastHost);
+    this.connectSavedHost(active.lastHost, active.id);
   }
 
   private cancelAutoReconnect(): void {
@@ -599,8 +682,16 @@ struct Index {
     this.syncRemoteKeepAlive();
   }
 
-  private restoreSingleSavedTab(saved: SavedTabSnapshot): void {
+  private async restoreSingleSavedTab(saved: SavedTabSnapshot): Promise<void> {
     this.showRecoverySheet = false;
+    const tid = this.activeTabId;
+    const rt = this.getOrInitTabRuntime(tid);
+    rt.sftpPath = saved.sftpPath || '.';
+    rt.lastCwd = saved.lastCwd || '';
+    rt.tmuxSession = saved.tmuxSession || '';
+    rt.activePaneIdx = saved.activePaneIdx ?? 0;
+    this.restoreTabRuntime(tid);
+
     if (saved.splitMode !== 'none') {
       ohmykitty.splitPane(saved.splitMode === 'h');
       this.updateActiveTabSplit(saved.splitMode, saved.splitRatio);
@@ -610,42 +701,96 @@ struct Index {
     if (saved.wasRemote && saved.hostId) {
       const profile = this.savedHosts.find((h) => h.id === saved.hostId);
       if (profile) {
-        this.connectSavedHost(profile);
+        await this.connectSavedHost(profile, tid);
         return;
       }
       this.showToast('原主机配置已删除，已恢复本地布局');
     }
   }
 
-  private restoreAllSavedTabs(): void {
+  private async restoreAllSavedTabs(connectRemotes: boolean = true): Promise<void> {
     const toRestore = this.recoveryTabs.slice();
+    const targetActiveIdx = Math.max(0, Math.min(this.recoveryActiveIndex, Math.max(0, toRestore.length - 1)));
     this.showRecoverySheet = false;
     if (toRestore.length === 0) {
       return;
     }
-    // Restore first tab into current Tab #1, then create additional tabs if any
+
+    // Step 1: Create every tab & split layout synchronously, recording exact tabId -> SavedTabSnapshot mapping
+    const createdTabIds: number[] = [];
+    const remoteTargets: Array<[number, HostProfile]> = [];
+    let missingHosts = 0;
+
     for (let i = 0; i < toRestore.length; i++) {
       const st = toRestore[i];
       if (i > 0) {
         this.onCreateTab();
       }
+      const tid = this.activeTabId;
+      createdTabIds.push(tid);
+
+      const rt = this.getOrInitTabRuntime(tid);
+      rt.sftpPath = st.sftpPath || '.';
+      rt.lastCwd = st.lastCwd || '';
+      rt.tmuxSession = st.tmuxSession || '';
+      rt.activePaneIdx = st.activePaneIdx ?? 0;
+
       if (st.splitMode !== 'none') {
         ohmykitty.splitPane(st.splitMode === 'h');
         this.updateActiveTabSplit(st.splitMode, st.splitRatio);
         ohmykitty.setSplitRatio(st.splitRatio);
         ohmykitty.refreshSplitPanes();
       }
+
       if (st.wasRemote && st.hostId) {
         const profile = this.savedHosts.find((h) => h.id === st.hostId);
         if (profile) {
-          this.updateActiveTab(profile.name, profile, profile.env ?? 'default');
-          if (i === 0) {
-            this.connectSavedHost(profile);
+          this.updateTabById(tid, profile.name, profile, profile.env ?? 'default');
+          if (connectRemotes) {
+            remoteTargets.push([tid, profile]);
           }
+        } else {
+          missingHosts += 1;
         }
       }
     }
-    this.showToast(`已恢复 ${toRestore.length} 个工作区标签`);
+
+    // Step 2: Verify biometric lock at most ONCE for the entire workspace restore batch
+    let connectedCount = 0;
+    if (connectRemotes && remoteTargets.length > 0) {
+      if (this.biometricLock) {
+        const passed = await BiometricAuth.verify(`恢复工作区并解锁 ${remoteTargets.length} 台主机`);
+        if (!passed) {
+          this.showToast(`✓ 已恢复 ${toRestore.length} 个标签布局（生物认证已取消）`);
+          if (createdTabIds[targetActiveIdx] !== undefined) {
+            this.onSwitchTab(createdTabIds[targetActiveIdx]);
+          }
+          return;
+        }
+      }
+      for (let j = 0; j < remoteTargets.length; j++) {
+        const pair = remoteTargets[j];
+        const ok = await this.connectSavedHost(pair[1], pair[0], true);
+        if (ok) {
+          connectedCount += 1;
+        }
+      }
+    }
+
+    // Step 3: Return focus strictly to the user's last active tab
+    const finalTabId = createdTabIds[targetActiveIdx] ?? createdTabIds[0];
+    if (finalTabId !== undefined) {
+      this.onSwitchTab(finalTabId);
+    }
+
+    const parts: string[] = [`✓ 已恢复 ${toRestore.length} 个标签`];
+    if (connectRemotes && connectedCount > 0) {
+      parts.push(`✓ 已发起 ${connectedCount} 台主机连接`);
+    }
+    if (missingHosts > 0) {
+      parts.push(`⚠ ${missingHosts} 台原主机配置已删除`);
+    }
+    this.showToast(parts.join(' · '));
   }
 
   private stopKeyRepeat(): void {
@@ -756,6 +901,11 @@ struct Index {
       this.wakeReconnectTimer = -1;
     }, 4500);
 
+    // Briefly highlight active tab & pane when returning from another app (UX-1)
+    if (!this.hasOpenModal()) {
+      this.triggerFocusFlash();
+    }
+
     // If the active remote session already dropped while sleeping, reconnect cleanly
     const active = this.activeTab();
     if (
@@ -767,7 +917,7 @@ struct Index {
       this.stopReconnectTimer();
       this.pendingWakeReconnect = false;
       this.showToast(`正在恢复连接 ${active.lastHost.name}...`);
-      this.connectSavedHost(active.lastHost);
+      this.connectSavedHost(active.lastHost, active.id);
     }
   }
 
@@ -894,8 +1044,12 @@ struct Index {
               this.hideKeyboard();
             } else if (ev.type === 'cwd' && typeof ev.path === 'string') {
               this.activeCwd = ev.path;
+              const rt = this.getOrInitTabRuntime(this.activeTabId);
+              rt.lastCwd = ev.path;
             } else if (ev.type === 'pane' && typeof ev.index === 'number') {
               this.activePaneIdx = ev.index;
+              const rt = this.getOrInitTabRuntime(this.activeTabId);
+              rt.activePaneIdx = ev.index;
               this.syncActivePaneSearchState();
             } else if (ev.type === 'broadcast') {
               this.broadcastActive = ev.active === true;
@@ -981,6 +1135,26 @@ struct Index {
     ohmykitty.respondHostKey(trust);
   }
 
+  private unreadAiAlertCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.aiAlertList.length; i++) {
+      if (!this.aiAlertList[i].read) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  private syncActiveAiAlertFromQueue(): void {
+    for (let i = 0; i < this.aiAlertList.length; i++) {
+      if (!this.aiAlertList[i].read) {
+        this.activeAiAlert = this.aiAlertList[i];
+        return;
+      }
+    }
+    this.activeAiAlert = null;
+  }
+
   private triggerAiAlert(
     kind: AiAlertKind,
     title: string,
@@ -988,16 +1162,182 @@ struct Index {
     source: 'osc99' | 'heuristic',
     tabId: number
   ): void {
-    this.activeAiAlert = {
-      id: Date.now(),
+    const targetTab = this.tabs.find((t: TabItem) => t.id === tabId) ?? this.activeTab();
+    const hostId = targetTab?.lastHost?.id ?? '';
+    const hostName = targetTab?.lastHost?.name ?? targetTab?.label ?? 'local';
+    const paneIdx = tabId === this.activeTabId ? ohmykitty.activePaneIndex() : 0;
+    const now = Date.now();
+
+    // Merge duplicate alert from same tab/kind/title within 20s instead of flooding queue
+    let merged: AiAlertItem | null = null;
+    const nextList: AiAlertItem[] = [];
+    for (let i = 0; i < this.aiAlertList.length; i++) {
+      const existing = this.aiAlertList[i];
+      if (
+        merged === null &&
+        existing.tabId === tabId &&
+        existing.kind === kind &&
+        existing.title === title &&
+        now - existing.createdAt < 20000
+      ) {
+        merged = {
+          id: existing.id,
+          kind: kind,
+          title: title,
+          body: body.length > 0 ? body : existing.body,
+          source: source,
+          tabId: tabId,
+          paneIdx: paneIdx,
+          hostId: hostId,
+          hostName: hostName,
+          createdAt: now,
+          read: false,
+          repeatCount: existing.repeatCount + 1
+        };
+      } else {
+        nextList.push(existing);
+      }
+    }
+
+    const item: AiAlertItem = merged ?? {
+      id: now + Math.floor(Math.random() * 1000),
       kind: kind,
       title: title,
       body: body,
       source: source,
       tabId: tabId,
+      paneIdx: paneIdx,
+      hostId: hostId,
+      hostName: hostName,
+      createdAt: now,
+      read: false,
+      repeatCount: 1
     };
+
+    const updated = [item, ...nextList].slice(0, 40);
+    this.aiAlertList = updated;
+    this.activeAiAlert = item;
+
     if (this.aiNotifyEnabled) {
-      AiNotifier.publish(kind, title, body);
+      const target: AiNotificationTarget = {
+        alertId: item.id,
+        tabId: tabId,
+        paneIdx: paneIdx,
+        hostId: hostId,
+        hostName: hostName,
+        kind: kind
+      };
+      AiNotifier.publish(kind, title, body, this.hostContext, target);
+    }
+  }
+
+  private markAiAlertRead(alertId: number): void {
+    this.aiAlertList = this.aiAlertList.map((a: AiAlertItem): AiAlertItem => {
+      if (a.id === alertId) {
+        return {
+          id: a.id,
+          kind: a.kind,
+          title: a.title,
+          body: a.body,
+          source: a.source,
+          tabId: a.tabId,
+          paneIdx: a.paneIdx,
+          hostId: a.hostId,
+          hostName: a.hostName,
+          createdAt: a.createdAt,
+          read: true,
+          repeatCount: a.repeatCount
+        };
+      }
+      return a;
+    });
+    this.syncActiveAiAlertFromQueue();
+  }
+
+  private markAllAiAlertsRead(): void {
+    this.aiAlertList = this.aiAlertList.map((a: AiAlertItem): AiAlertItem => ({
+      id: a.id,
+      kind: a.kind,
+      title: a.title,
+      body: a.body,
+      source: a.source,
+      tabId: a.tabId,
+      paneIdx: a.paneIdx,
+      hostId: a.hostId,
+      hostName: a.hostName,
+      createdAt: a.createdAt,
+      read: true,
+      repeatCount: a.repeatCount
+    }));
+    this.activeAiAlert = null;
+  }
+
+  private async jumpToAiAlert(item: AiAlertItem, openPrompt: boolean): Promise<void> {
+    this.markAiAlertRead(item.id);
+    this.showAiAlertCenter = false;
+    this.showConnectBar = false;
+    this.showRecoverySheet = false;
+
+    const existingTab = this.tabs.find((t: TabItem) => t.id === item.tabId);
+    if (existingTab) {
+      if (existingTab.id !== this.activeTabId) {
+        this.onSwitchTab(existingTab.id);
+      }
+      this.triggerFocusFlash();
+      if (openPrompt) {
+        this.openCommandEditor('', 'prompt');
+      }
+      return;
+    }
+
+    // Cold-start / closed-tab fallback: reconnect the originating host profile if available
+    if (item.hostId.length > 0) {
+      const profile = this.savedHosts.find((h: HostProfile) => h.id === item.hostId);
+      if (profile) {
+        this.showToast(`正在重连 ${profile.name} 以继续 AI 会话...`);
+        await this.connectSavedHost(profile);
+        if (openPrompt) {
+          this.openCommandEditor('', 'prompt');
+        }
+        return;
+      }
+    }
+    this.showToast('原 AI 会话标签已关闭，可从主机列表重新连接');
+  }
+
+  private onPendingAiJump(): void {
+    if (this.pendingAiJumpSeq <= 0) {
+      return;
+    }
+    this.consumePendingAiJumpIfAny();
+  }
+
+  private consumePendingAiJumpIfAny(): void {
+    const raw = AppStorage.get<string>('pendingAiJumpJson') ?? '';
+    if (!raw) {
+      return;
+    }
+    AppStorage.setOrCreate('pendingAiJumpJson', '');
+    try {
+      const target = JSON.parse(raw) as AiNotificationTarget;
+      const found = this.aiAlertList.find((a: AiAlertItem) => a.id === target.alertId);
+      const item: AiAlertItem = found ?? {
+        id: target.alertId || Date.now(),
+        kind: target.kind || 'waiting_input',
+        title: target.kind === 'waiting_input' ? 'AI 等待输入' : 'AI 任务完成',
+        body: '',
+        source: 'osc99',
+        tabId: target.tabId,
+        paneIdx: target.paneIdx ?? 0,
+        hostId: target.hostId ?? '',
+        hostName: target.hostName ?? '',
+        createdAt: Date.now(),
+        read: false,
+        repeatCount: 1
+      };
+      this.jumpToAiAlert(item, target.kind === 'waiting_input');
+    } catch (_) {
+      // ignore malformed notification payload
     }
   }
 
@@ -1190,10 +1530,11 @@ struct Index {
     return '';
   }
 
-  private updateActiveTab(label: string, lastHost?: HostProfile, envOverride?: HostEnv): void {
-    const nextEnv: HostEnv = envOverride ?? (label === 'local' ? 'default' : (lastHost?.env ?? this.activeTabEnv()));
+  private updateTabById(tabId: number, label: string, lastHost?: HostProfile, envOverride?: HostEnv): void {
+    const existing = this.tabs.find((t: TabItem) => t.id === tabId);
+    const nextEnv: HostEnv = envOverride ?? (label === 'local' ? 'default' : (lastHost?.env ?? existing?.env ?? 'default'));
     this.tabs = this.tabs.map((t) => {
-      if (t.id === this.activeTabId) {
+      if (t.id === tabId) {
         return {
           id: t.id,
           label: label,
@@ -1211,6 +1552,10 @@ struct Index {
       return t;
     });
     this.persistWorkspace();
+  }
+
+  private updateActiveTab(label: string, lastHost?: HostProfile, envOverride?: HostEnv): void {
+    this.updateTabById(this.activeTabId, label, lastHost, envOverride);
   }
 
   private syncActiveTabSplit(): void {
@@ -1398,12 +1743,14 @@ struct Index {
   }
 
   private onCreateTab(): void {
+    this.saveCurrentTabRuntime();
     this.stopKeyRepeat();
     this.clearTempModifiers();
     const newId = ohmykitty.createTab();
     const nextNum = this.tabs.length + 1;
     this.tabs = [...this.tabs, { id: newId, label: `tab#${nextNum}`, env: 'default', splitMode: 'none', splitRatio: 0.5 }];
     this.activeTabId = newId;
+    this.restoreTabRuntime(newId);
     this.syncActiveTabSplit();
     this.syncActiveTabConnectionUi();
     this.syncActivePaneSearchState();
@@ -1411,10 +1758,15 @@ struct Index {
   }
 
   private onSwitchTab(id: number): void {
+    if (id === this.activeTabId) {
+      return;
+    }
+    this.saveCurrentTabRuntime();
     this.stopKeyRepeat();
     this.clearTempModifiers();
     this.activeTabId = id;
     ohmykitty.switchTab(id);
+    this.restoreTabRuntime(id);
     this.syncActiveTabSplit();
     this.syncActiveTabConnectionUi();
     this.syncActivePaneSearchState();
@@ -1424,7 +1776,28 @@ struct Index {
     if (this.tabs.length <= 1) {
       return;
     }
+    this.saveCurrentTabRuntime();
+    const closingTab = this.tabs.find((t: TabItem) => t.id === id);
+    if (closingTab) {
+      const now = Date.now();
+      const rec: ClosedTabRecord = {
+        id: `closed_${now}_${id}`,
+        closedAt: now,
+        snapshot: this.buildSavedTabSnapshot(closingTab, now)
+      };
+      this.recentlyClosedTabs = [rec, ...this.recentlyClosedTabs].slice(0, 8);
+      this.undoClosedRecord = rec;
+      if (this.undoToastTimer >= 0) {
+        clearTimeout(this.undoToastTimer);
+      }
+      this.undoToastTimer = setTimeout(() => {
+        this.undoClosedRecord = null;
+        this.undoToastTimer = -1;
+      }, 5500);
+    }
+
     ohmykitty.closeTab(id);
+    this.tabRuntimeMap.delete(id);
     const remaining: TabItem[] = this.tabs
       .filter((t: TabItem): boolean => t.id !== id)
       .map((t: TabItem, idx: number): TabItem => {
@@ -1446,10 +1819,45 @@ struct Index {
     this.tabs = remaining;
     if (this.activeTabId === id && remaining.length > 0) {
       this.activeTabId = remaining[remaining.length - 1].id;
+      ohmykitty.switchTab(this.activeTabId);
     }
+    this.restoreTabRuntime(this.activeTabId);
     this.syncActiveTabSplit();
     this.syncActiveTabConnectionUi();
+    this.syncActivePaneSearchState();
     this.persistWorkspace();
+  }
+
+  private async restoreClosedTab(rec: ClosedTabRecord): Promise<void> {
+    if (this.undoClosedRecord && this.undoClosedRecord.id === rec.id) {
+      this.undoClosedRecord = null;
+    }
+    this.recentlyClosedTabs = this.recentlyClosedTabs.filter((r: ClosedTabRecord) => r.id !== rec.id);
+    this.onCreateTab();
+    const tid = this.activeTabId;
+    const snap = rec.snapshot;
+    const rt = this.getOrInitTabRuntime(tid);
+    rt.sftpPath = snap.sftpPath || '.';
+    rt.lastCwd = snap.lastCwd || '';
+    rt.tmuxSession = snap.tmuxSession || '';
+    rt.activePaneIdx = snap.activePaneIdx ?? 0;
+    this.restoreTabRuntime(tid);
+
+    if (snap.splitMode !== 'none') {
+      ohmykitty.splitPane(snap.splitMode === 'h');
+      this.updateActiveTabSplit(snap.splitMode, snap.splitRatio);
+      ohmykitty.setSplitRatio(snap.splitRatio);
+      ohmykitty.refreshSplitPanes();
+    }
+    if (snap.wasRemote && snap.hostId) {
+      const profile = this.savedHosts.find((h: HostProfile) => h.id === snap.hostId);
+      if (profile) {
+        this.showToast(`已恢复标签并重连 ${profile.name}`);
+        await this.connectSavedHost(profile, tid);
+        return;
+      }
+    }
+    this.showToast(`已恢复标签 ${snap.hostName || snap.label}`);
   }
 
   private formatBytes(size: number): string {
@@ -1490,6 +1898,8 @@ struct Index {
       if (res.ok) {
         this.sftpPath = res.path ?? targetPath;
         this.sftpEntries = res.entries ?? [];
+        const rt = this.getOrInitTabRuntime(this.activeTabId);
+        rt.sftpPath = this.sftpPath;
       } else {
         this.statusNotice = res.error ?? 'SFTP error';
       }
@@ -1569,8 +1979,32 @@ struct Index {
   private sftpDraftKeyFor(remotePath: string): string {
     const active = this.activeTab();
     const host = active?.lastHost?.host ?? 'local';
+    const port = active?.lastHost?.port ?? 22;
     const user = active?.lastHost?.username ?? 'user';
-    return DraftStore.sftpKey(host, user, remotePath);
+    const hostId = active?.lastHost?.id ?? '';
+    return DraftStore.sftpKey(host, user, remotePath, port, hostId);
+  }
+
+  private sftpDraftMetaFor(remotePath: string): DraftMetaInput {
+    const active = this.activeTab();
+    const h = active?.lastHost;
+    return {
+      kind: 'sftp',
+      hostLabel: h ? `${h.name} (${h.host}:${h.port})` : 'local',
+      hostKey: h ? `${h.id}_${h.host}:${h.port}` : 'local',
+      targetLabel: remotePath
+    };
+  }
+
+  private promptDraftMetaFor(tabId: number, paneIdx: number): DraftMetaInput {
+    const tab = this.tabs.find((t: TabItem) => t.id === tabId) ?? this.activeTab();
+    const h = tab?.lastHost;
+    return {
+      kind: 'prompt',
+      hostLabel: h ? `${h.name} (${h.host}:${h.port})` : (tab?.label ?? 'local'),
+      hostKey: h ? `${h.id}_${h.host}:${h.port}` : 'local',
+      targetLabel: `${tab?.label ?? 'local'} / Pane ${paneIdx + 1}`
+    };
   }
 
   private async openNativePreview(remotePath: string, fileName: string, mimeType: string): Promise<void> {
@@ -1919,6 +2353,17 @@ struct Index {
       case 'toggle_orientation':
         this.toggleOrientation();
         break;
+      case 'open_ai_alerts':
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showAiAlertCenter = true;
+        break;
+      case 'open_draft_center':
+        this.refreshDraftList();
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showDraftCenter = true;
+        break;
       case 'open_guide':
         this.showOnboarding = true;
         break;
@@ -2229,6 +2674,8 @@ struct Index {
       this.showDiagnosticsModal ||
       this.showServerMonitor ||
       this.showKnownHostsModal ||
+      this.showAiAlertCenter ||
+      this.showDraftCenter ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -2254,6 +2701,8 @@ struct Index {
     this.showDiagnosticsModal = false;
     this.showServerMonitor = false;
     this.showKnownHostsModal = false;
+    this.showAiAlertCenter = false;
+    this.showDraftCenter = false;
     this.showGitDiffModal = false;
     this.showFilteredLogs = false;
     this.showKittyConfModal = false;
@@ -2276,6 +2725,8 @@ struct Index {
       this.showDiagnosticsModal ||
       this.showServerMonitor ||
       this.showKnownHostsModal ||
+      this.showAiAlertCenter ||
+      this.showDraftCenter ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -2376,35 +2827,51 @@ struct Index {
     }
   }
 
-  private async connectSavedHost(profile: HostProfile): Promise<void> {
-    if (this.biometricLock) {
-      this.statusNotice = 'Verifying Face / Fingerprint...';
-      const passed = await BiometricAuth.verify(`Unlock SSH key for ${profile.name}`);
+  private async connectSavedHost(
+    profile: HostProfile,
+    targetTabId?: number,
+    skipBiometric: boolean = false
+  ): Promise<boolean> {
+    const tid = targetTabId !== undefined ? targetTabId : this.activeTabId;
+    if (this.biometricLock && !skipBiometric) {
+      this.statusNotice = '正在验证面容 / 指纹...';
+      const passed = await BiometricAuth.verify(`解锁 ${profile.name} 的 SSH 凭据`);
       if (!passed) {
-        this.statusNotice = 'Biometric verification cancelled';
-        return;
+        this.statusNotice = '生物识别验证已取消';
+        return false;
       }
     }
 
-    this.statusNotice = 'Unlocking HUKS vault...';
+    this.statusNotice = '正在解密 HUKS 凭据...';
     try {
       const secret = profile.encryptedSecret.length > 0
         ? await KeyVault.decryptSecret(profile.encryptedSecret)
         : '';
+      // Always bind native Rust connect call explicitly to targetTabId even across async await!
+      if (!this.tabs.some((t: TabItem) => t.id === tid)) {
+        this.statusNotice = '';
+        return false;
+      }
+      if (this.activeTabId !== tid) {
+        this.activeTabId = tid;
+        ohmykitty.switchTab(tid);
+      }
       const useMosh = profile.protocol === 'mosh';
       await this.dispatchSshOrMoshConnect(profile, secret);
       const env: HostEnv = profile.env ?? 'default';
       this.userManualDisconnect = false;
       this.stopReconnectTimer();
       ohmykitty.setPaneProd(env === 'prod');
-      this.updateActiveTab(`${useMosh ? 'mosh:' : ''}${profile.username}@${profile.host}`, profile, env);
-      this.updateTabConnection(this.activeTabId, 'connecting', '', '', useMosh ? 'mosh' : 'ssh');
+      this.updateTabById(tid, `${useMosh ? 'mosh:' : ''}${profile.username}@${profile.host}`, profile, env);
+      this.updateTabConnection(tid, 'connecting', '', '', useMosh ? 'mosh' : 'ssh');
       this.syncRemoteKeepAlive();
       this.statusNotice = '';
       this.showConnectBar = false;
       this.hideKeyboard();
+      return true;
     } catch (err) {
-      this.statusNotice = `HUKS decrypt failed: ${JSON.stringify(err)}`;
+      this.statusNotice = `HUKS 解密失败: ${JSON.stringify(err)}`;
+      return false;
     }
   }
 
@@ -2804,28 +3271,33 @@ struct Index {
         })
       }
 
-      // Actionable AI Waiting-for-Input / Task-Completed Alert Banner (Sprint 3C)
-      if (this.activeAiAlert !== null && !this.showCommandEditor) {
+      // Actionable AI Waiting-for-Input / Task-Completed Alert Banner (Sprint 3C + UX-1 Queue)
+      if (this.activeAiAlert !== null && !this.showCommandEditor && !this.showAiAlertCenter) {
         AiAlertBanner({
           alert: this.activeAiAlert,
+          unreadCount: this.unreadAiAlertCount(),
           topOffsetVp: this.broadcastActive ? 54 : (this.searchBarVisible ? 84 : 10),
           onOpenPrompt: () => {
-            const targetTab = this.activeAiAlert?.tabId ?? this.activeTabId;
-            this.activeAiAlert = null;
-            if (targetTab !== this.activeTabId) {
-              this.onSwitchTab(targetTab);
+            if (this.activeAiAlert) {
+              this.jumpToAiAlert(this.activeAiAlert, true);
             }
-            this.openCommandEditor('', 'prompt');
           },
-          onFocusTab: (tid: number) => {
-            this.activeAiAlert = null;
-            this.showConnectBar = false;
-            if (tid !== this.activeTabId) {
-              this.onSwitchTab(tid);
+          onFocusTab: (_tid: number) => {
+            if (this.activeAiAlert) {
+              this.jumpToAiAlert(this.activeAiAlert, false);
             }
+          },
+          onOpenCenter: () => {
+            this.showConnectBar = false;
+            this.hideKeyboard();
+            this.showAiAlertCenter = true;
           },
           onDismiss: () => {
-            this.activeAiAlert = null;
+            if (this.activeAiAlert) {
+              this.markAiAlertRead(this.activeAiAlert.id);
+            } else {
+              this.activeAiAlert = null;
+            }
           }
         })
       }
@@ -2866,8 +3338,15 @@ struct Index {
           savedTabs: this.recoveryTabs,
           savedAt: this.recoverySavedAt,
           isLandscape: this.isLandscape,
-          onRestoreAll: () => this.restoreAllSavedTabs(),
-          onRestoreOne: (saved: SavedTabSnapshot) => this.restoreSingleSavedTab(saved),
+          onRestoreAll: () => {
+            this.restoreAllSavedTabs(true);
+          },
+          onRestoreLayoutOnly: () => {
+            this.restoreAllSavedTabs(false);
+          },
+          onRestoreOne: (saved: SavedTabSnapshot) => {
+            this.restoreSingleSavedTab(saved);
+          },
           onDismiss: () => {
             this.showRecoverySheet = false;
           }
@@ -2925,6 +3404,48 @@ struct Index {
           .margin({ top: this.broadcastActive ? 54 : 14 })
           .backgroundColor('#E6A6E3A1')
           .borderRadius(12)
+      }
+
+      // UX-1: Foreground Return Active-Focus Flash Pill
+      if (this.focusFlashLabel.length > 0 && this.toastText.length === 0 && !this.hasOpenModal()) {
+        Text(this.focusFlashLabel)
+          .fontColor('#EDF1FF')
+          .fontSize(10)
+          .fontFamily('monospace')
+          .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+          .margin({ top: this.broadcastActive ? 54 : 14 })
+          .backgroundColor('#E6181B2C')
+          .border({ width: 1, color: '#89B4FA', radius: 11 })
+      }
+
+      // UX-1: Recently Closed Tab Undo Bar
+      if (this.undoClosedRecord !== null && !this.hasOpenModal()) {
+        Row({ space: 10 }) {
+          Text(`已关闭 ${this.undoClosedRecord.snapshot.hostName || this.undoClosedRecord.snapshot.label}`)
+            .fontColor('#EDF1FF')
+            .fontSize(11)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Button('撤销', { type: ButtonType.Normal, stateEffect: false })
+            .height(24)
+            .padding({ left: 10, right: 10 })
+            .fontSize(10)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#11111B')
+            .backgroundColor('#89B4FA')
+            .borderRadius(7)
+            .onClick(() => {
+              if (this.undoClosedRecord) {
+                this.restoreClosedTab(this.undoClosedRecord);
+              }
+            })
+        }
+        .padding({ left: 12, right: 8, top: 6, bottom: 6 })
+        .backgroundColor('#F0161928')
+        .border({ width: 1, color: '#384166', radius: 12 })
+        .shadow({ radius: 18, color: '#99000000', offsetX: 0, offsetY: 6 })
+        .position({ x: '50%', y: '100%' })
+        .translate({ x: '-50%', y: -(this.dockBottomMarginVp() + 86) })
       }
 
       // Floating Frosted Capsule Dock (spacious 4-button core + hairline divider + scrollable keycaps; auto-hides behind modals)
@@ -3384,6 +3905,23 @@ struct Index {
                   .backgroundColor('#161724')
                   .border({ width: 1, color: '#2F3248', radius: 8 })
                   .onClick(() => this.onCreateTab())
+
+                if (this.recentlyClosedTabs.length > 0) {
+                  Button(`↺ 恢复 (${this.recentlyClosedTabs.length})`, { type: ButtonType.Normal, stateEffect: false })
+                    .height(28)
+                    .padding({ left: 9, right: 9 })
+                    .fontSize(10)
+                    .fontFamily('monospace')
+                    .fontColor('#F9E2AF')
+                    .backgroundColor('#232018')
+                    .border({ width: 1, color: '#473F28', radius: 8 })
+                    .onClick(() => {
+                      const latest = this.recentlyClosedTabs[0];
+                      if (latest) {
+                        this.restoreClosedTab(latest);
+                      }
+                    })
+                }
               }
             }
             .scrollable(ScrollDirection.Horizontal)
@@ -4074,6 +4612,40 @@ struct Index {
                 }
                 .width('100%')
 
+                Row({ space: 6 }) {
+                  Button(`草稿中心 (${this.draftList.length})`, {
+                    type: ButtonType.Normal,
+                    stateEffect: false
+                  })
+                    .layoutWeight(1)
+                    .height(28)
+                    .fontSize(10)
+                    .fontColor('#89B4FA')
+                    .backgroundColor('#1A233A')
+                    .border({ width: 1, color: '#2E4069', radius: 7 })
+                    .onClick(() => {
+                      this.refreshDraftList();
+                      this.showConnectBar = false;
+                      this.showDraftCenter = true;
+                    })
+
+                  Button(`AI 消息 (${this.aiAlertList.length})`, {
+                    type: ButtonType.Normal,
+                    stateEffect: false
+                  })
+                    .layoutWeight(1)
+                    .height(28)
+                    .fontSize(10)
+                    .fontColor('#FAB387')
+                    .backgroundColor('#2A1F1A')
+                    .border({ width: 1, color: '#52392C', radius: 7 })
+                    .onClick(() => {
+                      this.showConnectBar = false;
+                      this.showAiAlertCenter = true;
+                    })
+                }
+                .width('100%')
+
                 Button(`已信任主机指纹 known_hosts (${this.knownHosts.length})`, {
                   type: ButtonType.Normal,
                   stateEffect: false
@@ -4165,12 +4737,19 @@ struct Index {
           canvasHeightVp: this.canvasHeightVp,
           onDraftSave: (text: string) => {
             if (this.draftStore) {
-              this.draftStore.saveDraft(this.sftpDraftKeyFor(this.sftpPreviewPath), text);
+              this.draftStore.saveDraft(
+                this.sftpDraftKeyFor(this.sftpPreviewPath),
+                text,
+                this.sftpDraftMetaFor(this.sftpPreviewPath)
+              ).then(() => {
+                this.refreshDraftList();
+              });
             }
           },
           onDraftClear: () => {
             if (this.draftStore) {
               this.draftStore.clearDraft(this.sftpDraftKeyFor(this.sftpPreviewPath));
+              this.refreshDraftList();
             }
           },
           onDownload: (path: string) => {
@@ -4945,7 +5524,13 @@ struct Index {
           onDraftChange: (nextText: string) => {
             if (this.draftStore) {
               const key = DraftStore.paneKey(this.editorLockedTabId, this.editorLockedPaneIdx);
-              this.draftStore.saveDraft(key, nextText);
+              this.draftStore.saveDraft(
+                key,
+                nextText,
+                this.promptDraftMetaFor(this.editorLockedTabId, this.editorLockedPaneIdx)
+              ).then(() => {
+                this.refreshDraftList();
+              });
             }
           },
           onRelockToCurrent: () => {
@@ -4979,6 +5564,7 @@ struct Index {
             if (ok) {
               if (this.draftStore) {
                 this.draftStore.clearDraft(DraftStore.paneKey(tabId, paneIdx));
+                this.refreshDraftList();
               }
               this.editorReturnDrawerTab = '';
               this.showCommandEditor = false;
@@ -5002,6 +5588,77 @@ struct Index {
           onConfirm: (finalText: string, stripTrailing: boolean, broadcastAll: boolean) => {
             this.pendingPasteText = '';
             InputRouter.sendPaste(finalText, stripTrailing, broadcastAll);
+          }
+        })
+      }
+
+      // UX-1: AI Message Center Modal (Multi-alert Queue & History)
+      if (this.showAiAlertCenter) {
+        AiAlertCenterModal({
+          alerts: this.aiAlertList,
+          isLandscape: this.isLandscape,
+          onJumpAlert: (item: AiAlertItem, openPrompt: boolean) => {
+            this.jumpToAiAlert(item, openPrompt);
+          },
+          onMarkAllRead: () => {
+            this.markAllAiAlertsRead();
+          },
+          onClearAll: () => {
+            this.aiAlertList = [];
+            this.activeAiAlert = null;
+          },
+          onClose: () => {
+            this.showAiAlertCenter = false;
+          }
+        })
+      }
+
+      // UX-1: Unified Draft Center Modal (HUKS Encrypted Prompts & SFTP Drafts)
+      if (this.showDraftCenter) {
+        DraftCenterModal({
+          drafts: this.draftList,
+          isLandscape: this.isLandscape,
+          onLoadPreview: async (key: string): Promise<string> => {
+            return this.draftStore ? await this.draftStore.loadDraft(key) : '';
+          },
+          onRestoreDraft: (meta: DraftMeta, content: string) => {
+            this.showDraftCenter = false;
+            if (content.length === 0) {
+              this.showToast('草稿内容为空');
+              return;
+            }
+            this.openCommandEditor(content, meta.kind === 'prompt' ? 'prompt' : 'raw');
+          },
+          onCopyDraft: (meta: DraftMeta, content: string) => {
+            if (content.length === 0) {
+              this.showToast('草稿内容为空');
+              return;
+            }
+            this.copyTextToClipboard(content, `已复制草稿：${meta.targetLabel}`);
+          },
+          onDeleteDraft: (key: string) => {
+            if (this.draftStore) {
+              this.draftStore.clearDraft(key);
+              this.refreshDraftList();
+              this.showToast('已删除草稿');
+            }
+          },
+          onPruneStale: () => {
+            if (this.draftStore) {
+              const removed = this.draftStore.pruneStaleDrafts(7 * 24 * 3600 * 1000);
+              this.refreshDraftList();
+              this.showToast(removed > 0 ? `已清理 ${removed} 条 7 天前过期草稿` : '没有 7 天前的过期草稿');
+            }
+          },
+          onClearAll: () => {
+            if (this.draftStore) {
+              this.draftStore.clearAllDrafts();
+              this.refreshDraftList();
+              this.showToast('已清空全部草稿');
+            }
+          },
+          onClose: () => {
+            this.showDraftCenter = false;
           }
         })
       }
