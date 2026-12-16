@@ -74,7 +74,7 @@ export struct AiPanel {
   private readonly launchers: QuickLauncher[] = [
     { cmd: 'claude', label: 'Claude', color: '#FAB387' },
     { cmd: 'codex', label: 'Codex', color: '#94E2D5' },
-    { cmd: 'gemini', label: 'Gemini', color: '#89B4FA' },
+    { cmd: 'agy', label: 'Gemini (agy)', color: '#89B4FA' },
     { cmd: 'opencode', label: 'OpenCode', color: '#CBA6F7' },
     { cmd: 'aider', label: 'Aider', color: '#A6E3A1' },
   ];
@@ -211,65 +211,73 @@ export struct AiPanel {
 
   build() {
     Column({ space: 8 }) {
-      // Header bar
+      // Header row 1: Title + Notification toggle + Refresh (zero clipping on narrow portrait!)
       Row({ space: 6 }) {
         Text('AI CLI 工作台')
           .fontColor('#CBA6F7')
-          .fontSize(11)
+          .fontSize(12)
           .fontWeight(FontWeight.Medium)
         Blank()
         Button(this.notificationsEnabled ? '通知 ON' : '通知 OFF', {
           type: ButtonType.Normal,
           stateEffect: false
         })
-          .height(24)
-          .padding({ left: 8, right: 8 })
+          .height(26)
+          .padding({ left: 9, right: 9 })
           .fontSize(10)
           .fontColor(this.notificationsEnabled ? '#A6E3A1' : '#7F849C')
           .backgroundColor(this.notificationsEnabled ? '#1F2F28' : '#161724')
-          .border({ width: 1, color: this.notificationsEnabled ? '#3B5E48' : '#2A2C3E', radius: 6 })
+          .border({ width: 1, color: this.notificationsEnabled ? '#3B5E48' : '#2A2C3E', radius: 7 })
           .onClick(() => this.onToggleNotifications(!this.notificationsEnabled))
-
-        Button('写 Prompt', { type: ButtonType.Normal, stateEffect: false })
-          .height(24)
-          .padding({ left: 8, right: 8 })
-          .fontSize(10)
-          .fontColor('#11111B')
-          .backgroundColor('#CBA6F7')
-          .borderRadius(6)
-          .onClick(() => this.onOpenPromptOnly())
-
-        if (this.isRemoteConnected) {
-          Button('Git Diff', { type: ButtonType.Normal, stateEffect: false })
-            .height(24)
-            .padding({ left: 7, right: 7 })
-            .fontSize(10)
-            .fontColor('#94E2D5')
-            .backgroundColor('#18292E')
-            .border({ width: 1, color: '#2F555D', radius: 6 })
-            .onClick(() => this.onOpenGitDiff(this.activeCwd))
-
-          Button('传图', { type: ButtonType.Normal, stateEffect: false })
-            .height(24)
-            .padding({ left: 7, right: 7 })
-            .fontSize(10)
-            .fontColor('#F9E2AF')
-            .backgroundColor('#29241A')
-            .border({ width: 1, color: '#52462E', radius: 6 })
-            .onClick(() => this.onUploadImageToAi(this.activeCwd))
-        }
 
         Button(this.busy ? '...' : $r('app.string.btn_reload'), {
           type: ButtonType.Normal,
           stateEffect: false
         })
-          .height(24)
-          .padding({ left: 8, right: 8 })
+          .height(26)
+          .padding({ left: 10, right: 10 })
           .fontSize(10)
           .fontColor('#89B4FA')
-          .backgroundColor('#161724')
-          .border({ width: 1, color: '#2A2C3E', radius: 6 })
+          .backgroundColor('#1A2236')
+          .border({ width: 1, color: '#2E3D61', radius: 7 })
           .onClick(() => this.scanAiSessions())
+      }
+      .width('100%')
+
+      // Header row 2: Evenly balanced quick-action strip (Prompt / Git Diff / Upload Image)
+      Row({ space: 6 }) {
+        Button('写 Prompt', { type: ButtonType.Normal, stateEffect: false })
+          .layoutWeight(1)
+          .height(28)
+          .padding(0)
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#11111B')
+          .backgroundColor('#CBA6F7')
+          .borderRadius(8)
+          .onClick(() => this.onOpenPromptOnly())
+
+        if (this.isRemoteConnected) {
+          Button('Git Diff', { type: ButtonType.Normal, stateEffect: false })
+            .layoutWeight(1)
+            .height(28)
+            .padding(0)
+            .fontSize(11)
+            .fontColor('#94E2D5')
+            .backgroundColor('#18292E')
+            .border({ width: 1, color: '#2F555D', radius: 8 })
+            .onClick(() => this.onOpenGitDiff(this.activeCwd))
+
+          Button('传图给 AI', { type: ButtonType.Normal, stateEffect: false })
+            .layoutWeight(1)
+            .height(28)
+            .padding(0)
+            .fontSize(11)
+            .fontColor('#F9E2AF')
+            .backgroundColor('#29241A')
+            .border({ width: 1, color: '#52462E', radius: 8 })
+            .onClick(() => this.onUploadImageToAi(this.activeCwd))
+        }
       }
       .width('100%')
 
@@ -318,16 +326,17 @@ export struct AiPanel {
               Row({ space: 5 }) {
                 ForEach(this.launchers, (l: QuickLauncher) => {
                   Button(`+ ${l.label}`, { type: ButtonType.Normal, stateEffect: false })
-                    .height(24)
-                    .padding({ left: 8, right: 8 })
+                    .height(26)
+                    .padding({ left: 9, right: 9 })
                     .fontSize(10)
                     .fontFamily('monospace')
                     .fontColor(l.color)
                     .backgroundColor('#161724')
-                    .border({ width: 1, color: '#2A2C3E', radius: 6 })
+                    .border({ width: 1, color: '#2A2C3E', radius: 7 })
                     .onClick(() => this.launchTool(l.cmd, l.label))
                 }, (l: QuickLauncher) => l.cmd)
               }
+              .padding({ right: 12 })
             }
             .scrollable(ScrollDirection.Horizontal)
             .scrollBar(BarState.Off)

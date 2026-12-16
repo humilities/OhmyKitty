@@ -320,12 +320,13 @@ export struct HostManagerPanel {
           Column({ space: 6 }) {
             TextInput({ placeholder: '按名称 / IP / 用户名 / 分组筛选主机...', text: this.searchQuery })
               .width('100%')
-              .height(30)
-              .fontSize(11)
+              .height(36)
+              .padding({ left: 10, right: 10, top: 0, bottom: 0 })
+              .fontSize(12)
               .fontColor('#E2E8F8')
               .placeholderColor('#6C7086')
-              .backgroundColor('#141520')
-              .border({ width: 1, color: '#282A3D', radius: 8 })
+              .backgroundColor('#11131D')
+              .border({ width: 1, color: '#282C42', radius: 9 })
               .onChange((v: string) => { this.searchQuery = v; })
 
             if (this.groupList().length > 1) {

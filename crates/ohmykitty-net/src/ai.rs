@@ -33,7 +33,7 @@ impl AiToolKind {
         match self {
             Self::ClaudeCode => "Claude Code",
             Self::CodexCli => "Codex CLI",
-            Self::GeminiCli => "Gemini CLI",
+            Self::GeminiCli => "Gemini (agy)",
             Self::OpenCode => "OpenCode",
             Self::Aider => "Aider",
             Self::CursorAgent => "Cursor Agent",
@@ -99,7 +99,13 @@ pub fn identify_ai_tool(command: &str, window_name: &str, pane_title: &str) -> O
     if combined.contains("codex") {
         return Some(AiToolKind::CodexCli);
     }
-    if combined.contains("gemini") {
+    if combined.contains("gemini")
+        || combined.contains("antigravity")
+        || command.trim().eq_ignore_ascii_case("agy")
+        || combined
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .any(|tok| tok == "agy")
+    {
         return Some(AiToolKind::GeminiCli);
     }
     if combined.contains("opencode") {
@@ -234,7 +240,7 @@ pub fn build_ai_inspect_command() -> &'static str {
         "while IFS='\t' read -r s wi wn pi cmd cwd title act; do ",
         "  lc=$(printf '%s %s %s' \"$cmd\" \"$wn\" \"$title\" | tr 'A-Z' 'a-z'); ",
         "  case \"$lc\" in ",
-        "    *claude*|*codex*|*gemini*|*opencode*|*aider*|*cursor-agent*) ",
+        "    *claude*|*codex*|*gemini*|*antigravity*|*opencode*|*aider*|*cursor-agent*|agy|agy\\ *|*\\ agy|*\\ agy\\ *) ",
         "      printf '__OMK_AI_PANE__\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \"$s\" \"$wi\" \"$wn\" \"$pi\" \"$cmd\" \"$cwd\" \"$title\" \"$act\"; ",
         "      tmux capture-pane -p -t \"${s}:${wi}.${pi}\" -S -6 2>/dev/null | tail -n 5 | sed 's/^/__OMK_AI_TAIL__:/'; ",
         "      ;; ",
@@ -404,15 +410,21 @@ pub fn build_launch_ai_session_command(
 ) -> Result<String, String> {
     let valid = validate_session_name(session_name)?;
     let allowed_cmd = match tool_cmd.trim() {
-        "claude" | "codex" | "gemini" | "opencode" | "aider" => tool_cmd.trim(),
+        "claude" | "codex" | "gemini" | "agy" | "opencode" | "aider" => tool_cmd.trim(),
         _ => return Err("Unsupported AI CLI command".to_string()),
     };
     let mut cmd = format!("tmux new-session -d -s {}", shell_quote(&valid));
     if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.push_str(&format!(" -c {}", shell_quote(dir)));
     }
-    // Keep interactive shell open if the AI CLI exits so user can inspect output
-    let launch_inner = format!("{allowed_cmd}; exec ${{SHELL:-bash}} -l");
+    // Run inside the user's login+interactive shell (`-lic`) so ~/.zshrc / ~/.bashrc / ~/.local/bin PATH is loaded;
+    // for Gemini / agy, prefer `agy` and gracefully fall back to `gemini`.
+    let body = if allowed_cmd == "agy" || allowed_cmd == "gemini" {
+        "if command -v agy >/dev/null 2>&1; then agy; elif command -v gemini >/dev/null 2>&1; then gemini; else echo \"未找到 agy 或 gemini 命令\"; fi; exec ${SHELL:-bash} -l".to_string()
+    } else {
+        format!("{allowed_cmd}; exec ${{SHELL:-bash}} -l")
+    };
+    let launch_inner = format!("${{SHELL:-bash}} -lic {}", shell_quote(&body));
     cmd.push_str(&format!(" {}", shell_quote(&launch_inner)));
     Ok(cmd)
 }
@@ -579,6 +591,9 @@ mod tests {
         assert!(cmd.contains("tmux new-session -d -s 'ai-claude'"));
         assert!(cmd.contains("-c '/home/u/my app'"));
         assert!(cmd.contains("claude; exec"));
+        let agy_cmd = build_launch_ai_session_command("ai-agy", "agy", None).unwrap();
+        assert!(agy_cmd.contains("command -v agy"));
+        assert_eq!(identify_ai_tool("agy", "zsh", ""), Some(AiToolKind::GeminiCli));
         assert!(build_launch_ai_session_command("bad", "rm -rf /", None).is_err());
     }
 

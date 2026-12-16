@@ -2158,6 +2158,50 @@ struct Index {
     });
   }
 
+  private hasDismissiblePanel(): boolean {
+    return (
+      this.showConnectBar ||
+      this.showCommandEditor ||
+      this.showCommandPalette ||
+      this.showFontTestModal ||
+      this.showDiagnosticsModal ||
+      this.showServerMonitor ||
+      this.showGitDiffModal ||
+      this.showFilteredLogs ||
+      this.showKittyConfModal ||
+      this.showOnboarding ||
+      this.showTrackpad ||
+      this.pendingPasteText.length > 0 ||
+      this.pendingPathTarget !== null ||
+      this.pendingDevUrl !== null ||
+      this.pendingEntityTarget !== null
+    );
+  }
+
+  private dismissActivePanels(): boolean {
+    const hadAny = this.hasDismissiblePanel() || this.lastSelectedText.length > 0;
+    if (!hadAny) {
+      return false;
+    }
+    this.showConnectBar = false;
+    this.showCommandEditor = false;
+    this.showCommandPalette = false;
+    this.showFontTestModal = false;
+    this.showDiagnosticsModal = false;
+    this.showServerMonitor = false;
+    this.showGitDiffModal = false;
+    this.showFilteredLogs = false;
+    this.showKittyConfModal = false;
+    this.showOnboarding = false;
+    this.showTrackpad = false;
+    this.pendingPasteText = '';
+    this.pendingPathTarget = null;
+    this.pendingDevUrl = null;
+    this.pendingEntityTarget = null;
+    this.lastSelectedText = '';
+    return true;
+  }
+
   private hasOpenModal(): boolean {
     return (
       this.showConnectBar ||
@@ -2530,8 +2574,7 @@ struct Index {
             TapGesture({ count: 1 })
               .onAction((event: GestureEvent) => {
                 this.stopScrollFling();
-                if (this.showConnectBar) {
-                  this.showConnectBar = false;
+                if (this.dismissActivePanels()) {
                   this.hideKeyboard();
                   return;
                 }
@@ -3024,6 +3067,18 @@ struct Index {
         }
       }
 
+      // Universal click-outside dismiss scrim: tapping outside ANY open panel closes it without summoning keyboard!
+      if (this.hasDismissiblePanel()) {
+        Row()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.showTrackpad ? Color.Transparent : '#55000000')
+          .onClick(() => {
+            this.dismissActivePanels();
+            this.hideKeyboard();
+          })
+      }
+
       // Floating Frosted Control Sheet: Cleanly zoned Workspace + Segmented Tabs + Content
       // Scrollable + centered so Landscape mode never collides with the bottom dock
       if (this.showConnectBar) {
@@ -3076,7 +3131,7 @@ struct Index {
             }
 
             if (this.activeTab()?.lastHost) {
-              Button('Reconn', { type: ButtonType.Normal })
+              Button($r('app.string.btn_reconn'), { type: ButtonType.Normal, stateEffect: false })
                 .height(26)
                 .padding({ left: 8, right: 8 })
                 .fontSize(10)
@@ -3091,7 +3146,7 @@ struct Index {
                 })
             }
 
-            Button(this.isLandscape ? 'Port' : 'Land', { type: ButtonType.Normal, stateEffect: false })
+            Button(this.isLandscape ? '竖屏' : '横屏', { type: ButtonType.Normal, stateEffect: false })
               .height(26)
               .padding({ left: 8, right: 8 })
               .fontSize(10)
@@ -3150,12 +3205,10 @@ struct Index {
           // ZONE 2: Workspace Card (Tabs + Split Panes cleanly grouped)
           Column({ space: 8 }) {
             Row({ space: 6 }) {
-              Text('WORKSPACE')
+              Text('工作区')
                 .fontColor('#6C7086')
                 .fontSize(10)
-                .fontFamily('monospace')
                 .fontWeight(FontWeight.Medium)
-                .letterSpacing(1)
                 .layoutWeight(1)
 
               Button('◫ H', { type: ButtonType.Normal })
@@ -3211,7 +3264,7 @@ struct Index {
                     ohmykitty.setBroadcast(!this.broadcastActive);
                   })
 
-                Button('Single', { type: ButtonType.Normal })
+                Button('单窗格', { type: ButtonType.Normal, stateEffect: false })
                   .height(22)
                   .padding({ left: 7, right: 7 })
                   .fontSize(10)
@@ -3255,7 +3308,7 @@ struct Index {
                   })
                 })
 
-                Button('+ Tab', { type: ButtonType.Normal })
+                Button('+ 标签', { type: ButtonType.Normal, stateEffect: false })
                   .height(28)
                   .padding({ left: 10, right: 10 })
                   .fontSize(11)

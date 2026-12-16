@@ -4,6 +4,17 @@
 
 ---
 
+## 2026-12-16 · 真机二轮实测 5 项精准修复（AI 竖屏防裁切 + 主机搜索框防截断 + `agy` CLI 支持 + 多模式全汉化 + 任意面板点外部关闭不弹键盘）
+
+### 真机二轮反馈 5 项 Bug 修复
+- **使用技术与改进**：
+  1. **AI 工作台竖屏零裁切重排**（`components/session/AiPanel.ets`）：将顶栏拆分为两行——首行保留标题 + `通知 ON` + `刷新`，第二行以 `layoutWeight(1)` 均分放置 `写 Prompt / Git Diff / 传图给 AI` 三枚主操作键，快捷启动栏横向滚动补齐右侧留白，彻底消除竖屏按钮截断；
+  2. **主机搜索框中文垂直居中防截断**（`components/session/HostManagerPanel.ets`）：搜索栏由 `height(30)` 调整为 `height(36)` 并显式清空上下内边距（`padding({ left: 10, right: 10, top: 0, bottom: 0 })`），解决鸿蒙 `TextInput` 默认上下 padding 裁切中文底边的问题；
+  3. **Gemini CLI `agy` 命令启动与识别**（`crates/ohmykitty-net/src/ai.rs`、`AiPanel.ets`）：AI 启动与探测引擎全面支持 **`agy`**（同时兼容 `gemini` 回退），并改为通过用户登录交互 Shell（`${SHELL:-bash} -lic`）拉起 `tmux` 新会话，确保 `~/.zshrc` / `~/.bashrc` / `~/.local/bin` 中的 `agy`、`claude`、`codex` 路径 100% 生效；
+  4. **多模式编辑框与 T1 抽屉全汉化**（`resources/{base,zh_CN,zh_TW}/element/string.json`、`pages/Index.ets`）：多模式标签汉化为 **`命令模式 / AI 提示词 / 纯文本`**（繁中 `指令模式 / AI 提示詞 / 純文字`），T1 抽屉剩余英文标签统一汉化为 **`重连 / 竖屏·横屏 / 工作区 / + 标签 / 单窗格`**；
+  5. **任意面板点外部关闭且绝不唤起键盘**（`pages/Index.ets`）：新增全局透明/半透明拦截遮罩层（`hasDismissiblePanel()` + `dismissActivePanels()`）与画布单击兜底逻辑，打开任意 Panel/弹窗/触控板时单击外部区域均直接收起面板并隐藏键盘，绝不穿透触碰终端或误弹输入法。
+- **验证与实装**：`ohmykitty-net` 14/14 单测通过，Release `.so` + `hvigor clean` 全量签名 HAP 构建零报错，已实装并拉起于 nova 12 Pro 真机。
+
 ## 2026-12-16 · 真机实测 UI 深度打磨与 4 项关键体验修复（资源 ID 错位根治 + 陀螺仪真全向旋转 + 底部栏大幅减负 + Obsidian Glass 视觉统一）
 
 ### 真机首测反馈即时修复与界面美化
