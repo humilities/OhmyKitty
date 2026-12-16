@@ -15,25 +15,78 @@ export default class EntryAbility extends UIAbility {
   private continuousRunning: boolean = false;
 
   private dispatchNotificationWant(want?: Want): void {
-    if (!want || !want.parameters) {
+    if (!want) {
+      return;
+    }
+    // 1. Handle HarmonyOS System Share Menu (`ohos.want.action.sendData`)
+    if (want.action === 'ohos.want.action.sendData') {
+      const uris: string[] = [];
+      if (typeof want.uri === 'string' && want.uri.length > 0) {
+        uris.push(want.uri);
+      }
+      let sharedText = '';
+      if (want.parameters) {
+        const params = want.parameters as Record<string, Object>;
+        const stream = params['ability.params.stream'];
+        if (Array.isArray(stream)) {
+          const arr = stream as Object[];
+          for (let i = 0; i < arr.length; i++) {
+            const u = arr[i];
+            if (typeof u === 'string' && u.length > 0 && uris.indexOf(u) < 0) {
+              uris.push(u);
+            }
+          }
+        }
+        const txtKeys = ['text', 'ohos.extra.param.key.shareAbstract', 'ohos.extra.param.key.content'];
+        for (let k = 0; k < txtKeys.length; k++) {
+          const val = params[txtKeys[k]];
+          if (typeof val === 'string' && val.trim().length > 0) {
+            sharedText = val;
+            break;
+          }
+        }
+      }
+      if (uris.length > 0 || sharedText.length > 0) {
+        const sharePayload = JSON.stringify({
+          uris: uris,
+          text: sharedText,
+          receivedAt: Date.now()
+        });
+        AppStorage.setOrCreate('pendingShareJson', sharePayload);
+        const sSeq = AppStorage.get<number>('pendingShareSeq') ?? 0;
+        AppStorage.setOrCreate('pendingShareSeq', sSeq + 1);
+        return;
+      }
+    }
+
+    if (!want.parameters) {
       return;
     }
     const params = want.parameters as Record<string, Object>;
     const action = params['omkAction'];
-    if (action !== 'open_ai_alert') {
+    if (action === 'open_ai_alert') {
+      const payload = JSON.stringify({
+        alertId: typeof params['alertId'] === 'number' ? params['alertId'] : 0,
+        tabId: typeof params['tabId'] === 'number' ? params['tabId'] : -1,
+        paneIdx: typeof params['paneIdx'] === 'number' ? params['paneIdx'] : 0,
+        hostId: typeof params['hostId'] === 'string' ? params['hostId'] : '',
+        hostName: typeof params['hostName'] === 'string' ? params['hostName'] : '',
+        kind: typeof params['kind'] === 'string' ? params['kind'] : 'waiting_input'
+      });
+      AppStorage.setOrCreate('pendingAiJumpJson', payload);
+      const seq = AppStorage.get<number>('pendingAiJumpSeq') ?? 0;
+      AppStorage.setOrCreate('pendingAiJumpSeq', seq + 1);
       return;
     }
-    const payload = JSON.stringify({
-      alertId: typeof params['alertId'] === 'number' ? params['alertId'] : 0,
-      tabId: typeof params['tabId'] === 'number' ? params['tabId'] : -1,
-      paneIdx: typeof params['paneIdx'] === 'number' ? params['paneIdx'] : 0,
-      hostId: typeof params['hostId'] === 'string' ? params['hostId'] : '',
-      hostName: typeof params['hostName'] === 'string' ? params['hostName'] : '',
-      kind: typeof params['kind'] === 'string' ? params['kind'] : 'waiting_input'
-    });
-    AppStorage.setOrCreate('pendingAiJumpJson', payload);
-    const seq = AppStorage.get<number>('pendingAiJumpSeq') ?? 0;
-    AppStorage.setOrCreate('pendingAiJumpSeq', seq + 1);
+
+    // 2. Handle HarmonyOS Desktop Service Card router triggers
+    if (typeof action === 'string' && (
+      action === 'open_home' || action === 'resume_workspace' || action === 'open_ai' || action === 'open_sftp'
+    )) {
+      AppStorage.setOrCreate('pendingCardAction', action);
+      const cSeq = AppStorage.get<number>('pendingCardActionSeq') ?? 0;
+      AppStorage.setOrCreate('pendingCardActionSeq', cSeq + 1);
+    }
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -42,6 +95,10 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('remoteSessionActive', false);
     AppStorage.setOrCreate('pendingAiJumpSeq', 0);
     AppStorage.setOrCreate('pendingAiJumpJson', '');
+    AppStorage.setOrCreate('pendingShareSeq', 0);
+    AppStorage.setOrCreate('pendingShareJson', '');
+    AppStorage.setOrCreate('pendingCardActionSeq', 0);
+    AppStorage.setOrCreate('pendingCardAction', '');
     this.dispatchNotificationWant(want);
     try {
       const store = new HostStore(this.context);

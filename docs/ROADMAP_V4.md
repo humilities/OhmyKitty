@@ -24,12 +24,11 @@
 | 冲刺 | 核心能力（吸收优秀案例架构） | 目标体验与技术亮点 | 状态 |
 |---|---|---|---|
 | **Sprint 5B** | **Mosh 弱网旗舰体验升级**（吸收 `mosh-rs`） | ① **本地预测回显（`PredictiveEchoState`）**：基于 UDP `ts_reply` 计算平滑 RTT，RTT ≥ 80ms 自动即时带淡灰下划线渲染输入字符，收到远端 `host_bytes` 自动无痕回滚替换；② **防火墙 3 秒自动降级**：Mosh UDP 引导成功后若 3 秒无回包，自动弹出顶部降级横幅并一键无缝切回 SSH | ✅ 已完成 |
-| **Sprint 5C** | **SFTP 流式传输 & 高级隧道网**（吸收 `openssh-sftp-client` / `openssh`） | ① **64 KB 分块异步流式上传/下载 + 进度条 + 断点续传**（已前置落地于 UX-4 传输中心 ✅）；② **多跳级联 `ProxyJump`（`a,b`）** + 反向转发 `-R` + 本地 SOCKS5 动态代理 `-D`；③ **连接加密详情展示**（协商 KEX / Cipher / 是否启用后量子加密徽章） | 🔄 部分完成（分块流式已落地） |
+| **Sprint 5C** | **SFTP 流式传输 & 高级隧道网**（吸收 `openssh-sftp-client` / `openssh`） | ① **64 KB 分块异步流式上传/下载 + 进度条 + 断点续传**；② **递归多跳级联 `ProxyJump`（最多 5 跳 + 环检测）** + **反向转发 `-R`**（`tcpip_forward` + `server_channel_open_forwarded_tcpip`）+ **纯 Rust RFC 1928 本地动态 SOCKS5 代理 `-D`**；③ **协商加密套件与后量子 KEX 详情徽章**（`🔐 PQ` / `🔐 OCB3` 点击查看 KEX / Cipher / 公钥算法 / 跳板跳数 / 指纹） | ✅ 已完成 |
 
 ---
 
 ## 三、发版节奏原则
 
-1. **先完成 Sprint 5A**（本轮安全加固 + AI 退出/Keyring 修复），通过 `cargo test` + 真机全流程回归；
-2. **真机打磨确认无重大瑕疵后**，正式发布 **GitHub Release `v1.0.0`**（附 `PERF_AND_REGRESSION_REPORT.md` 与 `arm64-v8a` 产物说明）；
-3. `v1.0.0` 稳定后再启动 **Sprint 5B / 5C（`v1.1.0`）**，保持小步快跑、每步真机实测。
+1. **双轨全部冲刺（Track A `5A → 5B → 5C` × Track B `UX-1 → UX-5`）已全部工程落地并真机装包**；
+2. **真机全流程打磨与 T01–T38 验收确认无重大瑕疵后**，再正式发布 **GitHub Release `v1.0.0`**（附 `PERF_AND_REGRESSION_REPORT.md` 与 `arm64-v8a` 产物说明）。

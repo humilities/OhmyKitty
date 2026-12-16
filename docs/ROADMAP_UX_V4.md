@@ -85,27 +85,27 @@
 
 ---
 
-### UX-5 · 鸿蒙原生生态与跨设备旗舰体验
+### UX-5 · 鸿蒙原生生态与跨设备旗舰体验（✅ 已完成并真机装包）
 > **阶段目标**：让用户一眼感知 OhmyKitty 是真正为鸿蒙生态量身定制的专业开发工具。
 
 | 编号 | 核心交付项 | 关键设计 | 状态 |
 |---|---|---|---|
-| **U5.1** | **鸿蒙桌面服务卡片（FormExtension）** | 提供 2×2 快速连接、2×4 最近工作区、4×4 AI 任务概览与单项目卡片；展示最后更新时间并支持隐私脱敏开关 | ⬜ 规划中 |
-| **U5.2** | **鸿蒙系统分享菜单接入** | 图库、截图、文件管理器、浏览器、微信文本直接「分享到 OhmyKitty」，弹窗选择「上传到远端目录 / 附加到 AI Prompt / 填入编辑器 / 存为 Snippet」 | ⬜ 规划中 |
-| **U5.3** | **实况窗（Live View）场景验证与落地** | 结合鸿蒙系统实况窗规范验证并接入：大文件上传下载进度、长耗时编译、AI 任务等待确认实时状态条 | ⬜ 规划中 |
-| **U5.4** | **折叠屏三态 & MatePad 桌面形态** | 折叠态精简 AI/快捷栏、展开态左文件树+右上 AI/Nvim+右下终端、悬停态上半屏终端+下半屏精确触控板与键盘；完善 MatePad 外接键鼠热插拔恢复 | ⬜ 规划中 |
-| **U5.5** | **加密配置迁移 & 无障碍适配** | 全量主机/项目/模板/主题的加密导入导出（换机无痛迁移）；无障碍朗读与系统大字体/浅深色/三语零截断适配；一键生成脱敏诊断包 | ⬜ 规划中 |
+| **U5.1** | **鸿蒙桌面服务卡片（FormExtension）** | 注册 `EntryFormAbility` + `form_config.json`（2×2 & 2×4 Obsidian Glass `WidgetCard.ets`），桌面直显最近项目/主机与主机项目统计，一键路由「续工作 / AI 台 / 首页」直达应用现场 | ✅ 已完成 |
+| **U5.2** | **鸿蒙系统分享菜单接入** | `module.json5` 声明 `ohos.want.action.sendData`（文本/图片/通用文件），`EntryAbility` 解析分享 URI 与文本并唤起 `ShareReceiveModal`，一键「上传到远端目录 / 填入 AI Prompt / 填入终端编辑 / 存为片段」 | ✅ 已完成 |
+| **U5.3** | **实况进度通知桥（LiveViewBridge）** | 新增 `LiveViewBridge.ets` 对接 `notificationManager` 下载进度模板与常驻进度通知，SFTP 分块大文件传输与后台 AI 运行状态在通知栏实时更新百分比与速率（无权限时优雅降级） | ✅ 已完成 |
+| **U5.4** | **折叠屏三态 & 悬停触控模式** | `DeviceLayout.ets` 升级检测 `display.isFoldable()` / 半折叠悬停态；新增 **「📱 悬停触控模式」**（设置页 & `⌘` 一键切换，上半屏终端 + 下半屏 `CursorTrackpad` 精准触控板与键盘唤起） | ✅ 已完成 |
+| **U5.5** | **便携加密配置迁移 & 脱敏诊断** | 新增 `ConfigBackup.ets` + `BackupRestoreModal.ets`：全量导出/合并导入主机、项目、片段与自定义 Prompt 模板（**强制剥离密码与私钥**，支持可选口令流加密 + FNV-1a MAC 防篡改），并提供一键复制脱敏诊断报告 | ✅ 已完成 |
 
 ---
 
-## 四、双轨协同总览（Track A × Track B 并行编排）
+## 四、双轨协同总览（Track A × Track B 全部收官）
 
-| 阶段 | Track A（[ROADMAP_V4.md](./ROADMAP_V4.md) · 底层安全与传输） | Track B（本文档 · 产品体验与生态） | 关键里程碑 |
+| 阶段 | Track A（[ROADMAP_V4.md](./ROADMAP_V4.md) · 底层安全与传输） | Track B（本文档 · 产品体验与生态） | 状态 |
 |---|---|---|---|
-| **阶段 1（已完成/进行中）** | **Sprint 5A**（`russh 0.66.2`、`forbid(unsafe)`、TOFU/2FA、`known_hosts`、异步 SFTP、D-Bus Keyring）✅ | **UX-1**（工作区完整恢复、草稿无碰撞、通知直达与队列、状态解耦、T01–T38 实测与 7 天狗粮）⏭ | **`v1.0.0` 正式 Release** |
-| **阶段 2（v1.1 核心）** | **Sprint 5B**（Mosh 本地预测回显 + UDP 防火墙 3s 自动降级 SSH） | **UX-2**（3 秒续工作首页 + `Project Workspace` + 统一全局搜索） | 手机端主力工作流成型 |
-| **阶段 3（v1.1 深化）** | **Sprint 5C**（SFTP 分块流式引擎 + 多跳 ProxyJump + `-R/-D` + 加密徽章） | **UX-3**（AI Mission Control + 文件级 Git Diff + Prompt 模板 + 阅读模式）<br>**UX-4**（多选传输中心 + OSC 133 分块 + 智能悬浮栏 + 快照分享） | 移动端 AI 编程与生产力闭环 |
-| **阶段 4（v1.2 生态）** | 持续协议兼容与能耗优化 | **UX-5**（桌面卡片 + 系统分享 + 实况窗 + 折叠屏三态/MatePad + 加密迁移） | 鸿蒙原生旗舰差异化壁垒 |
+| **阶段 1** | **Sprint 5A**（`russh 0.66.2`、`forbid(unsafe)`、TOFU/2FA、`known_hosts`、异步 SFTP、D-Bus Keyring）✅ | **UX-1**（工作区完整恢复、草稿无碰撞、通知直达与队列、状态解耦、T19–T38 矩阵）✅ | ✅ 已落地 |
+| **阶段 2** | **Sprint 5B**（Mosh 本地预测回显 + UDP 防火墙 3s 自动降级 SSH）✅ | **UX-2**（3 秒续工作首页 + `Project Workspace` + 统一全局搜索 2.0）✅ | ✅ 已落地 |
+| **阶段 3** | **Sprint 5C**（64 KB 分块流式 SFTP + 递归多跳 ProxyJump + `-R/-D` + 加密详情徽章）✅ | **UX-3**（AI Mission Control + 文件级 Git Diff + Prompt 模板 + 阅读模式 + 时间线）✅<br>**UX-4**（多选传输中心 + 命令分块 + 单手悬浮栏 + Carbon 脱敏快照）✅ | ✅ 已落地 |
+| **阶段 4** | 全量 `cargo test` 32/32 通过 & Release `arm64-v8a` `.so` 零告警收敛 | **UX-5**（桌面服务卡片 + 系统分享菜单 + 进度通知桥 + 折叠悬停触控 + 加密配置迁移）✅ | ✅ 已落地（待真机验收后发 Release） |
 
 ---
 

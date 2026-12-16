@@ -1,4 +1,5 @@
 import ohmykitty from 'libohmykitty_ohos.so';
+import { LiveViewBridge } from '../../services/LiveViewBridge';
 
 export interface TransferItemInfo {
   id: number;
@@ -55,6 +56,22 @@ export struct TransferCenterModal {
       const res = JSON.parse(raw) as TransferPollResponse;
       if (res.ok && Array.isArray(res.items)) {
         this.items = res.items;
+        const active = res.items.find((x: TransferItemInfo) => x.status === 'running');
+        if (active) {
+          LiveViewBridge.updateTransferProgress(
+            active.direction,
+            this.baseName(active.remotePath),
+            this.percent(active),
+            `${this.formatBytes(active.speedBps)}/s`
+          );
+        } else if (res.items.length > 0 && res.items[0].status === 'done') {
+          LiveViewBridge.updateTransferProgress(
+            res.items[0].direction,
+            this.baseName(res.items[0].remotePath),
+            100,
+            '已完成'
+          );
+        }
       }
     } catch (_) {
       // ignore

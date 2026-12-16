@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-16 · Sprint 5C + UX-5 双轨圆满收官并真机装包（多跳 ProxyJump + `-R/-D` SOCKS5 隧道 + 后量子加密徽章 + 鸿蒙桌面服务卡片 + 系统分享菜单 + 实况进度通知 + 折叠悬停触控 + 便携加密换机迁移）
+
+### Track A · Sprint 5C（高级隧道网 & 传输安全可观测性）& Track B · UX-5（鸿蒙原生生态与跨设备旗舰体验）
+- **使用技术与核心升级**：
+  1. **递归多跳级联 `ProxyJump`（最多 5 跳）**（`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`pages/Index.ets`）：
+     - 在零 `unsafe` 的 `ohmykitty-net` 中实现 `connect_ssh_chain()` 递归跳板链路，保持每一跳 `client::Handle` 生命周期存活，每跳严格走 TOFU 校验与 `12s` 超时；新增 `connectSshWithJumps(hops)` NAPI（采用 ASCII `\x1f` 分隔避免多行 PEM 转义问题）；`Index.ets` 自动沿 `jumpHostId` 向上回溯最多 5 跳并内置环路检测；
+  2. **反向端口转发 `-R` & 纯 Rust RFC 1928 本地动态 SOCKS5 代理 `-D`**（`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-net/src/mosh.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`components/session/PortForwardPanel.ets`）：
+     - 完整对接 `russh 0.66.2` 的 `session.tcpip_forward`、`cancel_tcpip_forward` 及 `Handler::server_channel_open_forwarded_tcpip`（显式调用 `reply.accept().await` 完成信道握手确认并双向转发至本机目标端口）；
+     - 零额外依赖实现纯 Rust RFC 1928 SOCKS5 `CONNECT` 握手解析器（支持 IPv4 / 域名 / IPv6），经 SSH `direct-tcpip`（及 Mosh SSH 侧信道）提供 `-D` 动态代理；`PortForwardPanel` 升级为 **`-L 本地 / -R 反向 / -D SOCKS5`** 三合一隧道管理器；
+  3. **协商加密套件与后量子 KEX 徽章**（`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-net/src/mosh.rs`、`crates/ohmykitty-engine/src/lib.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`pages/Index.ets`）：
+     - 新增 `ConnectionCryptoInfo` 与 `TransportEvent::CryptoNegotiated`、暴露 `getConnectionCryptoInfo()` NAPI；连接建立后在 T1 抽屉顶栏展示可点击的 **`🔐 PQ`** / **`🔐 OCB3`** 徽章，弹出查看协议栈、KEX（`mlkem768x25519-sha256`）、对称加密、主机公钥算法、跳板跳数与 SHA-256 指纹；
+  4. **鸿蒙桌面服务卡片（`FormExtensionAbility`）**（`module.json5`、`resources/base/profile/form_config.json`、`entryformability/EntryFormAbility.ets`、`widget/pages/WidgetCard.ets`、`entryability/EntryAbility.ets`）：
+     - 注册 `EntryFormAbility` 与 2×2 / 2×4 Obsidian Glass 桌面卡片，展示最近项目/主机与工作区统计，点击 **`续工作 / AI 台 / 首页`** 经 `postCardAction` 路由直达对应工作现场；
+  5. **鸿蒙系统分享菜单接入（`ohos.want.action.sendData`）**（`module.json5`、`entryability/EntryAbility.ets`、`components/session/ShareReceiveModal.ets`、`pages/Index.ets`）：
+     - 支持从图库、截图、文件管理器、浏览器、微信直接将文本/图片/通用文件「分享到 OhmyKitty」，唤起 `ShareReceiveModal` 一键路由至 **远端分块 SFTP 上传 / AI Prompt / 终端多行编辑 / 保存常用片段**；
+  6. **实况进度通知桥（`LiveViewBridge`）**（`services/LiveViewBridge.ets`、`components/session/TransferCenterModal.ets`）：
+     - 接入鸿蒙 `notificationManager` `downloadTemplate` 常驻进度通知，SFTP 64 KB 分块传输期间在系统通知栏实时更新百分比与速率（无权限时优雅降级）；
+  7. **折叠屏三态 & 悬停触控模式**（`services/DeviceLayout.ets`、`pages/Index.ets`）：
+     - 升级 `DeviceLayout` 接入 `display.isFoldable()` / `FOLD_STATUS_HALF_FOLDED` 判定，并在设置页与 `⌘` 命令面板新增 **「📱 悬停触控模式」**（上半屏渲染终端、下半屏停靠精准 `CursorTrackpad` 触控板与键盘唤起）；
+  8. **便携加密配置迁移 & 一键脱敏诊断**（`services/ConfigBackup.ets`、`components/session/BackupRestoreModal.ets`）：
+     - 支持全量导出与合并导入主机、项目、常用片段与自定义 Prompt 模板（**强制剥离所有密码与私钥**，可选口令流加密 + FNV-1a MAC 完整性校验），并支持一键复制自动隐藏 IP 与指纹的脱敏诊断报告。
+- **验证与实装**：全库 `cargo test` **32/32 通过**（新增 RFC 1928 SOCKS5 IPv4/域名/IPv6 解析单测），Release `arm64-v8a` `.so` **`9.27 MB`**，`hvigorw.bat clean && assembleHap` **0 Error（15.43s）**，签名 HAP **`12.65 MB`** 已通过 `hdc install -r` 实装至 Huawei nova 12 Pro 真机（待真机验收确认后再发 Release `v1.0.0`）。
+
 ## 2026-12-16 · Sprint 5B + UX-4 双轨落地并真机装包（Mosh 本地预测回显 & 3s 防火墙降级 + 64 KB 分块文件传输中心 + SFTP 面包屑/收藏/查找替换 + 命令分块 + Carbon 脱敏快照 + 单手底栏）
 
 ### Track A · Sprint 5B（Mosh 弱网旗舰体验）& Track B · UX-4（文件与终端生产力）

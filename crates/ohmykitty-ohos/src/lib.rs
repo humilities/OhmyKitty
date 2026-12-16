@@ -23,12 +23,13 @@ use napi_derive_ohos::{module_exports, napi};
 use napi_ohos::bindgen_prelude::Object;
 use napi_ohos::Env;
 use ohmykitty_engine::{
-    AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, ExecOutput, FontCollection,
-    HostKeyChallenge, OmkOp, OscExtensionEvent, PortForwardInfo, SelectionRange, SessionEngine,
-    SftpDirListing, SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransferProgress,
-    TransportEvent, ai, classify_disconnect_reason, compile_omk, detect_entity_at_col,
-    detect_path_at_col, encode_paste_bytes, extract_command_blocks, monitor, parse_local_dev_url,
-    resolve_remote_path, spawn_mosh_session, spawn_ssh_session, tmux, DetectedEntity,
+    AuthMethod, BUNDLED_JETBRAINS_MONO, ConnectionCryptoInfo, ENGINE_VERSION, ExecOutput,
+    FontCollection, HostKeyChallenge, OmkOp, OscExtensionEvent, PortForwardInfo, SelectionRange,
+    SessionEngine, SftpDirListing, SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle,
+    TransferProgress, TransportEvent, ai, classify_disconnect_reason, compile_omk,
+    detect_entity_at_col, detect_path_at_col, encode_paste_bytes, extract_command_blocks, monitor,
+    parse_local_dev_url, resolve_remote_path, spawn_mosh_session, spawn_ssh_session, tmux,
+    DetectedEntity,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -95,6 +96,17 @@ enum EngineMsg {
         remote_port: u16,
         reply: Sender<Result<PortForwardInfo, String>>,
     },
+    StartSocks5Proxy {
+        local_port: u16,
+        reply: Sender<Result<PortForwardInfo, String>>,
+    },
+    StartRemoteForward {
+        remote_port: u16,
+        local_host: String,
+        local_port: u16,
+        reply: Sender<Result<PortForwardInfo, String>>,
+    },
+    GetCryptoInfo(Sender<Option<ConnectionCryptoInfo>>),
     ListLocalForwards(Sender<Vec<PortForwardInfo>>),
     StopLocalForward {
         id: u32,
@@ -343,6 +355,7 @@ struct PaneState {
     remote_use_mosh: bool,
     offline_hold: bool,
     remote_cwd: String,
+    crypto_info: Option<ConnectionCryptoInfo>,
     last_cols: usize,
     last_rows: usize,
     banner_seeded: bool,
@@ -378,6 +391,7 @@ impl PaneState {
             remote_use_mosh: false,
             offline_hold: false,
             remote_cwd: String::new(),
+            crypto_info: None,
             last_cols: cols,
             last_rows: rows,
             banner_seeded: false,
@@ -2190,6 +2204,48 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
+                EngineMsg::StartSocks5Proxy { local_port, reply } => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let pane = tab.active_pane_mut();
+                        if let Some(h) = &pane.ssh_handle {
+                            if h.start_socks5_proxy(local_port, reply.clone()).is_err() {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("请先连接 SSH 或 Mosh 主机".to_string()));
+                        }
+                    }
+                }
+                EngineMsg::StartRemoteForward {
+                    remote_port,
+                    local_host,
+                    local_port,
+                    reply,
+                } => {
+                    if let Some(tab) = tabs.get_mut(active_idx) {
+                        let pane = tab.active_pane_mut();
+                        if let Some(h) = &pane.ssh_handle {
+                            if h.start_remote_forward(
+                                remote_port,
+                                local_host,
+                                local_port,
+                                reply.clone(),
+                            )
+                            .is_err()
+                            {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("请先连接 SSH 主机".to_string()));
+                        }
+                    }
+                }
+                EngineMsg::GetCryptoInfo(reply) => {
+                    let info = tabs
+                        .get(active_idx)
+                        .and_then(|t| t.active_pane_ref().crypto_info.clone());
+                    let _ = reply.send(info);
+                }
                 EngineMsg::ListLocalForwards(reply) => {
                     if let Some(tab) = tabs.get(active_idx) {
                         if let Some(h) = &tab.active_pane_ref().ssh_handle {
@@ -3344,6 +3400,19 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                                             json_escape(&host)
                                         ));
                                     }
+                                    TransportEvent::CryptoNegotiated(ci) => {
+                                        push_host_event(format!(
+                                            "{{\"type\":\"crypto_negotiated\",\"tabId\":{tab_id},\"protocol\":\"{}\",\"hostKeyAlg\":\"{}\",\"kex\":\"{}\",\"cipher\":\"{}\",\"postQuantum\":{},\"jumpHops\":{},\"fingerprint\":\"{}\"}}",
+                                            json_escape(&ci.protocol),
+                                            json_escape(&ci.host_key_alg),
+                                            json_escape(&ci.kex_suite),
+                                            json_escape(&ci.cipher_suite),
+                                            ci.post_quantum,
+                                            ci.jump_hops,
+                                            json_escape(&ci.fingerprint)
+                                        ));
+                                        pane.crypto_info = Some(ci);
+                                    }
                                     TransportEvent::AuthPrompt(ap) => {
                                         let mut prompts_json = String::new();
                                         for (i, (text, echo)) in ap.prompts.iter().enumerate() {
@@ -3415,6 +3484,7 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     let proto_id = if pane.remote_use_mosh { "mosh" } else { "ssh" };
                     pane.ssh_handle = None;
                     pane.net_rx = None;
+                    pane.crypto_info = None;
                     pane.local_chars.clear();
                     pane.local_cursor = 0;
 
@@ -3967,6 +4037,64 @@ pub fn connect_ssh_via_jump(
     });
 }
 
+/// Connect through an ordered multi-hop `ProxyJump` chain (`[Hop1, Hop2, ..., Target]`, up to 6 entries).
+/// Each entry is delimited by ASCII Unit Separator `\x1f`:
+/// `host\x1fport\x1fusername\x1fuse_key(1/0)\x1fknown_fingerprint\x1fsecret`
+#[napi]
+pub fn connect_ssh_with_jumps(hops: Vec<String>) -> bool {
+    if hops.is_empty() || hops.len() > 6 {
+        return false;
+    }
+    let mut nested: Option<Box<SshConfig>> = None;
+    for (idx, raw) in hops.iter().enumerate() {
+        let parts: Vec<&str> = raw.splitn(6, '\x1f').collect();
+        if parts.len() < 6 {
+            return false;
+        }
+        let host = parts[0].to_string();
+        let port = parts[1].parse::<u16>().unwrap_or(22);
+        let username = parts[2].to_string();
+        let use_key = parts[3] == "1" || parts[3].eq_ignore_ascii_case("true");
+        let known_fp = if parts[4].is_empty() {
+            None
+        } else {
+            Some(parts[4].to_string())
+        };
+        let secret = parts[5].to_string();
+        let auth = if use_key {
+            AuthMethod::PrivateKeyPem {
+                pem: secret,
+                passphrase: None,
+            }
+        } else {
+            AuthMethod::Password(secret)
+        };
+        if idx + 1 == hops.len() {
+            let _ = engine_tx().send(EngineMsg::ConnectRemote {
+                host,
+                port,
+                username,
+                auth,
+                known_fingerprint: known_fp,
+                use_mosh: false,
+                jump_host: nested,
+            });
+            return true;
+        }
+        nested = Some(Box::new(SshConfig {
+            host,
+            port,
+            username,
+            auth,
+            cols: 80,
+            rows: 24,
+            known_fingerprint: known_fp,
+            jump_host: nested,
+        }));
+    }
+    false
+}
+
 /// Connect via Mosh weak-network roaming engine (SSH bootstrap -> UDP/SSP AES-128-OCB3).
 #[napi]
 pub fn connect_mosh(
@@ -4071,8 +4199,9 @@ pub fn start_local_forward(local_port: u32, remote_host: String, remote_port: u3
     });
     match rx.recv_timeout(Duration::from_secs(6)) {
         Ok(Ok(info)) => format!(
-            "{{\"ok\":true,\"id\":{},\"localPort\":{},\"remoteHost\":\"{}\",\"remotePort\":{}}}",
+            "{{\"ok\":true,\"id\":{},\"kind\":\"{}\",\"localPort\":{},\"remoteHost\":\"{}\",\"remotePort\":{}}}",
             info.id,
+            json_escape(&info.kind),
             info.local_port,
             json_escape(&info.remote_host),
             info.remote_port
@@ -4082,7 +4211,73 @@ pub fn start_local_forward(local_port: u32, remote_host: String, remote_port: u3
     }
 }
 
-/// List all active local port forwarding tunnels (`-L`) on the active session.
+/// Start a dynamic local SOCKS5 proxy (`ssh -D localPort`) over the active SSH/Mosh side-channel.
+#[napi]
+pub fn start_socks5_proxy(local_port: u32) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::StartSocks5Proxy {
+        local_port: local_port as u16,
+        reply: tx,
+    });
+    match rx.recv_timeout(Duration::from_secs(6)) {
+        Ok(Ok(info)) => format!(
+            "{{\"ok\":true,\"id\":{},\"kind\":\"{}\",\"localPort\":{},\"remoteHost\":\"{}\",\"remotePort\":{}}}",
+            info.id,
+            json_escape(&info.kind),
+            info.local_port,
+            json_escape(&info.remote_host),
+            info.remote_port
+        ),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"SOCKS5 proxy request timed out\"}".to_string(),
+    }
+}
+
+/// Start a reverse SSH port forward (`ssh -R remotePort:localHost:localPort`) on the active SSH session.
+#[napi]
+pub fn start_remote_forward(remote_port: u32, local_host: String, local_port: u32) -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::StartRemoteForward {
+        remote_port: remote_port as u16,
+        local_host,
+        local_port: local_port as u16,
+        reply: tx,
+    });
+    match rx.recv_timeout(Duration::from_secs(8)) {
+        Ok(Ok(info)) => format!(
+            "{{\"ok\":true,\"id\":{},\"kind\":\"{}\",\"localPort\":{},\"remoteHost\":\"{}\",\"remotePort\":{}}}",
+            info.id,
+            json_escape(&info.kind),
+            info.local_port,
+            json_escape(&info.remote_host),
+            info.remote_port
+        ),
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"Reverse forward request timed out\"}".to_string(),
+    }
+}
+
+/// Return negotiated transport cryptography metadata for the active pane (Sprint 5C).
+#[napi]
+pub fn get_connection_crypto_info() -> String {
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::GetCryptoInfo(tx));
+    match rx.recv_timeout(Duration::from_millis(300)).ok().flatten() {
+        Some(ci) => format!(
+            "{{\"ok\":true,\"protocol\":\"{}\",\"hostKeyAlg\":\"{}\",\"kex\":\"{}\",\"cipher\":\"{}\",\"postQuantum\":{},\"jumpHops\":{},\"fingerprint\":\"{}\"}}",
+            json_escape(&ci.protocol),
+            json_escape(&ci.host_key_alg),
+            json_escape(&ci.kex_suite),
+            json_escape(&ci.cipher_suite),
+            ci.post_quantum,
+            ci.jump_hops,
+            json_escape(&ci.fingerprint)
+        ),
+        None => "{\"ok\":false}".to_string(),
+    }
+}
+
+/// List all active SSH tunnels (`-L`, `-R`, `-D`) on the active session.
 #[napi]
 pub fn list_local_forwards() -> String {
     let (tx, rx) = unbounded();
@@ -4094,8 +4289,9 @@ pub fn list_local_forwards() -> String {
             arr.push(',');
         }
         arr.push_str(&format!(
-            "{{\"id\":{},\"localPort\":{},\"remoteHost\":\"{}\",\"remotePort\":{}}}",
+            "{{\"id\":{},\"kind\":\"{}\",\"localPort\":{},\"remoteHost\":\"{}\",\"remotePort\":{}}}",
             f.id,
+            json_escape(&f.kind),
             f.local_port,
             json_escape(&f.remote_host),
             f.remote_port

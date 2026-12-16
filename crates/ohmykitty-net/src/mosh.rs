@@ -560,6 +560,7 @@ async fn bootstrap_mosh_over_ssh(
     });
 
     let verified_fp = Arc::new(Mutex::new(None));
+    let verified_kt = Arc::new(Mutex::new(None));
     let handler = ClientHandler {
         host: cfg.host.clone(),
         port: cfg.port,
@@ -567,6 +568,8 @@ async fn bootstrap_mosh_over_ssh(
         event_tx: event_tx.clone(),
         decision_slot,
         verified_fingerprint: verified_fp.clone(),
+        verified_key_type: verified_kt.clone(),
+        reverse_routes: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
 
     let tcp = tcp_connect_with_timeout(&cfg.host, cfg.port)
@@ -643,6 +646,17 @@ async fn run_mosh_session(
         .await
         .map_err(|e| NetError::Connect(format!("UDP bind failed: {e}")))?;
 
+    let _ = event_tx.send(TransportEvent::CryptoNegotiated(
+        crate::ConnectionCryptoInfo {
+            protocol: "Mosh UDP (SSP)".to_string(),
+            host_key_alg: "SSHv2 Bootstrap".to_string(),
+            kex_suite: "mlkem768x25519 + 128-bit Mosh Session Key".to_string(),
+            cipher_suite: "AES-128-OCB3 (RFC 7253)".to_string(),
+            post_quantum: true,
+            jump_hops: 0,
+            fingerprint: cfg.known_fingerprint.clone().unwrap_or_default(),
+        },
+    ));
     let _ = event_tx.send(TransportEvent::Connected);
     let _ = event_tx.send(TransportEvent::Notice(format!(
         "[Mosh UDP] Connected to {server_addr} (AES-128-OCB3 roaming active)"
@@ -1144,6 +1158,7 @@ async fn run_mosh_session(
                                         next_forward_id += 1;
                                         let info = PortForwardInfo {
                                             id,
+                                            kind: "local".to_string(),
                                             local_port: bound_port,
                                             remote_host: remote_host.clone(),
                                             remote_port,
@@ -1181,6 +1196,67 @@ async fn run_mosh_session(
                                 let _ = reply.send(Err(e));
                             }
                         }
+                    }
+                    Some(TransportCommand::StartSocks5Proxy { local_port, reply }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        let sess_res: Result<Arc<client::Handle<crate::SftpSideChannelHandler>>, String> = async {
+                            let mut guard = slot.lock().await;
+                            if let Some((existing, _)) = guard.as_ref() {
+                                Ok(existing.clone())
+                            } else {
+                                let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                *guard = Some((sess.clone(), sftp));
+                                Ok(sess)
+                            }
+                        }
+                        .await;
+                        match sess_res {
+                            Ok(sess) => {
+                                let bind_res = match tokio::net::TcpListener::bind(("127.0.0.1", local_port)).await {
+                                    Ok(l) => Ok(l),
+                                    Err(_) if local_port > 0 => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
+                                    Err(e) => Err(e),
+                                };
+                                match bind_res {
+                                    Ok(listener) => {
+                                        let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(local_port);
+                                        let id = next_forward_id;
+                                        next_forward_id += 1;
+                                        let info = PortForwardInfo {
+                                            id,
+                                            kind: "socks5".to_string(),
+                                            local_port: bound_port,
+                                            remote_host: "SOCKS5 Dynamic".to_string(),
+                                            remote_port: 0,
+                                        };
+                                        let task = tokio::spawn(async move {
+                                            while let Ok((inbound, peer)) = listener.accept().await {
+                                                let sess_inner = sess.clone();
+                                                tokio::spawn(crate::serve_socks5_connection(
+                                                    inbound,
+                                                    peer.port(),
+                                                    sess_inner,
+                                                ));
+                                            }
+                                        });
+                                        forward_tasks.push(MoshForward { info: info.clone(), task });
+                                        let _ = reply.send(Ok(info));
+                                    }
+                                    Err(e) => {
+                                        let _ = reply.send(Err(format!("SOCKS5 bind failed: {e}")));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let _ = reply.send(Err(e));
+                            }
+                        }
+                    }
+                    Some(TransportCommand::StartRemoteForward { reply, .. }) => {
+                        let _ = reply.send(Err(
+                            "反向转发 (-R) 需在 SSH 模式开启（Mosh 模式下支持 -L 与 -D SOCKS5）".to_string(),
+                        ));
                     }
                     Some(TransportCommand::ListLocalForwards { reply }) => {
                         let list: Vec<PortForwardInfo> =

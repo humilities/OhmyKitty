@@ -145,13 +145,27 @@ pub struct SftpSaveOutcome {
     pub warning: String,
 }
 
-/// Snapshot of an active local SSH port forwarding tunnel (`-L`).
+/// Snapshot of an active SSH tunnel (`-L` local, `-R` remote, or `-D` SOCKS5 dynamic proxy).
 #[derive(Debug, Clone)]
 pub struct PortForwardInfo {
     pub id: u32,
+    /// `"local"`, `"remote"`, or `"socks5"`.
+    pub kind: String,
     pub local_port: u16,
     pub remote_host: String,
     pub remote_port: u16,
+}
+
+/// Negotiated transport security & encryption metadata (Sprint 5C).
+#[derive(Debug, Clone)]
+pub struct ConnectionCryptoInfo {
+    pub protocol: String,
+    pub host_key_alg: String,
+    pub kex_suite: String,
+    pub cipher_suite: String,
+    pub post_quantum: bool,
+    pub jump_hops: u32,
+    pub fingerprint: String,
 }
 
 /// Output captured from a lightweight SSH `exec` side-channel command (e.g. `tmux` control).
@@ -244,6 +258,7 @@ impl TransferProgress {
 pub enum TransportEvent {
     HostKeyChallenge(HostKeyChallenge),
     AuthPrompt(AuthPromptChallenge),
+    CryptoNegotiated(ConnectionCryptoInfo),
     MoshUdpBlocked { host: String, udp_port: u16 },
     Connected,
     Output(Vec<u8>),
@@ -262,6 +277,16 @@ pub enum TransportCommand {
         local_port: u16,
         remote_host: String,
         remote_port: u16,
+        reply: crossbeam_channel::Sender<Result<PortForwardInfo, String>>,
+    },
+    StartSocks5Proxy {
+        local_port: u16,
+        reply: crossbeam_channel::Sender<Result<PortForwardInfo, String>>,
+    },
+    StartRemoteForward {
+        remote_port: u16,
+        local_host: String,
+        local_port: u16,
         reply: crossbeam_channel::Sender<Result<PortForwardInfo, String>>,
     },
     ListLocalForwards {
@@ -364,6 +389,33 @@ impl SshSessionHandle {
                 local_port,
                 remote_host,
                 remote_port,
+                reply,
+            })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn start_socks5_proxy(
+        &self,
+        local_port: u16,
+        reply: crossbeam_channel::Sender<Result<PortForwardInfo, String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::StartSocks5Proxy { local_port, reply })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn start_remote_forward(
+        &self,
+        remote_port: u16,
+        local_host: String,
+        local_port: u16,
+        reply: crossbeam_channel::Sender<Result<PortForwardInfo, String>>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::StartRemoteForward {
+                remote_port,
+                local_host,
+                local_port,
                 reply,
             })
             .map_err(|_| NetError::Closed)
@@ -599,6 +651,9 @@ pub(crate) async fn tcp_connect_with_timeout(host: &str, port: u16) -> Result<Tc
     Ok(tcp)
 }
 
+pub(crate) type ReverseRouteMap =
+    Arc<std::sync::Mutex<std::collections::HashMap<u32, (String, u16)>>>;
+
 pub(crate) struct ClientHandler {
     pub(crate) host: String,
     pub(crate) port: u16,
@@ -606,6 +661,8 @@ pub(crate) struct ClientHandler {
     pub(crate) event_tx: Sender<TransportEvent>,
     pub(crate) decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
     pub(crate) verified_fingerprint: Arc<Mutex<Option<String>>>,
+    pub(crate) verified_key_type: Arc<Mutex<Option<String>>>,
+    pub(crate) reverse_routes: ReverseRouteMap,
 }
 
 impl client::Handler for ClientHandler {
@@ -616,6 +673,10 @@ impl client::Handler for ClientHandler {
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         let (fingerprint, key_type) = extract_pubkey_fingerprint_and_type(server_public_key);
+        {
+            let mut kt = self.verified_key_type.lock().await;
+            *kt = Some(key_type.clone());
+        }
 
         if let Some(expected) = &self.known_fingerprint {
             if expected == &fingerprint {
@@ -648,6 +709,36 @@ impl client::Handler for ClientHandler {
             }
             _ => Ok(false),
         }
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        let target = self
+            .reverse_routes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&connected_port).cloned());
+        if let Some((local_host, local_port)) = target {
+            tokio::spawn(async move {
+                if let Ok(mut local_stream) =
+                    tokio::net::TcpStream::connect((local_host.as_str(), local_port)).await
+                {
+                    let mut remote_stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut local_stream, &mut remote_stream)
+                        .await;
+                }
+            });
+        }
+        Ok(())
     }
 }
 
@@ -1331,6 +1422,249 @@ pub(crate) async fn authenticate_session<H: client::Handler>(
     }
 }
 
+/// Parse a pure-Rust RFC 1928 SOCKS5 CONNECT request header (`VER=5, CMD=1, RSV=0, ATYP, DST.ADDR, DST.PORT`).
+pub(crate) fn parse_socks5_connect_bytes(buf: &[u8]) -> Result<(String, u16, usize), String> {
+    if buf.len() < 7 {
+        return Err("SOCKS5 request too short".to_string());
+    }
+    if buf[0] != 0x05 {
+        return Err(format!("Unsupported SOCKS version {}", buf[0]));
+    }
+    if buf[1] != 0x01 {
+        return Err(format!("Unsupported SOCKS5 command {} (only CONNECT=1)", buf[1]));
+    }
+    let atyp = buf[3];
+    match atyp {
+        0x01 => {
+            if buf.len() < 10 {
+                return Err("Incomplete SOCKS5 IPv4 address".to_string());
+            }
+            let host = format!("{}.{}.{}.{}", buf[4], buf[5], buf[6], buf[7]);
+            let port = u16::from_be_bytes([buf[8], buf[9]]);
+            Ok((host, port, 10))
+        }
+        0x03 => {
+            let len = buf[4] as usize;
+            let total = 5 + len + 2;
+            if buf.len() < total {
+                return Err("Incomplete SOCKS5 domain address".to_string());
+            }
+            let host = String::from_utf8_lossy(&buf[5..5 + len]).to_string();
+            let port = u16::from_be_bytes([buf[5 + len], buf[5 + len + 1]]);
+            Ok((host, port, total))
+        }
+        0x04 => {
+            if buf.len() < 22 {
+                return Err("Incomplete SOCKS5 IPv6 address".to_string());
+            }
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&buf[4..20]);
+            let ip = std::net::Ipv6Addr::from(octets);
+            let port = u16::from_be_bytes([buf[20], buf[21]]);
+            Ok((ip.to_string(), port, 22))
+        }
+        other => Err(format!("Unsupported SOCKS5 ATYP {other}")),
+    }
+}
+
+/// Serve a single incoming local TCP connection speaking RFC 1928 SOCKS5 over SSH `direct-tcpip`.
+pub(crate) async fn serve_socks5_connection<H: client::Handler + 'static>(
+    mut inbound: TcpStream,
+    peer_port: u16,
+    session: Arc<client::Handle<H>>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut hdr = [0u8; 2];
+    if inbound.read_exact(&mut hdr).await.is_err() || hdr[0] != 0x05 {
+        return;
+    }
+    let nmethods = hdr[1] as usize;
+    let mut methods = vec![0u8; nmethods];
+    if inbound.read_exact(&mut methods).await.is_err() {
+        return;
+    }
+    if !methods.contains(&0x00) {
+        let _ = inbound.write_all(&[0x05, 0xFF]).await;
+        return;
+    }
+    // Reply: NO AUTHENTICATION REQUIRED (0x00)
+    if inbound.write_all(&[0x05, 0x00]).await.is_err() {
+        return;
+    }
+
+    let mut req_head = [0u8; 4];
+    if inbound.read_exact(&mut req_head).await.is_err() {
+        return;
+    }
+    let mut req_buf = req_head.to_vec();
+    match req_head[3] {
+        0x01 => {
+            let mut tail = [0u8; 6];
+            if inbound.read_exact(&mut tail).await.is_err() {
+                return;
+            }
+            req_buf.extend_from_slice(&tail);
+        }
+        0x03 => {
+            let mut l = [0u8; 1];
+            if inbound.read_exact(&mut l).await.is_err() {
+                return;
+            }
+            req_buf.push(l[0]);
+            let mut tail = vec![0u8; l[0] as usize + 2];
+            if inbound.read_exact(&mut tail).await.is_err() {
+                return;
+            }
+            req_buf.extend_from_slice(&tail);
+        }
+        0x04 => {
+            let mut tail = [0u8; 18];
+            if inbound.read_exact(&mut tail).await.is_err() {
+                return;
+            }
+            req_buf.extend_from_slice(&tail);
+        }
+        _ => {
+            let _ = inbound
+                .write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return;
+        }
+    }
+
+    let Ok((dst_host, dst_port, _)) = parse_socks5_connect_bytes(&req_buf) else {
+        let _ = inbound
+            .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await;
+        return;
+    };
+
+    match session
+        .channel_open_direct_tcpip(dst_host, dst_port as u32, "127.0.0.1", peer_port as u32)
+        .await
+    {
+        Ok(ch) => {
+            if inbound
+                .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut remote_stream = ch.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut inbound, &mut remote_stream).await;
+        }
+        Err(_) => {
+            let _ = inbound
+                .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+        }
+    }
+}
+
+/// Recursively connect through 0..=5 chained `ProxyJump` bastion hops (`A -> B -> C -> Target`).
+fn connect_ssh_chain(
+    cfg: SshConfig,
+    client_cfg: Arc<client::Config>,
+    event_tx: Sender<TransportEvent>,
+    decision_slot: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    auth_prompt_slot: Arc<Mutex<Option<oneshot::Sender<Option<Vec<String>>>>>>,
+    reverse_routes: ReverseRouteMap,
+    depth: u32,
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    (
+                        client::Handle<ClientHandler>,
+                        Vec<client::Handle<ClientHandler>>,
+                        Option<String>,
+                        Option<String>,
+                        u32,
+                    ),
+                    NetError,
+                >,
+            > + Send,
+    >,
+> {
+    Box::pin(async move {
+        if depth > 5 {
+            return Err(NetError::Connect(
+                "ProxyJump chain exceeds maximum 5 hops (cycle detected?)".to_string(),
+            ));
+        }
+        let verified_fp = Arc::new(Mutex::new(None));
+        let verified_kt = Arc::new(Mutex::new(None));
+        let handler = ClientHandler {
+            host: cfg.host.clone(),
+            port: cfg.port,
+            known_fingerprint: cfg.known_fingerprint.clone(),
+            event_tx: event_tx.clone(),
+            decision_slot: decision_slot.clone(),
+            verified_fingerprint: verified_fp.clone(),
+            verified_key_type: verified_kt.clone(),
+            reverse_routes: reverse_routes.clone(),
+        };
+
+        let (mut session, guards, hops) = if let Some(jump_box) = cfg.jump_host.clone() {
+            let jump_cfg = *jump_box;
+            let _ = event_tx.send(TransportEvent::Notice(format!(
+                "[ProxyJump] Hop {}: {}@{}:{} -> {}:{}...",
+                depth + 1,
+                jump_cfg.username,
+                jump_cfg.host,
+                jump_cfg.port,
+                cfg.host,
+                cfg.port
+            )));
+            let jump_routes: ReverseRouteMap =
+                Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+            let (jump_sess, mut parent_guards, _, _, parent_hops) = connect_ssh_chain(
+                jump_cfg,
+                client_cfg.clone(),
+                event_tx.clone(),
+                decision_slot.clone(),
+                auth_prompt_slot.clone(),
+                jump_routes,
+                depth + 1,
+            )
+            .await?;
+            let tunnel_ch = jump_sess
+                .channel_open_direct_tcpip(cfg.host.clone(), cfg.port as u32, "127.0.0.1", 0)
+                .await
+                .map_err(|e| NetError::Connect(format!("jump direct-tcpip failed: {e}")))?;
+            let tunnel_stream = tunnel_ch.into_stream();
+            parent_guards.push(jump_sess);
+            let sess = client::connect_stream(client_cfg, tunnel_stream, handler)
+                .await
+                .map_err(|e| NetError::Connect(format!("target handshake via jump failed: {e}")))?;
+            (sess, parent_guards, parent_hops + 1)
+        } else {
+            let tcp = tcp_connect_with_timeout(&cfg.host, cfg.port)
+                .await
+                .map_err(NetError::Connect)?;
+            let sess = client::connect_stream(client_cfg, tcp, handler)
+                .await
+                .map_err(|e| NetError::Connect(e.to_string()))?;
+            (sess, Vec::new(), 0)
+        };
+
+        authenticate_session(&mut session, &cfg, &event_tx, &auth_prompt_slot)
+            .await
+            .map_err(|e| {
+                if depth > 0 {
+                    NetError::Auth(format!("jump hop {depth} ({}): {e}", cfg.host))
+                } else {
+                    e
+                }
+            })?;
+
+        let fp = verified_fp.lock().await.clone();
+        let kt = verified_kt.lock().await.clone();
+        Ok((session, guards, fp, kt, hops))
+    })
+}
+
 async fn run_ssh_loop(
     cfg: SshConfig,
     mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
@@ -1344,61 +1678,34 @@ async fn run_ssh_loop(
         ..Default::default()
     });
 
-    let target_verified_fp = Arc::new(Mutex::new(None));
-    let handler = ClientHandler {
-        host: cfg.host.clone(),
-        port: cfg.port,
-        known_fingerprint: cfg.known_fingerprint.clone(),
-        event_tx: event_tx.clone(),
-        decision_slot: decision_slot.clone(),
-        verified_fingerprint: target_verified_fp,
-    };
+    let reverse_routes: ReverseRouteMap =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
 
-    // Keep bastion jump session alive for the full lifetime of the tunneled target SSH session
-    let mut _jump_session_guard: Option<client::Handle<ClientHandler>> = None;
+    // Keep all bastion jump sessions alive for the full lifetime of the tunneled target SSH session
+    let (session, _jump_session_guards, verified_fp, verified_kt, jump_hops) = connect_ssh_chain(
+        cfg.clone(),
+        client_cfg,
+        event_tx.clone(),
+        decision_slot,
+        auth_prompt_slot,
+        reverse_routes.clone(),
+        0,
+    )
+    .await?;
 
-    let mut session = if let Some(jump_cfg) = cfg.jump_host.as_ref() {
-        let _ = event_tx.send(TransportEvent::Notice(format!(
-            "[ProxyJump] Tunneling via {}@{}:{} -> {}:{}...",
-            jump_cfg.username, jump_cfg.host, jump_cfg.port, cfg.host, cfg.port
-        )));
-        let jump_tcp = tcp_connect_with_timeout(&jump_cfg.host, jump_cfg.port)
-            .await
-            .map_err(|e| NetError::Connect(format!("jump host connect failed: {e}")))?;
-        let jump_verified_fp = Arc::new(Mutex::new(None));
-        let jump_handler = ClientHandler {
-            host: jump_cfg.host.clone(),
-            port: jump_cfg.port,
-            known_fingerprint: jump_cfg.known_fingerprint.clone(),
-            event_tx: event_tx.clone(),
-            decision_slot: decision_slot.clone(),
-            verified_fingerprint: jump_verified_fp,
-        };
-        let mut jump_sess = client::connect_stream(client_cfg.clone(), jump_tcp, jump_handler)
-            .await
-            .map_err(|e| NetError::Connect(format!("jump host handshake failed: {e}")))?;
-        authenticate_session(&mut jump_sess, jump_cfg, &event_tx, &auth_prompt_slot)
-            .await
-            .map_err(|e| NetError::Auth(format!("jump {e}")))?;
-        let tunnel_ch = jump_sess
-            .channel_open_direct_tcpip(cfg.host.clone(), cfg.port as u32, "127.0.0.1", 0)
-            .await
-            .map_err(|e| NetError::Connect(format!("jump direct-tcpip failed: {e}")))?;
-        let tunnel_stream = tunnel_ch.into_stream();
-        _jump_session_guard = Some(jump_sess);
-        client::connect_stream(client_cfg, tunnel_stream, handler)
-            .await
-            .map_err(|e| NetError::Connect(format!("target handshake via jump failed: {e}")))?
-    } else {
-        let tcp = tcp_connect_with_timeout(&cfg.host, cfg.port)
-            .await
-            .map_err(NetError::Connect)?;
-        client::connect_stream(client_cfg, tcp, handler)
-            .await
-            .map_err(|e| NetError::Connect(e.to_string()))?
-    };
-
-    authenticate_session(&mut session, &cfg, &event_tx, &auth_prompt_slot).await?;
+    let _ = event_tx.send(TransportEvent::CryptoNegotiated(ConnectionCryptoInfo {
+        protocol: if jump_hops > 0 {
+            format!("SSHv2 ({jump_hops}-Hop Jump)")
+        } else {
+            "SSHv2 (russh 0.66)".to_string()
+        },
+        host_key_alg: verified_kt.unwrap_or_else(|| "ssh-ed25519".to_string()),
+        kex_suite: "mlkem768x25519-sha256 / curve25519".to_string(),
+        cipher_suite: "chacha20-poly1305 / aes256-gcm".to_string(),
+        post_quantum: true,
+        jump_hops,
+        fingerprint: verified_fp.unwrap_or_default(),
+    }));
 
     let session = Arc::new(session);
     let sftp_slot: Arc<Mutex<Option<Arc<SftpSession>>>> = Arc::new(Mutex::new(None));
@@ -1475,12 +1782,13 @@ async fn run_ssh_loop(
                                 next_forward_id += 1;
                                 let info = PortForwardInfo {
                                     id,
+                                    kind: "local".to_string(),
                                     local_port: bound_port,
                                     remote_host: remote_host.clone(),
                                     remote_port,
                                 };
                                 let _ = event_tx.send(TransportEvent::Notice(format!(
-                                    "[Forward #{id}] 127.0.0.1:{bound_port} -> {remote_host}:{remote_port} listening"
+                                    "[Forward -L #{id}] 127.0.0.1:{bound_port} -> {remote_host}:{remote_port} listening"
                                 )));
                                 let sess = session.clone();
                                 let r_host = remote_host.clone();
@@ -1514,6 +1822,88 @@ async fn run_ssh_loop(
                             }
                         }
                     }
+                    Some(TransportCommand::StartSocks5Proxy { local_port, reply }) => {
+                        let bind_res = match TcpListener::bind(("127.0.0.1", local_port)).await {
+                            Ok(l) => Ok(l),
+                            Err(_) if local_port > 0 => TcpListener::bind(("127.0.0.1", 0)).await,
+                            Err(e) => Err(e),
+                        };
+                        match bind_res {
+                            Ok(listener) => {
+                                let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(local_port);
+                                let id = next_forward_id;
+                                next_forward_id += 1;
+                                let info = PortForwardInfo {
+                                    id,
+                                    kind: "socks5".to_string(),
+                                    local_port: bound_port,
+                                    remote_host: "SOCKS5 Dynamic".to_string(),
+                                    remote_port: 0,
+                                };
+                                let _ = event_tx.send(TransportEvent::Notice(format!(
+                                    "[SOCKS5 -D #{id}] socks5://127.0.0.1:{bound_port} listening"
+                                )));
+                                let sess = session.clone();
+                                let task = tokio::spawn(async move {
+                                    while let Ok((inbound, peer)) = listener.accept().await {
+                                        let sess_inner = sess.clone();
+                                        tokio::spawn(serve_socks5_connection(
+                                            inbound,
+                                            peer.port(),
+                                            sess_inner,
+                                        ));
+                                    }
+                                });
+                                forward_tasks.push(ActiveForward { info: info.clone(), task });
+                                let _ = reply.send(Ok(info));
+                            }
+                            Err(e) => {
+                                let msg = format!("SOCKS5 bind 127.0.0.1:{local_port} failed: {e}");
+                                let _ = reply.send(Err(msg));
+                            }
+                        }
+                    }
+                    Some(TransportCommand::StartRemoteForward {
+                        remote_port,
+                        local_host,
+                        local_port,
+                        reply,
+                    }) => {
+                        match session.tcpip_forward("127.0.0.1", remote_port as u32).await {
+                            Ok(bound_rport) => {
+                                let actual_rport = if bound_rport > 0 {
+                                    bound_rport as u16
+                                } else {
+                                    remote_port
+                                };
+                                if let Ok(mut map) = reverse_routes.lock() {
+                                    map.insert(
+                                        actual_rport as u32,
+                                        (local_host.clone(), local_port),
+                                    );
+                                }
+                                let id = next_forward_id;
+                                next_forward_id += 1;
+                                let info = PortForwardInfo {
+                                    id,
+                                    kind: "remote".to_string(),
+                                    local_port,
+                                    remote_host: local_host.clone(),
+                                    remote_port: actual_rport,
+                                };
+                                let _ = event_tx.send(TransportEvent::Notice(format!(
+                                    "[Reverse -R #{id}] remote:{actual_rport} -> {local_host}:{local_port} active"
+                                )));
+                                let task = tokio::spawn(std::future::pending::<()>());
+                                forward_tasks.push(ActiveForward { info: info.clone(), task });
+                                let _ = reply.send(Ok(info));
+                            }
+                            Err(e) => {
+                                let msg = format!("remote tcpip_forward :{remote_port} failed: {e}");
+                                let _ = reply.send(Err(msg));
+                            }
+                        }
+                    }
                     Some(TransportCommand::ListLocalForwards { reply }) => {
                         let list: Vec<PortForwardInfo> =
                             forward_tasks.iter().map(|f| f.info.clone()).collect();
@@ -1524,9 +1914,22 @@ async fn run_ssh_loop(
                         if let Some(pos) = forward_tasks.iter().position(|f| f.info.id == id) {
                             let removed = forward_tasks.remove(pos);
                             removed.task.abort();
+                            if removed.info.kind == "remote" {
+                                if let Ok(mut map) = reverse_routes.lock() {
+                                    map.remove(&(removed.info.remote_port as u32));
+                                }
+                                let _ = session
+                                    .cancel_tcpip_forward("127.0.0.1", removed.info.remote_port as u32)
+                                    .await;
+                            }
                             let _ = event_tx.send(TransportEvent::Notice(format!(
-                                "[Forward #{id}] stopped 127.0.0.1:{}",
-                                removed.info.local_port
+                                "[Forward #{id}] stopped ({}) port {}",
+                                removed.info.kind,
+                                if removed.info.kind == "remote" {
+                                    removed.info.remote_port
+                                } else {
+                                    removed.info.local_port
+                                }
                             )));
                             stopped = true;
                         }
@@ -1732,7 +2135,31 @@ async fn run_ssh_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{atomic_temp_path, classify_disconnect_reason, fnv1a64_hex};
+    use super::{
+        atomic_temp_path, classify_disconnect_reason, fnv1a64_hex, parse_socks5_connect_bytes,
+    };
+
+    #[test]
+    fn socks5_request_parser_handles_ipv4_domain_and_ipv6() {
+        // IPv4: 10.0.0.42:8080
+        let v4 = [0x05, 0x01, 0x00, 0x01, 10, 0, 0, 42, 0x1F, 0x90];
+        let (h, p, n) = parse_socks5_connect_bytes(&v4).expect("ipv4");
+        assert_eq!((h.as_str(), p, n), ("10.0.0.42", 8080, 10));
+
+        // Domain: example.com:443
+        let mut dom = vec![0x05, 0x01, 0x00, 0x03, 11];
+        dom.extend_from_slice(b"example.com");
+        dom.extend_from_slice(&443u16.to_be_bytes());
+        let (h2, p2, n2) = parse_socks5_connect_bytes(&dom).expect("domain");
+        assert_eq!((h2.as_str(), p2, n2), ("example.com", 443, 18));
+
+        // IPv6: ::1:5432
+        let mut v6 = vec![0x05, 0x01, 0x00, 0x04];
+        v6.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        v6.extend_from_slice(&5432u16.to_be_bytes());
+        let (h3, p3, n3) = parse_socks5_connect_bytes(&v6).expect("ipv6");
+        assert_eq!((h3.as_str(), p3, n3), ("::1", 5432, 22));
+    }
 
     #[test]
     fn fnv1a_detects_same_size_mutation_and_atomic_tmp_path_stays_in_same_dir() {

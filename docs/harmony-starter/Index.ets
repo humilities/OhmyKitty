@@ -66,6 +66,8 @@ import { ServerMonitorModal } from '../components/session/ServerMonitorModal';
 import { SnippetsPanel } from '../components/session/SnippetsPanel';
 import { FontTestModal } from '../components/session/FontTestModal';
 import { DiagnosticsModal } from '../components/session/DiagnosticsModal';
+import { BackupRestoreModal } from '../components/session/BackupRestoreModal';
+import { IncomingSharePayload, ShareReceiveModal } from '../components/session/ShareReceiveModal';
 import { FileBrowser } from '../components/sftp/FileBrowser';
 import { FileEditor, SftpDocKind } from '../components/sftp/FileEditor';
 import { TerminalSearchBar } from '../components/terminal/TerminalSearchBar';
@@ -139,6 +141,22 @@ interface HostBridgeEvent {
   protocol?: string;
   reconnected?: boolean;
   path?: string;
+  hostKeyAlg?: string;
+  kex?: string;
+  cipher?: string;
+  postQuantum?: boolean;
+  jumpHops?: number;
+  fingerprint?: string;
+}
+
+interface ConnectionCryptoState {
+  protocol: string;
+  hostKeyAlg: string;
+  kex: string;
+  cipher: string;
+  postQuantum: boolean;
+  jumpHops: number;
+  fingerprint: string;
 }
 
 interface DetectedTargetResponse {
@@ -259,6 +277,8 @@ struct Index {
   @StorageProp('foregroundSeq') @Watch('onAppForeground') foregroundSeq: number = 0;
   @StorageProp('backgroundSeq') @Watch('onAppBackground') backgroundSeq: number = 0;
   @StorageProp('pendingAiJumpSeq') @Watch('onPendingAiJump') pendingAiJumpSeq: number = 0;
+  @StorageProp('pendingShareSeq') @Watch('onPendingShare') pendingShareSeq: number = 0;
+  @StorageProp('pendingCardActionSeq') @Watch('onPendingCardAction') pendingCardActionSeq: number = 0;
 
   @State showConnectBar: boolean = false;
   @State showCommandPalette: boolean = false;
@@ -295,6 +315,11 @@ struct Index {
   @State showSnapshotModal: boolean = false;
   @State snapshotInitialText: string = '';
   @State moshBlockedBanner: MoshBlockedInfo | null = null;
+  @State activeCryptoInfo: ConnectionCryptoState | null = null;
+  @State showCryptoModal: boolean = false;
+  @State showBackupModal: boolean = false;
+  @State foldHoverEnabled: boolean = false;
+  @State incomingShare: IncomingSharePayload | null = null;
   @State handednessMode: HandednessMode = 'center';
   @State autoSceneDetect: boolean = true;
   @State sftpBookmarks: string[] = [];
@@ -532,6 +557,8 @@ struct Index {
     }
     this.startTofuPoller();
     this.consumePendingAiJumpIfAny();
+    this.consumePendingShareIfAny();
+    this.consumePendingCardActionIfAny();
   }
 
   aboutToDisappear(): void {
@@ -1124,6 +1151,16 @@ struct Index {
                 host: ev.host ?? this.activeTabLabel(),
                 udpPort: ev.udpPort ?? 60001
               };
+            } else if (ev.type === 'crypto_negotiated') {
+              this.activeCryptoInfo = {
+                protocol: ev.protocol ?? 'SSHv2',
+                hostKeyAlg: ev.hostKeyAlg ?? 'ssh-ed25519',
+                kex: ev.kex ?? 'mlkem768x25519-sha256',
+                cipher: ev.cipher ?? 'chacha20-poly1305',
+                postQuantum: ev.postQuantum === true,
+                jumpHops: ev.jumpHops ?? 0,
+                fingerprint: ev.fingerprint ?? ''
+              };
             } else if (ev.type === 'auth_prompt' && Array.isArray(ev.prompts)) {
               const fields: AuthPromptField[] = ev.prompts;
               this.pendingAuthPrompt = {
@@ -1432,6 +1469,126 @@ struct Index {
       return;
     }
     this.consumePendingAiJumpIfAny();
+  }
+
+  private onPendingShare(): void {
+    if (this.pendingShareSeq <= 0) {
+      return;
+    }
+    this.consumePendingShareIfAny();
+  }
+
+  private consumePendingShareIfAny(): void {
+    const raw = AppStorage.get<string>('pendingShareJson') ?? '';
+    if (!raw) {
+      return;
+    }
+    AppStorage.setOrCreate('pendingShareJson', '');
+    try {
+      const parsed = JSON.parse(raw) as IncomingSharePayload;
+      if ((parsed.uris && parsed.uris.length > 0) || (parsed.text && parsed.text.length > 0)) {
+        this.showHomeDashboard = false;
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.incomingShare = parsed;
+      }
+    } catch (_) {
+      // ignore malformed share payload
+    }
+  }
+
+  private onPendingCardAction(): void {
+    if (this.pendingCardActionSeq <= 0) {
+      return;
+    }
+    this.consumePendingCardActionIfAny();
+  }
+
+  private consumePendingCardActionIfAny(): void {
+    const act = AppStorage.get<string>('pendingCardAction') ?? '';
+    if (!act) {
+      return;
+    }
+    AppStorage.setOrCreate('pendingCardAction', '');
+    if (act === 'open_home') {
+      this.showConnectBar = false;
+      this.showHomeDashboard = true;
+    } else if (act === 'open_ai') {
+      this.showHomeDashboard = false;
+      this.drawerTab = 'ai';
+      this.showConnectBar = true;
+      this.aiRefreshSeq += 1;
+    } else if (act === 'open_sftp') {
+      this.showHomeDashboard = false;
+      this.drawerTab = 'sftp';
+      this.showConnectBar = true;
+    } else if (act === 'resume_workspace') {
+      this.showHomeDashboard = false;
+      if (this.recoveryTabs.length > 0) {
+        this.showRecoverySheet = true;
+      } else if (this.projects.length > 0) {
+        this.openProjectWorkspace(this.projects[0], 'terminal');
+      } else if (this.savedHosts.length > 0) {
+        this.connectSavedHost(this.savedHosts[0]);
+      }
+    }
+  }
+
+  private async uploadSharedUris(uris: string[]): Promise<void> {
+    if (!this.hostContext || uris.length === 0) {
+      return;
+    }
+    const baseDir = this.activeCwd && this.activeCwd.length > 0 ? this.activeCwd : '.ohmykitty_uploads';
+    let started = 0;
+    for (let i = 0; i < uris.length; i++) {
+      try {
+        const u = uris[i];
+        const decodedTail = decodeURIComponent(u.split('/').pop() ?? `shared_${Date.now()}_${i}`);
+        const baseName = decodedTail.replace(/[\\/:*?"<>|]/g, '_');
+        const localCache = `${this.hostContext.cacheDir}/shared_${Date.now()}_${i}_${baseName}`;
+        const src = fileIo.openSync(u, fileIo.OpenMode.READ_ONLY);
+        const dst = fileIo.openSync(
+          localCache,
+          fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+        );
+        try {
+          await fileIo.copyFile(src.fd, dst.fd);
+        } finally {
+          fileIo.closeSync(src);
+          fileIo.closeSync(dst);
+        }
+        const remoteDest = this.joinRemotePath(baseDir, baseName);
+        const raw = ohmykitty.sftpStartTransfer('upload', localCache, remoteDest, 0);
+        const res = JSON.parse(raw) as SftpOpResponse;
+        if (res.ok) {
+          started += 1;
+        }
+      } catch (_) {
+        // continue remaining files
+      }
+    }
+    this.incomingShare = null;
+    if (started > 0) {
+      this.logTimeline('upload', `从系统分享上传 ${started} 个文件`, baseDir);
+      this.showTransferCenter = true;
+      this.showToast(`已启动 ${started} 个系统分享文件上传`);
+    } else {
+      this.showToast('分享文件上传失败，请检查文件权限或连接状态');
+    }
+  }
+
+  private toggleFoldHoverMode(): void {
+    this.foldHoverEnabled = !this.foldHoverEnabled;
+    if (this.foldHoverEnabled) {
+      this.hideKeyboard();
+      this.showConnectBar = false;
+      const hoverBottomPx = Math.round(vp2px(Math.max(220, (this.canvasHeightVp || 760) * 0.44)));
+      ohmykitty.setBottomInset(hoverBottomPx);
+      this.showToast('已开启折叠屏悬停触控模式（上屏终端 / 下屏触控板）');
+    } else {
+      ohmykitty.setBottomInset(0);
+      this.showToast('已关闭折叠屏悬停触控模式');
+    }
   }
 
   private consumePendingAiJumpIfAny(): void {
@@ -1828,7 +1985,7 @@ struct Index {
   }
 
   private layoutMetrics(): ResponsiveLayoutMetrics {
-    return DeviceLayout.metricsFor(this.canvasWidthVp, this.canvasHeightVp);
+    return DeviceLayout.metricsFor(this.canvasWidthVp, this.canvasHeightVp, this.foldHoverEnabled);
   }
 
   private applySafePadding(topPx: number, sidePx: number): void {
@@ -2777,6 +2934,22 @@ struct Index {
         this.hideKeyboard();
         this.showTransferCenter = true;
         break;
+      case 'open_backup':
+        this.showHomeDashboard = false;
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showBackupModal = true;
+        break;
+      case 'toggle_fold_hover':
+        this.toggleFoldHoverMode();
+        break;
+      case 'show_crypto_info':
+        if (this.activeCryptoInfo) {
+          this.showCryptoModal = true;
+        } else {
+          this.showToast('当前为本地终端，连接 SSH/Mosh 后可查看后量子加密详情');
+        }
+        break;
       case 'open_git_diff':
         this.openGitDiffReview(this.activeCwd);
         break;
@@ -3136,6 +3309,9 @@ struct Index {
       this.showTransferCenter ||
       this.showCommandBlocks ||
       this.showSnapshotModal ||
+      this.showBackupModal ||
+      this.showCryptoModal ||
+      this.incomingShare !== null ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -3171,6 +3347,9 @@ struct Index {
     this.showTransferCenter = false;
     this.showCommandBlocks = false;
     this.showSnapshotModal = false;
+    this.showBackupModal = false;
+    this.showCryptoModal = false;
+    this.incomingShare = null;
     this.showGitDiffModal = false;
     this.showFilteredLogs = false;
     this.showKittyConfModal = false;
@@ -3203,6 +3382,9 @@ struct Index {
       this.showTransferCenter ||
       this.showCommandBlocks ||
       this.showSnapshotModal ||
+      this.showBackupModal ||
+      this.showCryptoModal ||
+      this.incomingShare !== null ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -3262,29 +3444,39 @@ struct Index {
   }
 
   private async dispatchSshOrMoshConnect(profile: HostProfile, secret: string): Promise<void> {
+    this.activeCryptoInfo = null;
     const knownFp = this.hostStore ? this.hostStore.getKnownFingerprint(profile.host, profile.port) : '';
     const useMosh = profile.protocol === 'mosh';
     if (!useMosh && profile.jumpHostId) {
-      const jump = this.savedHosts.find((h) => h.id === profile.jumpHostId);
-      if (jump) {
-        const jumpSecret = jump.encryptedSecret.length > 0
-          ? await KeyVault.decryptSecret(jump.encryptedSecret)
-          : '';
-        const jumpFp = this.hostStore ? this.hostStore.getKnownFingerprint(jump.host, jump.port) : '';
-        ohmykitty.connectSshViaJump(
-          profile.host,
-          profile.port,
-          profile.username,
-          secret,
-          profile.authType === 'key',
-          knownFp || undefined,
-          jump.host,
-          jump.port,
-          jump.username,
-          jumpSecret,
-          jump.authType === 'key',
-          jumpFp || undefined
-        );
+      // Sprint 5C: Walk multi-hop ProxyJump chain (up to 5 hops with cycle detection)
+      const chain: HostProfile[] = [profile];
+      const visited: Set<string> = new Set<string>([profile.id]);
+      let cur: HostProfile = profile;
+      while (cur.jumpHostId && chain.length < 6) {
+        if (visited.has(cur.jumpHostId)) {
+          break;
+        }
+        const nextJump = this.savedHosts.find((h) => h.id === cur.jumpHostId);
+        if (!nextJump) {
+          break;
+        }
+        visited.add(nextJump.id);
+        chain.unshift(nextJump); // outermost hop first, target last
+        cur = nextJump;
+      }
+      if (chain.length >= 2) {
+        const encodedHops: string[] = [];
+        for (let i = 0; i < chain.length; i++) {
+          const hop = chain[i];
+          const hopSec = i === chain.length - 1
+            ? secret
+            : (hop.encryptedSecret.length > 0 ? await KeyVault.decryptSecret(hop.encryptedSecret) : '');
+          const hopFp = this.hostStore ? this.hostStore.getKnownFingerprint(hop.host, hop.port) : '';
+          encodedHops.push(
+            `${hop.host}\x1f${hop.port}\x1f${hop.username}\x1f${hop.authType === 'key' ? '1' : '0'}\x1f${hopFp}\x1f${hopSec}`
+          );
+        }
+        ohmykitty.connectSshWithJumps(encodedHops);
         return;
       }
     }
@@ -4205,6 +4397,22 @@ struct Index {
               })
 
             if (this.activeConnState === 'connected') {
+              if (this.activeCryptoInfo) {
+                Button(
+                  this.activeCryptoInfo.protocol.includes('Mosh') ? '🔐 OCB3' : '🔐 PQ',
+                  { type: ButtonType.Normal, stateEffect: false }
+                )
+                  .height(26)
+                  .padding({ left: 7, right: 7 })
+                  .fontSize(10)
+                  .fontColor('#A6E3A1')
+                  .backgroundColor('#15261D')
+                  .border({ width: 1, color: '#2F5E41', radius: 7 })
+                  .onClick(() => {
+                    this.showConnectBar = false;
+                    this.showCryptoModal = true;
+                  })
+              }
               Button('📊', { type: ButtonType.Normal, stateEffect: false })
                 .height(26)
                 .width(28)
@@ -4741,6 +4949,7 @@ struct Index {
               onOpenBrowserUrl: (url: string) => {
                 this.openExternalUrl(url);
               },
+              onCopyText: (text: string, msg: string) => this.copyTextToClipboard(text, msg),
               onToast: (msg: string) => this.showToast(msg),
             })
           }
@@ -5141,6 +5350,31 @@ struct Index {
                     .onClick(() => {
                       this.showConnectBar = false;
                       this.showDiagnosticsModal = true;
+                    })
+                }
+                .width('100%')
+
+                Row({ space: 6 }) {
+                  Button('🔐 换机备份 / 脱敏诊断', { type: ButtonType.Normal, stateEffect: false })
+                    .layoutWeight(1)
+                    .height(28)
+                    .fontSize(10)
+                    .fontColor('#A6E3A1')
+                    .backgroundColor('#16261C')
+                    .border({ width: 1, color: '#2E5238', radius: 7 })
+                    .onClick(() => {
+                      this.showConnectBar = false;
+                      this.showBackupModal = true;
+                    })
+                  Button(this.foldHoverEnabled ? '📱 悬停触控 ON' : '📱 悬停触控模式', { type: ButtonType.Normal, stateEffect: false })
+                    .layoutWeight(1)
+                    .height(28)
+                    .fontSize(10)
+                    .fontColor(this.foldHoverEnabled ? '#11111B' : '#F9E2AF')
+                    .backgroundColor(this.foldHoverEnabled ? '#F9E2AF' : '#252118')
+                    .border({ width: 1, color: '#564C32', radius: 7 })
+                    .onClick(() => {
+                      this.toggleFoldHoverMode();
                     })
                 }
                 .width('100%')
@@ -6532,6 +6766,163 @@ struct Index {
             this.snapshotInitialText = '';
           }
         })
+      }
+
+      // UX-5: Portable Backup / Restore & Sanitized Diagnostics Modal
+      if (this.showBackupModal) {
+        BackupRestoreModal({
+          hostStore: this.hostStore,
+          projectStore: this.projectStore,
+          promptStore: this.promptTplStore,
+          perfJson: ohmykitty.getPerfStats(),
+          cryptoJson: ohmykitty.getConnectionCryptoInfo(),
+          formFactorLabel: this.foldHoverEnabled ? '折叠悬停触控模式' : this.layoutMetrics().label,
+          tabCount: this.tabs.length,
+          isLandscape: this.isLandscape,
+          onCopyText: (text: string, msg: string) => this.copyTextToClipboard(text, msg),
+          onRestored: () => {
+            if (this.hostStore) {
+              this.savedHosts = this.hostStore.list();
+              this.snippets = this.hostStore.listSnippets();
+            }
+            if (this.projectStore) {
+              this.projects = this.projectStore.listProjects();
+            }
+            if (this.promptTplStore) {
+              this.promptTemplates = this.promptTplStore.listTemplates();
+            }
+            this.showToast('配置已合并恢复！');
+          },
+          onClose: () => {
+            this.showBackupModal = false;
+          }
+        })
+      }
+
+      // UX-5: System Share Menu Receiver Modal
+      if (this.incomingShare !== null) {
+        ShareReceiveModal({
+          payload: this.incomingShare,
+          isRemoteConnected: this.activeConnState === 'connected',
+          activeCwd: this.activeCwd,
+          onUploadUris: (uris: string[]) => {
+            this.uploadSharedUris(uris);
+          },
+          onSendToAiPrompt: (text: string) => {
+            this.incomingShare = null;
+            this.openCommandEditor(text, 'prompt');
+          },
+          onSendToEditor: (text: string) => {
+            this.incomingShare = null;
+            this.openCommandEditor(text, 'command');
+          },
+          onSaveAsSnippet: (text: string) => {
+            if (this.hostStore) {
+              this.snippets = this.hostStore.addSnippet(text.slice(0, 24), `${text}\r`);
+              this.showToast('已保存系统分享内容到常用片段');
+            }
+            this.incomingShare = null;
+          },
+          onClose: () => {
+            this.incomingShare = null;
+          }
+        })
+      }
+
+      // Sprint 5C: Negotiated Cryptography & Post-Quantum KEX Details Modal
+      if (this.showCryptoModal && this.activeCryptoInfo !== null) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Text('🔐 传输通道加密与后量子安全详情')
+              .fontColor('#A6E3A1')
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .layoutWeight(1)
+            Button('关闭', { type: ButtonType.Normal, stateEffect: false })
+              .height(26)
+              .padding({ left: 10, right: 10 })
+              .fontSize(11)
+              .fontColor('#CDD6F4')
+              .backgroundColor('#1E2030')
+              .border({ width: 1, color: '#2F3248', radius: 7 })
+              .onClick(() => { this.showCryptoModal = false; })
+          }
+          .width('100%')
+
+          Text(`协议栈: ${this.activeCryptoInfo.protocol}`)
+            .fontColor('#E2E8F8')
+            .fontSize(12)
+            .fontFamily('monospace')
+            .width('100%')
+          Text(`密钥交换 (KEX): ${this.activeCryptoInfo.kex}`)
+            .fontColor('#94E2D5')
+            .fontSize(11)
+            .fontFamily('monospace')
+            .width('100%')
+          Text(`对称加密: ${this.activeCryptoInfo.cipher}`)
+            .fontColor('#89B4FA')
+            .fontSize(11)
+            .fontFamily('monospace')
+            .width('100%')
+          Text(`主机公钥算法: ${this.activeCryptoInfo.hostKeyAlg} · 跳板数: ${this.activeCryptoInfo.jumpHops}`)
+            .fontColor('#CBA6F7')
+            .fontSize(11)
+            .fontFamily('monospace')
+            .width('100%')
+          if (this.activeCryptoInfo.fingerprint.length > 0) {
+            Text(`指纹: ${this.activeCryptoInfo.fingerprint}`)
+              .fontColor('#9399B2')
+              .fontSize(10)
+              .fontFamily('monospace')
+              .width('100%')
+          }
+        }
+        .width('90%')
+        .constraintSize({ maxWidth: 440 })
+        .padding(14)
+        .backgroundColor('#141522')
+        .border({ width: 1, color: '#2F5E41', radius: 14 })
+        .shadow({ radius: 22, color: '#90000000', offsetY: 8 })
+      }
+
+      // UX-5: Foldable Hover Lower-Half Ergonomic Touchpad & Quick Keys Deck
+      if (this.foldHoverEnabled && !this.hasOpenModal() && !this.keyboardVisible) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            Text('📱 折叠悬停触控区 · 上半屏终端 / 下半屏精准操控')
+              .fontColor('#94E2D5')
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .layoutWeight(1)
+            Button('唤起键盘', { type: ButtonType.Normal, stateEffect: false })
+              .height(24)
+              .padding({ left: 8, right: 8 })
+              .fontSize(10)
+              .fontColor('#89B4FA')
+              .backgroundColor('#1A2236')
+              .borderRadius(6)
+              .onClick(() => this.showKeyboard())
+            Button('退出悬停', { type: ButtonType.Normal, stateEffect: false })
+              .height(24)
+              .padding({ left: 8, right: 8 })
+              .fontSize(10)
+              .fontColor('#F38BA8')
+              .backgroundColor('#2B1F29')
+              .borderRadius(6)
+              .onClick(() => this.toggleFoldHoverMode())
+          }
+          .width('100%')
+
+          CursorTrackpad({
+            bottomOffsetVp: 8,
+            onClose: () => this.toggleFoldHoverMode()
+          })
+        }
+        .width('94%')
+        .padding(10)
+        .backgroundColor('#EA12131E')
+        .border({ width: 1, color: '#2F555D', radius: 14 })
+        .position({ x: '3%', y: '56%' })
       }
 
       // UX-3: Project Task Timeline Modal

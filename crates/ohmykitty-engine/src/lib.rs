@@ -3,10 +3,10 @@
 //! Platform-agnostic terminal session controller combining VT, Net, and Render layers.
 
 pub use ohmykitty_net::{
-    AuthMethod, AuthPromptChallenge, ExecOutput, HostKeyChallenge, PortForwardInfo, SftpDirListing,
-    SftpEntry, SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransferProgress,
-    TransportEvent, ai, classify_disconnect_reason, monitor, spawn_mosh_session,
-    spawn_ssh_session, tmux,
+    AuthMethod, AuthPromptChallenge, ConnectionCryptoInfo, ExecOutput, HostKeyChallenge,
+    PortForwardInfo, SftpDirListing, SftpEntry, SftpFileRead, SftpSaveOutcome, SshConfig,
+    SshSessionHandle, TransferProgress, TransportEvent, ai, classify_disconnect_reason, monitor,
+    spawn_mosh_session, spawn_ssh_session, tmux,
 };
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
 pub use ohmykitty_vt::search::{CommandBlockItem, extract_command_blocks};

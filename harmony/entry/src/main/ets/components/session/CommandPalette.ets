@@ -157,6 +157,33 @@ export struct CommandPalette {
       payload: 'open_sftp'
     });
     items.push({
+      id: 'act_backup',
+      category: '迁移',
+      title: '换机迁移 · 配置备份恢复与脱敏诊断',
+      subtitle: '安全导出/导入主机、项目、片段与 Prompt 模板（自动剥离私钥）',
+      accent: '#A6E3A1',
+      kind: 'action',
+      payload: 'open_backup'
+    });
+    items.push({
+      id: 'act_fold_hover',
+      category: '适配',
+      title: '切换折叠屏悬停触控模式（上屏终端 / 下屏触控板）',
+      subtitle: '适配折叠屏半折叠悬停与 MatePad 大屏操作体验',
+      accent: '#94E2D5',
+      kind: 'action',
+      payload: 'toggle_fold_hover'
+    });
+    items.push({
+      id: 'act_crypto_info',
+      category: '安全',
+      title: '查看当前连接加密套件与后量子 KEX 详情',
+      subtitle: 'Inspect SSHv2 / ML-KEM-768 / ChaCha20 / Mosh OCB3 与跳板跳数',
+      accent: '#F9E2AF',
+      kind: 'action',
+      payload: 'show_crypto_info'
+    });
+    items.push({
       id: 'act_prompt',
       category: '输入',
       title: '打开多行命令 / AI Prompt 编辑器',

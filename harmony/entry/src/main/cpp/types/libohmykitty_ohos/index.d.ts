@@ -40,6 +40,13 @@ export declare function connectSsh(host: string, port: number, username: string,
 /** Connect via an SSH bastion / JumpHost (`ProxyJump -J`) to an internal target server. */
 export declare function connectSshViaJump(host: string, port: number, username: string, secret: string, useKey: boolean, knownFingerprint: string | undefined | null, jumpHost: string, jumpPort: number, jumpUsername: string, jumpSecret: string, jumpUseKey: boolean, jumpKnownFingerprint?: string | undefined | null): void
 
+/**
+  * Connect through an ordered multi-hop `ProxyJump` chain (`[Hop1, Hop2, ..., Target]`, up to 6 entries).
+  * Each entry is delimited by ASCII Unit Separator `\x1f`:
+  * `host\x1fport\x1fusername\x1fuse_key(1/0)\x1fknown_fingerprint\x1fsecret`
+  */
+export declare function connectSshWithJumps(hops: Array<string>): boolean
+
 export declare function connectSshWithKey(host: string, port: number, username: string, privateKeyPem: string, knownFingerprint?: string | undefined | null): void
 
 export declare function copyVisibleText(): string
@@ -76,6 +83,9 @@ export declare function getActiveGridSize(): string
 /** Extract structured command blocks from recent terminal scrollback for Warp-style block reading (UX-4). */
 export declare function getCommandBlocks(maxBlocks?: number | undefined | null): string
 
+/** Return negotiated transport cryptography metadata for the active pane (Sprint 5C). */
+export declare function getConnectionCryptoInfo(): string
+
 /** Read the active pane's independent search state (used when switching tabs/panes). */
 export declare function getPaneSearchState(): string
 
@@ -91,7 +101,7 @@ export declare function gitInspectDiff(cwd?: string | undefined | null): string
 /** Fetch full unified diff (or untracked content preview) of a single file on demand (UX-3). */
 export declare function gitInspectFileDiff(cwd: string | undefined | null, filePath: string, staged: boolean, untracked: boolean): string
 
-/** List all active local port forwarding tunnels (`-L`) on the active session. */
+/** List all active SSH tunnels (`-L`, `-R`, `-D`) on the active session. */
 export declare function listLocalForwards(): string
 
 /** Notify native session layer when entering background (auto-disables Broadcast safety lock). */
@@ -221,11 +231,17 @@ export declare function splitPane(vertical: boolean): void
 
 export declare function startLocalForward(localPort: number, remoteHost: string, remotePort: number): string
 
+/** Start a reverse SSH port forward (`ssh -R remotePort:localHost:localPort`) on the active SSH session. */
+export declare function startRemoteForward(remotePort: number, localHost: string, localPort: number): string
+
 /**
   * Begin free-selection text highlight at physical pixel `(xPx, yPx)`.
   * Returns `true` only if the touch landed on an actual text cell; returns `false` on empty space.
   */
 export declare function startSelection(xPx: number, yPx: number): boolean
+
+/** Start a dynamic local SOCKS5 proxy (`ssh -D localPort`) over the active SSH/Mosh side-channel. */
+export declare function startSocks5Proxy(localPort: number): string
 
 /** Stop an active local port forwarding tunnel by its `id`. */
 export declare function stopLocalForward(id: number): boolean

@@ -1,6 +1,6 @@
 # OhmyKitty Pre-Release 性能基准与 T01–T38 真机回归验证报告
 
-> **阶段**：v1.0.0-rc2（Sprint 5A + UX-1 已合入 · 发布前 7 天真机实测调优阶段 · 暂未打 Release Tag）  
+> **阶段**：v1.0.0-rc5（Track A `Sprint 5A–5C` × Track B `UX-1–UX-5` 双轨全部收官 · 待真机回归验收后发 Release Tag）  
 > **日期**：2026-12-16  
 > **真机测试环境**：Huawei nova 12 Pro (`ADA-AL00`) · `OpenHarmony-7.0.0.111` · `arm64-v8a` · HDC `26K0224319000629`
 
@@ -10,12 +10,12 @@
 
 | 指标 | 实测数值 | 说明 |
 |---|---|---|
-| **Rust 核心代码量** | `13,800+` 行 | 5 个 Workspace Crate（`vt / net / render / engine` 全面 `#![forbid(unsafe_code)]`） |
-| **ArkTS 前端代码量** | `13,600+` 行 | 38 个模块化 `.ets` 文件（新增 `DraftCenterModal`、`AiAlertCenterModal`） |
-| **Release `.so` 体积** | `9.06 MB` (`9,496,920 B`) | 升级 `russh 0.66.2` + `russh-sftp 4.0.0` + 后量子 KEX 后反而较前版缩减 ~330 KB |
-| **签名 `.hap` 包体** | `11.43 MB` (`11,982,987 B`) | `entry-default-signed.hap`（含全部资源与 NAPI 绑定） |
-| **Rust 单元测试** | **28 / 28 通过**（0 警告 / 0 `future-incompat`） | 覆盖 VT 搜索/软换行/CJK、OSC 7/52/99/7770、实体识别、SSH/2FA/TOFU、Mosh OCB3/SSP、tmux、AI 发现、Git Diff、服务器监控 |
-| **ArkTS / Hvigor 编译** | **0 Error**（9.71s） | `hvigorw.bat assembleHap --no-daemon` |
+| **Rust 核心代码量** | `15,000+` 行 | 5 个 Workspace Crate（`vt / net / render / engine` 全面 `#![forbid(unsafe_code)]`） |
+| **ArkTS 前端代码量** | `19,500+` 行 | 52 个模块化 `.ets` 文件（含桌面卡片 `WidgetCard`、分享接收、备份迁移、传输中心、文件级 Git Diff、首页等） |
+| **Release `.so` 体积** | `9.27 MB` (`9,719,432 B`) | `russh 0.66.2` + `russh-sftp 4.0.0` + 后量子 KEX + Mosh 预测回显 + 64 KB 流式 SFTP + 多跳 ProxyJump + `-R/-D` SOCKS5 |
+| **签名 `.hap` 包体** | `12.65 MB` (`13,268,331 B`) | `entry-default-signed.hap`（含全部资源、`FormExtensionAbility` 卡片与 NAPI 绑定） |
+| **Rust 单元测试** | **32 / 32 通过**（0 警告 / 0 `future-incompat`） | 覆盖 VT 搜索/命令分块/CJK、OSC 7/52/99/7770、实体识别、SSH/2FA/TOFU、SOCKS5 RFC 1928、Mosh OCB3/SSP/预测回显、tmux、AI 发现、文件级 Git Diff、服务器监控 |
+| **ArkTS / Hvigor 编译** | **0 Error**（15.43s clean 全量编译） | `hvigorw.bat clean && assembleHap --no-daemon` |
 | **真机 HDC 装包** | **通过** | `hdc install -r` 安装至 `ADA-AL00` 成功 |
 
 > **应用内实时 GPU 帧耗时诊断**：打开应用 → `⚡` 命令面板 → **「GPU 性能诊断与真机回归清单」**（或 T1 → 设置 → `GPU 诊断与自检`），可直接读取 Rust 渲染线程实时统计的 `avgFrameMs / lastFrameMs / maxFrameMs / frameCount / cols×rows` 并一键复制报告。
