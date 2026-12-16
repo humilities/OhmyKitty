@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-16 · 华为应用市场上架合规筹备（正式包名迁移 + 首启隐私政策同意弹窗 + GitHub Pages 隐私页 + 512×512 官方图标 + 专业级 README）
+
+### 上架 AppGallery Connect 合规与品牌视觉全面升级
+- **使用技术与核心改动**：
+  1. **正式包名与品牌标识迁移**（`harmony/AppScope/app.json5`、`harmony/entry/src/main/resources/base/element/color.json`）：
+     - 将模板包名 `com.example.myapplication` 正式迁移为 **`com.humilities.ohmykitty`**（`vendor: "humilities"`），并将冷启动背景色对齐为深邃 Obsidian 暗夜色 `#0E101A`；
+  2. **512×512 官方旗舰应用图标与鸿蒙分层图标**（`docs/assets/app_icon_512.png`、`harmony/AppScope/resources/base/media/*`、`harmony/entry/src/main/resources/base/media/*`）：
+     - 全新设计 Obsidian Glass 猫耳 × 终端提示符 `>_` 霓虹紫青渐变图标，输出满铺无圆角 `512×512 PNG`（满足 AGC 图标规范）及鸿蒙分层图标（`background.png` + `foreground.png` + `256×256 startIcon.png`）；
+  3. **首启隐私政策同意弹窗 & GitHub Pages 隐私页**（`components/session/PrivacyConsentModal.ets`、`model/HostStore.ets`、`pages/Index.ets`、`PRIVACY.md`、`docs/privacy.html`）：
+     - 严格遵循华为应用市场隐私合规要求：首次启动在任何网络/通知操作之前弹出 `PrivacyConsentModal`，清晰列明零采集承诺与 `INTERNET / KEEP_BACKGROUND_RUNNING / ACCESS_BIOMETRIC` 三项权限最小化用途，支持展开全文/打开公网链接、`不同意并退出`（`terminateSelf()`）与 `同意并继续`；T1 设置页同步提供「隐私政策与系统权限声明」常驻入口；
+     - 新增符合上架审核要求的 [PRIVACY.md](../PRIVACY.md) 与移动端适配的 [docs/privacy.html](privacy.html)；
+  4. **专业级开源旗舰 `README.md` 重构**：新增居中 Logo 与徽章、特性全景矩阵、Mermaid 分层架构图、内置 `man` 手册速查、完整源码构建指引与合规文档导航。
+
 ## 2026-12-16 · v1.0.0 正式发布（首启交互式功能说明 + 内置 Shell `man` 完整手册体系）
 
 ### v1.0.0 里程碑封板

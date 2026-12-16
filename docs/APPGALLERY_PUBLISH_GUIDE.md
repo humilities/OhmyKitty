@@ -9,7 +9,7 @@
 | 序号 | 必备项 | OhmyKitty 当前状态与必须动作 |
 |---|---|---|
 | **1** | **华为开发者联盟实名认证** | 登录 [华为开发者联盟](https://developer.huawei.com/) 完成个人（身份证 + 人脸）或企业实名认证。个人开发者可正常上架效率/开发工具类应用。 |
-| **2** | **正式唯一包名（`bundleName`）** | ⚠️ **当前 `harmony/AppScope/app.json5` 仍为模板默认值 `com.example.myapplication`**，上架前**必须修改**为唯一反向域名（如 `com.humilities.ohmykitty` 或自有域名），并在 AGC 控制台创建同包名应用。 |
+| **2** | **正式唯一包名（`bundleName`）** | ✅ 已完成迁移：`harmony/AppScope/app.json5` 已改为 `com.humilities.ohmykitty`（`vendor: humilities`），后续在 AGC 控制台创建同包名应用即可。 |
 | **3** | **正式发布证书 & `.app` 发布包** | 调试用的 `.hap` 不能上架。需在 DevEco Studio 生成 `.p12` + `.csr`，前往 AGC 申请 **发布证书（`.cer`）** 与 **发布 Profile（`.p7b`）**，配置到 `build-profile.json5` 的 Release `signingConfigs`，然后构建 **`.app` App Pack**（`Build -> Build Hap(s)/APP(s) -> Build APP(s)`）。 |
 | **4** | **工信部 APP 备案（中国大陆）** | 联网应用面向中国大陆分发须完成工信部 APP 备案（通过云服务商如华为云/阿里云提交，平台勾选 **HarmonyOS** 并填入正式 `bundleName`）。<br>💡 **SSH 客户端特殊说明**：OhmyKitty 不依赖开发者自建后端服务器，所有连接均为用户主动直连自有服务器；提交前可结合 AGC 后台「非境内自建服务器/客户端工具类」指引核对是否需完成主体 APP 备案或单机/客户端说明。 |
 | **5** | **软件著作权（软著）或电子版权 + 承诺函** | 个人开发者通常需准备《计算机软件著作权登记证书》（或华为认可的 APP 电子版权认证）以及签字按手印的《个人开发者承诺函》，且**软件全称、开发者姓名**须与 AGC 填写完全一致。 |

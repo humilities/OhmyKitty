@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OhmyKitty 隐私政策 · Privacy Policy</title>
+  <style>
+    :root {
+      --bg: #0e101a;
+      --surface: #151827;
+      --border: #272c44;
+      --text: #dce3f8;
+      --muted: #8c94b0;
+      --accent: #cba6f7;
+      --teal: #94e2d5;
+      --green: #a6e3a1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "PingFang SC", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.72;
+      padding: 24px 16px 48px;
+    }
+    main {
+      max-width: 780px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px 24px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0 0 8px; font-size: 24px; color: #eef2ff; }
+    .meta { color: var(--muted); font-size: 13px; margin-bottom: 22px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: #172720; color: var(--green); border: 1px solid #2e5440; font-size: 12px; margin-right: 6px; }
+    h2 { font-size: 17px; color: var(--accent); margin: 24px 0 10px; }
+    p, li { font-size: 14.5px; color: var(--text); }
+    ul { padding-left: 20px; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+    th, td { border: 1px solid var(--border); padding: 10px; text-align: left; vertical-align: top; }
+    th { background: #101320; color: var(--teal); }
+    code { background: #101320; color: var(--teal); padding: 2px 6px; border-radius: 5px; font-size: 13px; }
+    a { color: #89b4fa; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    footer { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>OhmyKitty 隐私政策</h1>
+    <div class="meta">
+      <span class="badge">零云端采集</span>
+      <span class="badge">零第三方追踪 SDK</span>
+      <span class="badge">HUKS 硬件加密</span><br /><br />
+      生效与更新日期：2026-12-16 ｜ 包名：<code>com.humilities.ohmykitty</code> ｜ 开源仓库：<a href="https://github.com/humilities/OhmyKitty">github.com/humilities/OhmyKitty</a>
+    </div>
+
+    <h2>一、核心隐私承诺</h2>
+    <p>OhmyKitty 是一款运行在 HarmonyOS NEXT 上的纯本地客户端远程开发与 SSH / Mosh 终端工具。开发者<strong>不运营任何后端服务器，不收集、不存储、不上传、不共享、不出售</strong>您的任何个人身份信息、主机地址、密码、私钥、终端内容或 SFTP 传输文件。所有远程连接仅在您主动发起时直接连接至您指定的目标服务器。</p>
+
+    <h2>二、本地数据存储与安全保护</h2>
+    <ul>
+      <li><strong>主机配置与加密凭据</strong>：基础配置存于本地应用沙盒；密码与 SSH 私钥全部通过鸿蒙 <strong>HUKS 硬件安全密钥库（AES-256-GCM）</strong>加密存储，支持指纹/面容解锁。</li>
+      <li><strong>工作区与输入草稿</strong>：多标签布局、项目工作区、Prompt 模板与草稿仅存本地，草稿支持「HUKS 加密 / 仅内存 / 关闭」三档隐私策略。</li>
+      <li><strong>主机指纹（known_hosts）</strong>：本地记录您确认的 SHA-256 服务器指纹以防范中间人攻击，可在应用内随时撤销。</li>
+      <li><strong>换机备份与脱敏诊断</strong>：导出备份强制剥离所有密码与私钥，支持可选口令加密；诊断报告与终端快照支持自动脱敏隐藏 IP 与 Token。</li>
+    </ul>
+
+    <h2>三、系统权限最小化说明</h2>
+    <table>
+      <thead>
+        <tr><th>权限名称</th><th>用途说明</th><th>必要性</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>ohos.permission.INTERNET</code></td><td>仅在您主动连接时直连您指定的 SSHv2 / Mosh / SFTP 服务器。</td><td>远程连接必需</td></tr>
+        <tr><td><code>ohos.permission.KEEP_BACKGROUND_RUNNING</code></td><td>仅在存在活跃会话或文件传输期间，熄屏/切后台时保活连接。</td><td>按需启用</td></tr>
+        <tr><td><code>ohos.permission.ACCESS_BIOMETRIC</code></td><td>仅在您开启生物识别锁后校验本机指纹/面容以解锁 HUKS 凭据，应用不获取任何生物特征数据。</td><td>可选（默认关闭）</td></tr>
+      </tbody>
+    </table>
+
+    <h2>四、第三方 SDK 与数据共享</h2>
+    <p>OhmyKitty <strong>未集成任何第三方统计、广告、埋点或追踪 SDK</strong>，不会向任何第三方共享、转让或披露您的数据。</p>
+
+    <h2>五、您的控制权与数据清除</h2>
+    <p>您可随时在应用内删除任意主机、指纹、草稿与模板，也可在鸿蒙系统设置中撤回权限，或通过卸载应用 / 清除应用数据彻底不可逆地销毁全部本地数据与 HUKS 密钥。</p>
+
+    <h2>六、联系我们</h2>
+    <p>如对本隐私政策有任何疑问或建议，请通过 GitHub Issues 联系开发者：<a href="https://github.com/humilities/OhmyKitty/issues">https://github.com/humilities/OhmyKitty/issues</a></p>
+
+    <footer>
+      OhmyKitty Open-Source Project · MIT / Apache-2.0 Dual License · HarmonyOS NEXT Native
+    </footer>
+  </main>
+</body>
+</html>

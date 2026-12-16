@@ -53,6 +53,7 @@ const ORIENTATION_MODE_KEY = 'orientation_mode';
 const LAST_LANDSCAPE_KEY = 'last_landscape_state';
 const DRAFT_PRIVACY_KEY = 'draft_privacy_mode';
 const ONBOARDING_SEEN_KEY = 'onboarding_seen_v1_0';
+const PRIVACY_ACCEPTED_KEY = 'privacy_consent_accepted_v1_0';
 const TMUX_PROTECT_DESKTOP_KEY = 'tmux_protect_desktop_size';
 const AI_NOTIFY_ENABLED_KEY = 'ai_notify_enabled';
 const APP_LANGUAGE_KEY = 'app_language_mode';
@@ -331,6 +332,23 @@ export class HostStore {
   public markOnboardingSeen(): void {
     try {
       this.pref.putSync(ONBOARDING_SEEN_KEY, true);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public hasAcceptedPrivacy(): boolean {
+    try {
+      return this.pref.getSync(PRIVACY_ACCEPTED_KEY, false) as boolean;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  public acceptPrivacyConsent(): void {
+    try {
+      this.pref.putSync(PRIVACY_ACCEPTED_KEY, true);
       this.pref.flush();
     } catch (_) {
       // ignore

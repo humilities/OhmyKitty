@@ -45,6 +45,7 @@ import { EnvironmentBadge } from '../components/session/EnvironmentBadge';
 import { ConnectionBanner } from '../components/session/ConnectionBanner';
 import { RecoverySheet } from '../components/session/RecoverySheet';
 import { OnboardingSheet } from '../components/session/OnboardingSheet';
+import { PrivacyConsentModal } from '../components/session/PrivacyConsentModal';
 import { TmuxInspectResponse, TmuxPanel } from '../components/session/TmuxPanel';
 import { AiPanel } from '../components/session/AiPanel';
 import { AiAlertBanner } from '../components/session/AiAlertBanner';
@@ -318,6 +319,8 @@ struct Index {
   @State activeCryptoInfo: ConnectionCryptoState | null = null;
   @State showCryptoModal: boolean = false;
   @State showBackupModal: boolean = false;
+  @State showPrivacyConsent: boolean = false;
+  @State privacyReadOnly: boolean = false;
   @State foldHoverEnabled: boolean = false;
   @State incomingShare: IncomingSharePayload | null = null;
   @State handednessMode: HandednessMode = 'center';
@@ -544,7 +547,10 @@ struct Index {
         } else if (this.recoveryTabs.length > 0) {
           this.showRecoverySheet = true;
         }
-        if (!this.hostStore.hasSeenOnboarding()) {
+        if (!this.hostStore.hasAcceptedPrivacy()) {
+          this.privacyReadOnly = false;
+          this.showPrivacyConsent = true;
+        } else if (!this.hostStore.hasSeenOnboarding()) {
           this.showOnboarding = true;
         }
         if (this.activeTheme === 'custom' && this.customKittyConf.length > 0) {
@@ -3364,6 +3370,7 @@ struct Index {
       this.showCommandBlocks ||
       this.showSnapshotModal ||
       this.showBackupModal ||
+      (this.showPrivacyConsent && this.privacyReadOnly) ||
       this.showCryptoModal ||
       this.incomingShare !== null ||
       this.showGitDiffModal ||
@@ -3403,6 +3410,10 @@ struct Index {
     this.showCommandBlocks = false;
     this.showSnapshotModal = false;
     this.showBackupModal = false;
+    if (this.privacyReadOnly) {
+      this.showPrivacyConsent = false;
+      this.privacyReadOnly = false;
+    }
     this.showCryptoModal = false;
     this.incomingShare = null;
     this.showGitDiffModal = false;
@@ -3438,6 +3449,7 @@ struct Index {
       this.showCommandBlocks ||
       this.showSnapshotModal ||
       this.showBackupModal ||
+      this.showPrivacyConsent ||
       this.showCryptoModal ||
       this.incomingShare !== null ||
       this.showGitDiffModal ||
@@ -5607,6 +5619,23 @@ struct Index {
                     this.showOnboarding = true;
                   })
 
+                Button('隐私政策与系统权限声明', {
+                  type: ButtonType.Normal,
+                  stateEffect: false
+                })
+                  .width('100%')
+                  .height(28)
+                  .fontSize(10)
+                  .fontColor('#A6E3A1')
+                  .backgroundColor('#15261D')
+                  .border({ width: 1, color: '#2D5940', radius: 7 })
+                  .onClick(() => {
+                    this.captureT1ReturnIfOpen('style');
+                    this.showConnectBar = false;
+                    this.privacyReadOnly = true;
+                    this.showPrivacyConsent = true;
+                  })
+
                 Text(`当前设备形态：${this.layoutMetrics().label} (${Math.round(this.canvasWidthVp)}×${Math.round(this.canvasHeightVp)} vp)`)
                   .fontColor('#6C7086')
                   .fontSize(9)
@@ -5644,8 +5673,41 @@ struct Index {
         .shadow({ radius: 34, color: '#CC000000', offsetX: 0, offsetY: 12 })
       }
 
+      // AppGallery-Compliant First-Launch Privacy Consent Modal (Blocks before any network/permission action)
+      if (this.showPrivacyConsent) {
+        PrivacyConsentModal({
+          isLandscape: this.isLandscape,
+          readOnlyMode: this.privacyReadOnly,
+          onOpenPolicyUrl: (url: string) => {
+            this.openExternalUrl(url);
+          },
+          onAccept: () => {
+            this.showPrivacyConsent = false;
+            this.privacyReadOnly = false;
+            if (this.hostStore) {
+              this.hostStore.acceptPrivacyConsent();
+              if (!this.hostStore.hasSeenOnboarding()) {
+                this.showOnboarding = true;
+              }
+            }
+          },
+          onDeclineAndExit: () => {
+            try {
+              this.hostContext?.terminateSelf();
+            } catch (_) {
+              // ignore
+            }
+          },
+          onClose: () => {
+            this.showPrivacyConsent = false;
+            this.privacyReadOnly = false;
+            this.restoreT1DrawerIfNeeded();
+          }
+        })
+      }
+
       // First-Launch Interactive v1.0 Feature Guide (Mirrors `man ohmykitty`)
-      if (this.showOnboarding && !this.showConnectBar) {
+      if (this.showOnboarding && !this.showPrivacyConsent && !this.showConnectBar) {
         OnboardingSheet({
           isLandscape: this.isLandscape,
           onAddFirstHost: () => {
@@ -5786,7 +5848,7 @@ struct Index {
       }
 
       // UX-2: 3-Second "Continue Work" Mobile Home Dashboard
-      if (this.showHomeDashboard && !this.showOnboarding && !this.showCommandPalette && !this.showProjectForm && !this.showDraftCenter && !this.showAiAlertCenter) {
+      if (this.showHomeDashboard && !this.showPrivacyConsent && !this.showOnboarding && !this.showCommandPalette && !this.showProjectForm && !this.showDraftCenter && !this.showAiAlertCenter) {
         HomeDashboard({
           projects: this.projects,
           hosts: this.savedHosts,
