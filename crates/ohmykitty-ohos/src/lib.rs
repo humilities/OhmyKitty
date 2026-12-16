@@ -2731,7 +2731,15 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     }
                 }
                 EngineMsg::CreateTab(new_id) => {
+                    // Reuse lowest free 1-based visual number (#1, #2, ...) for welcome banner!
+                    let mut label_id = 1u32;
+                    while tabs.iter().any(|t| t.panes.first().map(|p| p.label_id) == Some(label_id)) {
+                        label_id += 1;
+                    }
                     let mut tab = TabSession::new(new_id, 54, 24, &active_theme, &custom_conf);
+                    if let Some(p0) = tab.panes.first_mut() {
+                        p0.label_id = label_id;
+                    }
                     tab.safe_top = safe_top_px;
                     tab.safe_left = safe_left_px;
                     tab.safe_right = safe_right_px;
@@ -4655,9 +4663,34 @@ pub fn tmux_detach_session(name: String) -> String {
     }
 }
 
+fn active_pane_dims() -> (u32, u32) {
+    let raw = get_active_grid_size();
+    let parse_u32 = |key: &str, fallback: u32| -> u32 {
+        raw.find(key)
+            .and_then(|i| {
+                let tail = &raw[i + key.len()..];
+                let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse::<u32>().ok()
+            })
+            .unwrap_or(fallback)
+    };
+    (parse_u32("\"cols\":", 80), parse_u32("\"rows\":", 24))
+}
+
+fn try_switch_attached_phone_client(session_name: &str) -> bool {
+    let (cols, rows) = active_pane_dims();
+    if let Ok(sw_cmd) = tmux::build_side_channel_switch_command(session_name, cols, rows) {
+        if let Ok(out) = exec_remote_sync(sw_cmd, 5) {
+            return out.stdout.contains("__OMK_TMUX_SWITCHED__");
+        }
+    }
+    false
+}
+
 /// Attach (or switch if already inside `$TMUX`) to a remote `tmux` session.
 /// Applies desktop-window-size protection (`aggressive-resize on` + `window-size largest/latest`)
-/// over the side-channel before writing the attach command to the active PTY, and NEVER uses `-d`.
+/// over the side-channel, prefers side-channel `switch-client` when the phone is already attached
+/// (so we NEVER type shell commands into Codex/Claude/Neovim!), and NEVER uses `-d`.
 #[napi]
 pub fn tmux_attach_session(
     name: String,
@@ -4672,6 +4705,12 @@ pub fn tmux_attach_session(
     };
     if !prep.is_empty() {
         let _ = exec_remote_sync(prep, 6);
+    }
+    if try_switch_attached_phone_client(&name) {
+        return format!(
+            "{{\"ok\":true,\"readOnly\":{},\"protected\":{},\"switched\":true}}",
+            read_only, protect_desktop_size
+        );
     }
     let pty_cmd = match tmux::build_pty_attach_command(&name, read_only) {
         Ok(c) => c,
@@ -4742,6 +4781,9 @@ pub fn ai_enter_session(
     };
     if !prep.is_empty() {
         let _ = exec_remote_sync(prep, 6);
+    }
+    if try_switch_attached_phone_client(&session_name) {
+        return format!("{{\"ok\":true,\"readOnly\":{read_only},\"switched\":true}}");
     }
     let pty_cmd = match tmux::build_pty_attach_command(&session_name, read_only) {
         Ok(c) => c,

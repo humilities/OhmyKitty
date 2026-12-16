@@ -271,6 +271,27 @@ pub fn build_prepare_attach_command(
     Ok(cmds.join("; "))
 }
 
+/// Build a side-channel command that attempts to switch the phone's currently attached `tmux`
+/// client (matched by viewport `cols × rows` so desktop clients are NEVER touched) directly via
+/// `tmux switch-client -c <tty> -t <session>`, avoiding typing anything into an active TUI
+/// (like Codex / Claude / Neovim). Prints `__OMK_TMUX_SWITCHED__` on stdout if switched.
+pub fn build_side_channel_switch_command(
+    name: &str,
+    phone_cols: u32,
+    phone_rows: u32,
+) -> Result<String, String> {
+    let valid = validate_session_name(name)?;
+    let q = shell_quote(&valid);
+    let inner = format!(
+        "c=$(tmux list-clients -F '#{{client_tty}} #{{client_width}} #{{client_height}}' 2>/dev/null | \
+         awk -v cw={phone_cols} -v ch={phone_rows} 'function a(x){{return x<0?-x:x}} \
+         {{n++; t1=$1; w1=$2; h1=$3; if (!m && a($2-cw)<=4 && a($3-ch)<=4) m=$1}} \
+         END{{if (m) print m; else if (n==1 && a(w1-cw)<=12 && a(h1-ch)<=12) print t1}}'); \
+         if [ -n \"$c\" ]; then tmux switch-client -c \"$c\" -t {q} >/dev/null 2>&1 && echo __OMK_TMUX_SWITCHED__; fi"
+    );
+    Ok(format!("sh -c {}", shell_quote(&inner)))
+}
+
 /// Build the PTY shell command to attach (or switch if already inside `$TMUX`) without kicking desktop clients.
 pub fn build_pty_attach_command(name: &str, read_only: bool) -> Result<String, String> {
     let valid = validate_session_name(name)?;

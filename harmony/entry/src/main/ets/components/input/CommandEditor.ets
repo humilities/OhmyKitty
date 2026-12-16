@@ -17,6 +17,7 @@ export struct CommandEditor {
   @Prop draftMode: DraftStorageMode = 'encrypted';
   @Prop isLandscape: boolean = false;
   @Prop canvasHeightVp: number = 400;
+  @Prop returnLabel: string = '';
 
   @State text: string = '';
   @State editorMode: EditorInputMode = 'prompt';
@@ -221,6 +222,20 @@ export struct CommandEditor {
         .backgroundColor('#1B1F30')
         .border({ width: 1, color: '#2B3047', radius: 9 })
         .layoutWeight(1)
+
+        if (this.returnLabel.length > 0) {
+          Button(`← ${this.returnLabel}`, { type: ButtonType.Normal, stateEffect: false })
+            .height(30)
+            .padding({ left: 9, right: 9 })
+            .fontSize(11)
+            .fontColor('#CBA6F7')
+            .backgroundColor('#231E34')
+            .border({ width: 1, color: '#42365E', radius: 9 })
+            .onClick(() => {
+              this.onDraftChange(this.text);
+              this.onClose();
+            })
+        }
 
         Button(this.fullScreen ? '⊟' : '⛶', { type: ButtonType.Normal, stateEffect: false })
           .width(30)

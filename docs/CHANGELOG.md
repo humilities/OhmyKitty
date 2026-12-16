@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-16 · 真机三轮实测 4 项核心交互修复（tmux 侧信道静默切会话 + AI 扫描全兼容 `zsh` + 写 Prompt 取消返回 AI 页 + 自适应标签编号）
+
+### 真机三轮反馈 4 项 Bug 修复
+- **使用技术与根因修复**：
+  1. **修复在 Codex/AI 对话框内切新会话时命令被输进输入框的问题**（`crates/ohmykitty-net/src/tmux.rs`、`crates/ohmykitty-ohos/src/lib.rs`）：新增 `build_side_channel_switch_command()`，经 SSH `exec` 侧信道按手机当前 PTY 尺寸（`cols × rows`）精准匹配手机自身的 `tmux` 客户端（绝不干扰电脑端窗口），直接执行 `tmux switch-client -c <phone_tty> -t <target>` 瞬间无感切换会话，**零字符注入 PTY**；仅当手机处于普通 Shell 未附着 tmux 时才回退 PTY `attach-session`；
+  2. **修复已运行 Codex 但 AI 工作台显示「暂未发现」**（`crates/ohmykitty-net/src/ai.rs`）：原远端探测命令在 `zsh` + `IFS='\t'` 下易受空字段折叠与壳层差异影响，且未匹配 `session_name` 与末行内容；现改用 `sh -c` + 唯一非空白分隔符 `|OMK|` 全量拉取窗格元信息与末尾 5 行预览交由 Rust 解析，综合识别 `session_name / command / window_name / pane_title / tail`（完美覆盖 `node` 包装运行的 Codex / Claude / `agy`）；
+  3. **写 Prompt 取消/返回自动回到 AI 工作台**（`components/input/CommandEditor.ets`、`pages/Index.ets`）：记录来源抽屉页 `editorReturnDrawerTab`，从 AI 页点击「写 Prompt」进入编辑框时顶部提供 **`← 返回 AI`** 按钮，点返回或 `✕` 均无缝回到 T1 的 AI 面板并刷新会话列表；发送成功则直达终端；
+  4. **删除标签后编号自适应重新计算**（`pages/Index.ets`、`crates/ohmykitty-ohos/src/lib.rs`）：底栏 `T1/T2`、工作区 `#1/#2` 与默认标签名均按当前标签实时序号（1..N）动态重算，删掉 `#1` 后剩余标签即时前移为 `T1 / #1`；Rust 侧新建本地标签的欢迎页编号同步复用最小空闲正整数，不再单调递增。
+- **验证与实装**：全库 `cargo test` **28/28 通过**（含 Fedora `node` 包装 Codex 的 `|OMK|` 专项回归单测），Release `.so` + 签名 HAP 构建通过并已通过 `hdc install -r` 实装至 nova 12 Pro 真机。
+
 ## 2026-12-16 · 真机二轮实测 5 项精准修复（AI 竖屏防裁切 + 主机搜索框防截断 + `agy` CLI 支持 + 多模式全汉化 + 任意面板点外部关闭不弹键盘）
 
 ### 真机二轮反馈 5 项 Bug 修复

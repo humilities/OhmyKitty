@@ -85,13 +85,21 @@ pub struct AiWorkbenchSnapshot {
     pub sessions: Vec<AiSessionEntry>,
 }
 
-/// Match an AI CLI tool from process command, window name, or pane title.
-pub fn identify_ai_tool(command: &str, window_name: &str, pane_title: &str) -> Option<AiToolKind> {
+/// Match an AI CLI tool from session name, process command, window name, pane title, or tail preview.
+pub fn identify_ai_tool(
+    session_name: &str,
+    command: &str,
+    window_name: &str,
+    pane_title: &str,
+    tail: &str,
+) -> Option<AiToolKind> {
     let combined = format!(
-        "{} {} {}",
+        "{} {} {} {} {}",
+        session_name.to_ascii_lowercase(),
         command.to_ascii_lowercase(),
         window_name.to_ascii_lowercase(),
-        pane_title.to_ascii_lowercase()
+        pane_title.to_ascii_lowercase(),
+        tail.to_ascii_lowercase()
     );
     if combined.contains("claude") {
         return Some(AiToolKind::ClaudeCode);
@@ -228,25 +236,25 @@ pub fn classify_pane_tail(tail: &str, idle_secs: u64) -> AiSessionStatus {
     }
 }
 
-/// Single-roundtrip POSIX shell command that lists all `tmux` panes and captures a small
-/// 6-line tail ONLY for panes matching known AI CLI tools.
+/// Single-roundtrip POSIX `sh -c` command that lists all `tmux` panes using a non-whitespace
+/// delimiter (`|OMK|`) and captures a compact 5-line tail per pane (immune to `zsh`/`fish`/empty-field
+/// `IFS` pitfalls), letting Rust perform exact AI agent detection & status classification.
 pub fn build_ai_inspect_command() -> &'static str {
     concat!(
+        "sh -c '",
         "if ! command -v tmux >/dev/null 2>&1; then ",
-        "echo '__OMK_AI_NO_TMUX__'; ",
+        "echo __OMK_AI_NO_TMUX__; ",
         "else ",
         "echo \"__OMK_AI_NOW__:$(date +%s 2>/dev/null || echo 0)\"; ",
-        "tmux list-panes -a -F '#{session_name}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_title}\t#{window_activity}' 2>/dev/null | ",
-        "while IFS='\t' read -r s wi wn pi cmd cwd title act; do ",
-        "  lc=$(printf '%s %s %s' \"$cmd\" \"$wn\" \"$title\" | tr 'A-Z' 'a-z'); ",
-        "  case \"$lc\" in ",
-        "    *claude*|*codex*|*gemini*|*antigravity*|*opencode*|*aider*|*cursor-agent*|agy|agy\\ *|*\\ agy|*\\ agy\\ *) ",
-        "      printf '__OMK_AI_PANE__\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \"$s\" \"$wi\" \"$wn\" \"$pi\" \"$cmd\" \"$cwd\" \"$title\" \"$act\"; ",
-        "      tmux capture-pane -p -t \"${s}:${wi}.${pi}\" -S -6 2>/dev/null | tail -n 5 | sed 's/^/__OMK_AI_TAIL__:/'; ",
-        "      ;; ",
-        "  esac; ",
+        "tmux list-panes -a -F \"#{session_name}|OMK|#{window_index}|OMK|#{window_name}|OMK|#{pane_index}|OMK|#{pane_current_command}|OMK|#{pane_current_path}|OMK|#{pane_title}|OMK|#{window_activity}\" 2>/dev/null | ",
+        "while IFS= read -r line; do ",
+        "  printf \"__OMK_AI_PANE__|OMK|%s\\n\" \"$line\"; ",
+        "  t=$(printf \"%s\" \"$line\" | awk -F\"\\\\|OMK\\\\|\" \"{print \\$1\\\":\\\"\\$2\\\".\\\"\\$4}\"); ",
+        "  if [ -n \"$t\" ]; then ",
+        "    tmux capture-pane -p -t \"$t\" -S -6 2>/dev/null | tail -n 5 | sed \"s/^/__OMK_AI_TAIL__:/\"; ",
+        "  fi; ",
         "done; ",
-        "fi"
+        "fi'"
     )
 }
 
@@ -279,6 +287,23 @@ pub fn parse_ai_inspect_output(stdout: &str) -> AiWorkbenchSnapshot {
             server_now = now_s.trim().parse::<u64>().unwrap_or(0);
             continue;
         }
+        if let Some(rest) = line.strip_prefix("__OMK_AI_PANE__|OMK|") {
+            let parts: Vec<&str> = rest.split("|OMK|").collect();
+            if parts.len() >= 8 {
+                items.push(Pending {
+                    session_name: parts[0].to_string(),
+                    window_index: parts[1].parse::<u32>().unwrap_or(0),
+                    window_name: parts[2].to_string(),
+                    pane_index: parts[3].parse::<u32>().unwrap_or(0),
+                    command: parts[4].to_string(),
+                    cwd: parts[5].to_string(),
+                    title: parts[6].to_string(),
+                    activity: parts[7].parse::<u64>().unwrap_or(0),
+                    tail_lines: Vec::new(),
+                });
+            }
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("__OMK_AI_PANE__\t") {
             let parts: Vec<&str> = rest.split('\t').collect();
             if parts.len() >= 8 {
@@ -308,10 +333,16 @@ pub fn parse_ai_inspect_output(stdout: &str) -> AiWorkbenchSnapshot {
 
     let mut sessions = Vec::with_capacity(items.len());
     for item in items {
-        let Some(tool) = identify_ai_tool(&item.command, &item.window_name, &item.title) else {
+        let tail_joined = item.tail_lines.join("\n");
+        let Some(tool) = identify_ai_tool(
+            &item.session_name,
+            &item.command,
+            &item.window_name,
+            &item.title,
+            &tail_joined,
+        ) else {
             continue;
         };
-        let tail_joined = item.tail_lines.join("\n");
         let idle_secs = if server_now > 0 && item.activity > 0 {
             server_now.saturating_sub(item.activity)
         } else {
@@ -593,7 +624,16 @@ mod tests {
         assert!(cmd.contains("claude; exec"));
         let agy_cmd = build_launch_ai_session_command("ai-agy", "agy", None).unwrap();
         assert!(agy_cmd.contains("command -v agy"));
-        assert_eq!(identify_ai_tool("agy", "zsh", ""), Some(AiToolKind::GeminiCli));
+        assert_eq!(identify_ai_tool("ai-agy", "agy", "zsh", "", ""), Some(AiToolKind::GeminiCli));
+        // Real-device Fedora Codex case: node/zsh wrapper with session name `ai-codex-0` & `|OMK|` delimiter
+        let omk_raw = concat!(
+            "__OMK_AI_NOW__:1700000100\n",
+            "__OMK_AI_PANE__|OMK|ai-codex-0|OMK|0|OMK|node|OMK|0|OMK|node|OMK|/home/rugers|OMK|Run a test | rugers|OMK|1700000095\n",
+            "__OMK_AI_TAIL__:Ask Codex to do anything\n",
+        );
+        let omk_snap = parse_ai_inspect_output(omk_raw);
+        assert_eq!(omk_snap.sessions.len(), 1);
+        assert_eq!(omk_snap.sessions[0].tool_id, "codex");
         assert!(build_launch_ai_session_command("bad", "rm -rf /", None).is_err());
     }
 

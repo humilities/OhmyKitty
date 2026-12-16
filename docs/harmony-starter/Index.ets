@@ -234,6 +234,7 @@ struct Index {
 
   // Local Multi-line Command & AI Prompt Editor + Encrypted Drafts (Sprint 1B)
   @State showCommandEditor: boolean = false;
+  @State editorReturnDrawerTab: DrawerTab | '' = '';
   @State editorInitialText: string = '';
   @State editorInitialMode: EditorInputMode = 'prompt';
   @State editorLockedTabId: number = 1;
@@ -983,6 +984,15 @@ struct Index {
     return this.tabs.find((t) => t.id === this.activeTabId);
   }
 
+  private tabDisplayNum(tabId: number): number {
+    const idx = this.tabs.findIndex((t) => t.id === tabId);
+    return idx >= 0 ? idx + 1 : 1;
+  }
+
+  private activeTabDisplayNum(): number {
+    return this.tabDisplayNum(this.activeTabId);
+  }
+
   private activeTabLabel(): string {
     const found = this.activeTab();
     return found ? found.label : 'local';
@@ -990,13 +1000,14 @@ struct Index {
 
   private formatPaneTarget(tabId: number, paneIdx: number): string {
     const found = this.tabs.find((t) => t.id === tabId);
-    const label = found ? found.label : `tab#${tabId}`;
+    const label = found ? found.label : `tab#${this.tabDisplayNum(tabId)}`;
     return `${label} / Pane ${paneIdx + 1}`;
   }
 
   private async openCommandEditor(
     appendSnippet: string = '',
-    modeOverride: EditorInputMode = 'prompt'
+    modeOverride: EditorInputMode = 'prompt',
+    returnToTab: DrawerTab | '' = ''
   ): Promise<void> {
     const tabId = this.activeTabId;
     const paneIdx = ohmykitty.activePaneIndex();
@@ -1012,6 +1023,7 @@ struct Index {
       this.editorInitialText = saved;
     }
     this.editorInitialMode = modeOverride;
+    this.editorReturnDrawerTab = returnToTab;
     this.showConnectBar = false;
     this.hideKeyboard();
     this.showCommandEditor = true;
@@ -1357,7 +1369,8 @@ struct Index {
     this.stopKeyRepeat();
     this.clearTempModifiers();
     const newId = ohmykitty.createTab();
-    this.tabs = [...this.tabs, { id: newId, label: `tab#${newId}`, env: 'default', splitMode: 'none', splitRatio: 0.5 }];
+    const nextNum = this.tabs.length + 1;
+    this.tabs = [...this.tabs, { id: newId, label: `tab#${nextNum}`, env: 'default', splitMode: 'none', splitRatio: 0.5 }];
     this.activeTabId = newId;
     this.syncActiveTabSplit();
     this.syncActiveTabConnectionUi();
@@ -1380,7 +1393,24 @@ struct Index {
       return;
     }
     ohmykitty.closeTab(id);
-    const remaining = this.tabs.filter((t) => t.id !== id);
+    const remaining: TabItem[] = this.tabs
+      .filter((t: TabItem): boolean => t.id !== id)
+      .map((t: TabItem, idx: number): TabItem => {
+        const nextLabel = /^tab#\d+$/.test(t.label) ? `tab#${idx + 1}` : t.label;
+        return {
+          id: t.id,
+          label: nextLabel,
+          lastHost: t.lastHost,
+          env: t.env,
+          splitMode: t.splitMode,
+          splitRatio: t.splitRatio,
+          connState: t.connState,
+          reasonCode: t.reasonCode,
+          reasonDetail: t.reasonDetail,
+          connectedAtMs: t.connectedAtMs,
+          protocol: t.protocol,
+        };
+      });
     this.tabs = remaining;
     if (this.activeTabId === id && remaining.length > 0) {
       this.activeTabId = remaining[remaining.length - 1].id;
@@ -2185,6 +2215,7 @@ struct Index {
     }
     this.showConnectBar = false;
     this.showCommandEditor = false;
+    this.editorReturnDrawerTab = '';
     this.showCommandPalette = false;
     this.showFontTestModal = false;
     this.showDiagnosticsModal = false;
@@ -2864,7 +2895,7 @@ struct Index {
       if (!this.hasOpenModal()) {
         if (this.dockExpanded) {
           Row({ space: 6 }) {
-            Button(`T${this.activeTabId}`, { type: ButtonType.Normal, stateEffect: false })
+            Button(`T${this.activeTabDisplayNum()}`, { type: ButtonType.Normal, stateEffect: false })
               .height(32)
               .padding({ left: 9, right: 9 })
               .fontSize(11)
@@ -3282,9 +3313,9 @@ struct Index {
 
             Scroll() {
               Row({ space: 6 }) {
-                ForEach(this.tabs, (tab: TabItem) => {
+                ForEach(this.tabs, (tab: TabItem, idx: number) => {
                   Row({ space: 5 }) {
-                    Text(`#${tab.id} ${tab.label}`)
+                    Text(`#${idx + 1} ${tab.label}`)
                       .fontSize(11)
                       .fontFamily('monospace')
                       .fontWeight(this.activeTabId === tab.id ? FontWeight.Medium : FontWeight.Normal)
@@ -3306,7 +3337,7 @@ struct Index {
                     color: this.activeTabId === tab.id ? '#89B4FA' : '#2A2C3E',
                     radius: 8
                   })
-                })
+                }, (tab: TabItem, idx: number) => `${tab.id}_${idx}_${tab.label}_${this.activeTabId === tab.id}`)
 
                 Button('+ 标签', { type: ButtonType.Normal, stateEffect: false })
                   .height(28)
@@ -3488,7 +3519,7 @@ struct Index {
                 }
               },
               onOpenPromptOnly: () => {
-                this.openCommandEditor('', 'prompt');
+                this.openCommandEditor('', 'prompt', 'ai');
               },
               onOpenGitDiff: (cwd: string) => {
                 this.openGitDiffReview(cwd);
@@ -4856,6 +4887,7 @@ struct Index {
           draftMode: this.draftMode,
           isLandscape: this.isLandscape,
           canvasHeightVp: this.canvasHeightVp,
+          returnLabel: this.editorReturnDrawerTab === 'ai' ? '返回 AI' : '',
           onDraftChange: (nextText: string) => {
             if (this.draftStore) {
               const key = DraftStore.paneKey(this.editorLockedTabId, this.editorLockedPaneIdx);
@@ -4872,6 +4904,14 @@ struct Index {
           },
           onClose: () => {
             this.showCommandEditor = false;
+            if (this.editorReturnDrawerTab !== '') {
+              this.drawerTab = this.editorReturnDrawerTab;
+              this.editorReturnDrawerTab = '';
+              this.showConnectBar = true;
+              if (this.drawerTab === 'ai') {
+                this.aiRefreshSeq += 1;
+              }
+            }
           },
           onSend: (
             tabId: number,
@@ -4886,6 +4926,7 @@ struct Index {
               if (this.draftStore) {
                 this.draftStore.clearDraft(DraftStore.paneKey(tabId, paneIdx));
               }
+              this.editorReturnDrawerTab = '';
               this.showCommandEditor = false;
               this.showToast(appendEnter ? `已发送至 ${this.editorLockedLabel}` : `已填入 ${this.editorLockedLabel}`);
             }
