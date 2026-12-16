@@ -14,7 +14,7 @@ mod local_shell;
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Select, Sender, unbounded};
@@ -25,10 +25,10 @@ use napi_ohos::Env;
 use ohmykitty_engine::{
     AuthMethod, BUNDLED_JETBRAINS_MONO, ENGINE_VERSION, ExecOutput, FontCollection,
     HostKeyChallenge, OmkOp, OscExtensionEvent, PortForwardInfo, SelectionRange, SessionEngine,
-    SftpDirListing, SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent,
-    ai, classify_disconnect_reason, compile_omk, detect_entity_at_col, detect_path_at_col,
-    encode_paste_bytes, monitor, parse_local_dev_url, resolve_remote_path, spawn_mosh_session,
-    spawn_ssh_session, tmux, DetectedEntity,
+    SftpDirListing, SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransferProgress,
+    TransportEvent, ai, classify_disconnect_reason, compile_omk, detect_entity_at_col,
+    detect_path_at_col, encode_paste_bytes, extract_command_blocks, monitor, parse_local_dev_url,
+    resolve_remote_path, spawn_mosh_session, spawn_ssh_session, tmux, DetectedEntity,
 };
 use ohos_xcomponent_binding::{KeyEventData, WindowRaw, XComponent, XComponentRaw};
 
@@ -135,6 +135,10 @@ enum EngineMsg {
         max_lines: usize,
         reply: Sender<String>,
     },
+    GetCommandBlocks {
+        max_blocks: usize,
+        reply: Sender<String>,
+    },
     ScrollLinesAt {
         x_px: f32,
         y_px: f32,
@@ -229,6 +233,14 @@ enum EngineMsg {
         local_path: String,
         remote_path: String,
         reply: Sender<Result<u64, String>>,
+    },
+    SftpStartTransfer {
+        direction: String,
+        local_path: String,
+        remote_path: String,
+        resume_offset: u64,
+        progress: Arc<TransferProgress>,
+        reply: Sender<Result<(), String>>,
     },
     ExecRemote {
         command: String,
@@ -2608,6 +2620,28 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                     };
                     let _ = reply.send(text);
                 }
+                EngineMsg::GetCommandBlocks { max_blocks, reply } => {
+                    let json = if let Some(tab) = tabs.get(active_idx) {
+                        let lines = tab.active_pane_ref().engine.recent_logical_lines(360);
+                        let blocks = extract_command_blocks(&lines, max_blocks);
+                        let mut arr = String::new();
+                        for (i, b) in blocks.iter().enumerate() {
+                            if i > 0 {
+                                arr.push(',');
+                            }
+                            arr.push_str(&format!(
+                                "{{\"command\":\"{}\",\"output\":\"{}\",\"lineCount\":{}}}",
+                                json_escape(&b.command),
+                                json_escape(&b.output),
+                                b.line_count
+                            ));
+                        }
+                        format!("{{\"ok\":true,\"blocks\":[{arr}]}}")
+                    } else {
+                        "{\"ok\":true,\"blocks\":[]}".to_string()
+                    };
+                    let _ = reply.send(json);
+                }
                 EngineMsg::SearchFilterLines {
                     query,
                     use_regex,
@@ -3149,6 +3183,36 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                         }
                     }
                 }
+                EngineMsg::SftpStartTransfer {
+                    direction,
+                    local_path,
+                    remote_path,
+                    resume_offset,
+                    progress,
+                    reply,
+                } => {
+                    if let Some(tab) = tabs.get(active_idx) {
+                        if let Some(h) = &tab.active_pane_ref().ssh_handle {
+                            if h.sftp_start_stream_transfer(
+                                direction,
+                                local_path,
+                                remote_path,
+                                resume_offset,
+                                progress,
+                            )
+                            .is_err()
+                            {
+                                let _ = reply.send(Err("SSH session closed".to_string()));
+                            } else {
+                                let _ = reply.send(Ok(()));
+                            }
+                        } else {
+                            let _ = reply.send(Err("请先连接 SSH 或 Mosh 主机".to_string()));
+                        }
+                    } else {
+                        let _ = reply.send(Err("无活跃标签".to_string()));
+                    }
+                }
                 EngineMsg::ExecRemote { command, reply } => {
                     if let Some(tab) = tabs.get(active_idx) {
                         if let Some(h) = &tab.active_pane_ref().ssh_handle {
@@ -3272,6 +3336,13 @@ fn run_render_thread(rx: Receiver<EngineMsg>) {
                                         if let Ok(mut guard) = pending_challenge().lock() {
                                             *guard = Some(ch);
                                         }
+                                    }
+                                    TransportEvent::MoshUdpBlocked { host, udp_port } => {
+                                        push_host_event(format!(
+                                            "{{\"type\":\"mosh_udp_blocked\",\"tabId\":{},\"host\":\"{}\",\"udpPort\":{udp_port}}}",
+                                            tab.id,
+                                            json_escape(&host)
+                                        ));
                                     }
                                     TransportEvent::AuthPrompt(ap) => {
                                         let mut prompts_json = String::new();
@@ -4547,6 +4618,118 @@ pub fn sftp_upload_file(local_path: String, remote_path: String) -> String {
         Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
         Err(_) => "{\"ok\":false,\"error\":\"SFTP upload timed out\"}".to_string(),
     }
+}
+
+fn transfer_registry() -> &'static Mutex<Vec<Arc<TransferProgress>>> {
+    static REG: OnceLock<Mutex<Vec<Arc<TransferProgress>>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+static NEXT_TRANSFER_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// Start an asynchronous 64 KB chunked SFTP upload/download with live progress & resume offset (UX-4).
+#[napi]
+pub fn sftp_start_transfer(
+    direction: String,
+    local_path: String,
+    remote_path: String,
+    resume_offset: Option<f64>,
+) -> String {
+    let id = NEXT_TRANSFER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let offset = resume_offset.unwrap_or(0.0).max(0.0) as u64;
+    let progress = TransferProgress::new(
+        id,
+        direction.clone(),
+        local_path.clone(),
+        remote_path.clone(),
+    );
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::SftpStartTransfer {
+        direction,
+        local_path,
+        remote_path,
+        resume_offset: offset,
+        progress: progress.clone(),
+        reply: tx,
+    });
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(())) => {
+            if let Ok(mut reg) = transfer_registry().lock() {
+                reg.insert(0, progress);
+                if reg.len() > 30 {
+                    reg.truncate(30);
+                }
+            }
+            format!("{{\"ok\":true,\"id\":{id}}}")
+        }
+        Ok(Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+        Err(_) => "{\"ok\":false,\"error\":\"启动传输超时\"}".to_string(),
+    }
+}
+
+/// Poll live progress (bytes, total, speed, status) of all active and recent SFTP transfers (UX-4).
+#[napi]
+pub fn sftp_poll_transfers() -> String {
+    use std::sync::atomic::Ordering;
+    let mut arr = String::new();
+    if let Ok(reg) = transfer_registry().lock() {
+        for (i, t) in reg.iter().enumerate() {
+            if i > 0 {
+                arr.push(',');
+            }
+            let done = t.bytes_done.load(Ordering::Relaxed);
+            let total = t.total_bytes.load(Ordering::Relaxed);
+            let elapsed = t.started_at.elapsed().as_secs_f64().max(0.1);
+            let speed_bps = (done as f64 / elapsed) as u64;
+            let status = t
+                .status
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "running".to_string());
+            let err = t.error.lock().map(|g| g.clone()).unwrap_or_default();
+            arr.push_str(&format!(
+                "{{\"id\":{},\"direction\":\"{}\",\"localPath\":\"{}\",\"remotePath\":\"{}\",\"bytesDone\":{},\"totalBytes\":{},\"speedBps\":{},\"status\":\"{}\",\"error\":\"{}\"}}",
+                t.id,
+                json_escape(&t.direction),
+                json_escape(&t.local_path),
+                json_escape(&t.remote_path),
+                done,
+                total,
+                speed_bps,
+                json_escape(&status),
+                json_escape(&err)
+            ));
+        }
+    }
+    format!("{{\"ok\":true,\"items\":[{arr}]}}")
+}
+
+/// Pause / cancel an active chunked SFTP transfer immediately (UX-4).
+#[napi]
+pub fn sftp_cancel_transfer(id: u32) -> bool {
+    if let Ok(reg) = transfer_registry().lock() {
+        if let Some(found) = reg.iter().find(|t| t.id == id) {
+            found
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            found.set_status("cancelled", Some("已暂停/取消"));
+            return true;
+        }
+    }
+    false
+}
+
+/// Extract structured command blocks from recent terminal scrollback for Warp-style block reading (UX-4).
+#[napi]
+pub fn get_command_blocks(max_blocks: Option<u32>) -> String {
+    let cap = max_blocks.unwrap_or(30).clamp(1, 60) as usize;
+    let (tx, rx) = unbounded();
+    let _ = engine_tx().send(EngineMsg::GetCommandBlocks {
+        max_blocks: cap,
+        reply: tx,
+    });
+    rx.recv_timeout(Duration::from_millis(800))
+        .unwrap_or_else(|_| "{\"ok\":true,\"blocks\":[]}".to_string())
 }
 
 fn exec_remote_sync(command: String, timeout_secs: u64) -> Result<ExecOutput, String> {

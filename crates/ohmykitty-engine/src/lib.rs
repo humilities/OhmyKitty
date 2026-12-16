@@ -4,10 +4,12 @@
 
 pub use ohmykitty_net::{
     AuthMethod, AuthPromptChallenge, ExecOutput, HostKeyChallenge, PortForwardInfo, SftpDirListing,
-    SftpEntry, SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransportEvent, ai,
-    classify_disconnect_reason, monitor, spawn_mosh_session, spawn_ssh_session, tmux,
+    SftpEntry, SftpFileRead, SftpSaveOutcome, SshConfig, SshSessionHandle, TransferProgress,
+    TransportEvent, ai, classify_disconnect_reason, monitor, spawn_mosh_session,
+    spawn_ssh_session, tmux,
 };
 pub use ohmykitty_render::{BUNDLED_JETBRAINS_MONO, FontCollection, FontMetrics, GlRenderer};
+pub use ohmykitty_vt::search::{CommandBlockItem, extract_command_blocks};
 pub use ohmykitty_vt::{
     AlacrittyBackend, ColorPalette, CompileError, DetectedEntity, DetectedPath, GridSnapshot,
     InlineImage, KeyModifiers, OmkOp, OmkProgram, OscExtensionEvent, Rgb, SearchHighlightSpan,

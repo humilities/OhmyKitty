@@ -68,6 +68,11 @@ export struct FileEditor {
   @State showSaveAsInput: boolean = false;
   @State saveAsPath: string = '';
 
+  // UX-4: Find & Replace inside remote file editor
+  @State showFindBar: boolean = false;
+  @State findQuery: string = '';
+  @State replaceQuery: string = '';
+
   private draftTimer: number = -1;
   private closeTimer: number = -1;
 
@@ -110,6 +115,47 @@ export struct FileEditor {
       return `${path.slice(0, dot)}.local${path.slice(dot)}`;
     }
     return `${path}.local`;
+  }
+
+  private countFindMatches(): number {
+    const q = this.findQuery;
+    if (!q) {
+      return 0;
+    }
+    let count = 0;
+    let pos = this.content.indexOf(q);
+    while (pos >= 0 && count < 999) {
+      count += 1;
+      pos = this.content.indexOf(q, pos + q.length);
+    }
+    return count;
+  }
+
+  private applyFindReplace(replaceAll: boolean): void {
+    const q = this.findQuery;
+    if (!q || this.readOnly) {
+      return;
+    }
+    const idx = this.content.indexOf(q);
+    if (idx < 0) {
+      this.statusMessage = '未找到匹配项';
+      return;
+    }
+    const next = replaceAll
+      ? this.content.split(q).join(this.replaceQuery)
+      : `${this.content.slice(0, idx)}${this.replaceQuery}${this.content.slice(idx + q.length)}`;
+    this.content = next;
+    this.editState = 'dirty';
+    this.localEditedAtMs = Date.now();
+    this.onDraftSave(next);
+    this.statusMessage = replaceAll ? '已全部替换' : '已替换首处匹配';
+  }
+
+  private totalLineCount(): number {
+    if (!this.content) {
+      return 0;
+    }
+    return this.content.split('\n').length;
   }
 
   private formatUnixTime(sec: number): string {
@@ -499,6 +545,17 @@ export struct FileEditor {
             .onClick(() => this.performSave(this.remotePath, false))
         }
 
+        Button('查找', { type: ButtonType.Normal, stateEffect: false })
+          .height(26)
+          .padding({ left: 7, right: 7 })
+          .fontSize(10)
+          .fontColor(this.showFindBar ? '#11111B' : '#F9E2AF')
+          .backgroundColor(this.showFindBar ? '#F9E2AF' : '#262218')
+          .border({ width: 1, color: '#4D442A', radius: 6 })
+          .onClick(() => {
+            this.showFindBar = !this.showFindBar;
+          })
+
         Button($r('app.string.sftp_download'), { type: ButtonType.Normal, stateEffect: false })
           .height(26)
           .padding({ left: 8, right: 8 })
@@ -519,6 +576,66 @@ export struct FileEditor {
           .onClick(() => this.handleCloseClick())
       }
       .width('100%')
+
+      if (this.showFindBar) {
+        Column({ space: 6 }) {
+          Row({ space: 6 }) {
+            TextInput({ placeholder: '查找内容...', text: this.findQuery })
+              .layoutWeight(1)
+              .height(30)
+              .padding({ left: 8, right: 8, top: 0, bottom: 0 })
+              .fontSize(11)
+              .fontFamily('monospace')
+              .fontColor('#EDF1FF')
+              .placeholderColor('#636B87')
+              .backgroundColor('#0B0D15')
+              .border({ width: 1, color: '#282E45', radius: 7 })
+              .onChange((v: string) => { this.findQuery = v; })
+            Text(`${this.countFindMatches()} 处 · ${this.totalLineCount()} 行`)
+              .fontColor('#8A93B2')
+              .fontSize(9)
+              .fontFamily('monospace')
+          }
+          .width('100%')
+
+          if (!this.readOnly) {
+            Row({ space: 6 }) {
+              TextInput({ placeholder: '替换为...', text: this.replaceQuery })
+                .layoutWeight(1)
+                .height(30)
+                .padding({ left: 8, right: 8, top: 0, bottom: 0 })
+                .fontSize(11)
+                .fontFamily('monospace')
+                .fontColor('#EDF1FF')
+                .placeholderColor('#636B87')
+                .backgroundColor('#0B0D15')
+                .border({ width: 1, color: '#282E45', radius: 7 })
+                .onChange((v: string) => { this.replaceQuery = v; })
+              Button('替换', { type: ButtonType.Normal, stateEffect: false })
+                .height(28)
+                .padding({ left: 8, right: 8 })
+                .fontSize(10)
+                .fontColor('#EDF1FF')
+                .backgroundColor('#23283D')
+                .borderRadius(7)
+                .onClick(() => this.applyFindReplace(false))
+              Button('全替', { type: ButtonType.Normal, stateEffect: false })
+                .height(28)
+                .padding({ left: 8, right: 8 })
+                .fontSize(10)
+                .fontColor('#11111B')
+                .backgroundColor('#FAB387')
+                .borderRadius(7)
+                .onClick(() => this.applyFindReplace(true))
+            }
+            .width('100%')
+          }
+        }
+        .width('100%')
+        .padding(8)
+        .backgroundColor('#141724')
+        .border({ width: 1, color: '#262C42', radius: 8 })
+      }
 
       // Error / Target Line Context Banner (Sprint 3B: jumped from terminal error path:line)
       if (this.jumpToLine > 0) {

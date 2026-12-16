@@ -17,6 +17,7 @@ export struct FileBrowser {
   @Prop currentPath: string = '.';
   @Prop terminalCwd: string = '';
   @Prop entries: SftpEntryItem[] = [];
+  @Prop bookmarks: string[] = [];
   @Prop busy: boolean = false;
   @Prop isRemoteConnected: boolean = false;
 
@@ -28,6 +29,8 @@ export struct FileBrowser {
   @State confirmDeleteEntry: string = '';
 
   onNavigate: (path: string) => void = () => {};
+  onToggleBookmark: (dirPath: string) => void = () => {};
+  onOpenTransferCenter: () => void = () => {};
   onOpenEntry: (entry: SftpEntryItem) => void = () => {};
   onOpenTerminalHere: (dirPath: string) => void = () => {};
   onCopyPath: (fullPath: string) => void = () => {};
@@ -100,6 +103,27 @@ export struct FileBrowser {
     return '#6C7086';
   }
 
+  private pathBreadcrumbs(): string[][] {
+    const clean = this.currentPath.trim();
+    if (!clean || clean === '.' || clean === '/') {
+      return [['/', '/']];
+    }
+    const isAbs = clean.startsWith('/');
+    const parts = clean.split('/').filter((s: string) => s.length > 0);
+    const out: string[][] = isAbs ? [['/', '/']] : [];
+    let acc = '';
+    for (let i = 0; i < parts.length; i++) {
+      acc = isAbs ? `${acc}/${parts[i]}` : (acc.length > 0 ? `${acc}/${parts[i]}` : parts[i]);
+      out.push([parts[i], acc]);
+    }
+    return out;
+  }
+
+  private shortBookmark(p: string): string {
+    const parts = p.split('/').filter((s: string) => s.length > 0);
+    return parts.length > 0 ? parts[parts.length - 1] : '/';
+  }
+
   private formatBytes(bytes: number): string {
     if (bytes < 1024) {
       return `${bytes}B`;
@@ -161,7 +185,73 @@ export struct FileBrowser {
       }
       .width('100%')
 
-      // SFTP Write & Upload Toolbar (+ File / + Folder / Upload Local)
+      // UX-4: Clickable Path Breadcrumb Bar + Bookmark Toggle
+      if (this.isRemoteConnected && this.currentPath.length > 0 && this.currentPath !== '.') {
+        Row({ space: 5 }) {
+          Scroll() {
+            Row({ space: 4 }) {
+              ForEach(this.pathBreadcrumbs(), (crumb: string[], idx: number) => {
+                Button(idx === 0 ? crumb[0] : `/ ${crumb[0]}`, { type: ButtonType.Normal, stateEffect: false })
+                  .height(22)
+                  .padding({ left: 6, right: 6 })
+                  .fontSize(10)
+                  .fontFamily('monospace')
+                  .fontColor(idx === this.pathBreadcrumbs().length - 1 ? '#89B4FA' : '#9EA7C4')
+                  .backgroundColor('#131522')
+                  .border({ width: 1, color: '#24293D', radius: 5 })
+                  .onClick(() => {
+                    this.expandedEntryName = '';
+                    this.onNavigate(crumb[1]);
+                  })
+              }, (crumb: string[]) => crumb[1])
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .layoutWeight(1)
+
+          Button(this.bookmarks.includes(this.currentPath) ? '★' : '☆', {
+            type: ButtonType.Normal,
+            stateEffect: false
+          })
+            .width(24)
+            .height(22)
+            .padding(0)
+            .fontSize(12)
+            .fontColor(this.bookmarks.includes(this.currentPath) ? '#F9E2AF' : '#7A829E')
+            .backgroundColor('#181B2B')
+            .border({ width: 1, color: '#2B314A', radius: 5 })
+            .onClick(() => this.onToggleBookmark(this.currentPath))
+        }
+        .width('100%')
+      }
+
+      // UX-4: Saved Folder Bookmarks Strip
+      if (this.isRemoteConnected && this.bookmarks.length > 0) {
+        Scroll() {
+          Row({ space: 5 }) {
+            ForEach(this.bookmarks, (bm: string) => {
+              Button(`★ ${this.shortBookmark(bm)}`, { type: ButtonType.Normal, stateEffect: false })
+                .height(22)
+                .padding({ left: 7, right: 7 })
+                .fontSize(9)
+                .fontFamily('monospace')
+                .fontColor(this.currentPath === bm ? '#11111B' : '#F9E2AF')
+                .backgroundColor(this.currentPath === bm ? '#F9E2AF' : '#242018')
+                .border({ width: 1, color: '#4A4028', radius: 6 })
+                .onClick(() => {
+                  this.expandedEntryName = '';
+                  this.onNavigate(bm);
+                })
+            }, (bm: string) => `bm_${bm}`)
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+      }
+
+      // SFTP Write & Upload Toolbar (+ File / + Folder / Multi-Upload / Transfer Center)
       if (this.isRemoteConnected) {
         Row({ space: 6 }) {
           Button('+ 文件', { type: ButtonType.Normal, stateEffect: false })
@@ -188,7 +278,7 @@ export struct FileBrowser {
               this.createName = '';
             })
 
-          Button('↑ 上传本地文件', { type: ButtonType.Normal, stateEffect: false })
+          Button('↑ 批量上传', { type: ButtonType.Normal, stateEffect: false })
             .height(24)
             .padding({ left: 8, right: 8 })
             .fontSize(10)
@@ -196,6 +286,15 @@ export struct FileBrowser {
             .backgroundColor('#192A22')
             .border({ width: 1, color: '#325641', radius: 6 })
             .onClick(() => this.onUploadLocalFile(this.currentPath))
+
+          Button('传输中心', { type: ButtonType.Normal, stateEffect: false })
+            .height(24)
+            .padding({ left: 8, right: 8 })
+            .fontSize(10)
+            .fontColor('#94E2D5')
+            .backgroundColor('#17262A')
+            .border({ width: 1, color: '#2B4A52', radius: 6 })
+            .onClick(() => this.onOpenTransferCenter())
 
           Blank()
         }

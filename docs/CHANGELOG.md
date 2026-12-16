@@ -4,6 +4,24 @@
 
 ---
 
+## 2026-12-16 · Sprint 5B + UX-4 双轨落地并真机装包（Mosh 本地预测回显 & 3s 防火墙降级 + 64 KB 分块文件传输中心 + SFTP 面包屑/收藏/查找替换 + 命令分块 + Carbon 脱敏快照 + 单手底栏）
+
+### Track A · Sprint 5B（Mosh 弱网旗舰体验）& Track B · UX-4（文件与终端生产力）
+- **使用技术与核心升级**：
+  1. **Mosh 自适应本地预测回显 & 3 秒 UDP 防火墙自动降级**（`crates/ohmykitty-net/src/mosh.rs`、`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`pages/Index.ets`）：
+     - 在纯 Rust 零 `unsafe` 引擎中实现 `PredictiveEchoState`：基于 Mosh 解密包头 `ts_reply` 实时计算 EWMA 平滑 RTT；当 `srtt ≥ 80ms` 时，对可打印 ASCII 输入即时渲染淡灰下划线预测回显（`\x1b[4;90m`），退格键局部消除，收到远端权威 `host_bytes` 或控制键时自动无痕回滚替换为远端真实画面；
+     - 在 `run_mosh_session` 内嵌 **3 秒首包看门狗**：若 SSH 引导成功但 3 秒内未收到任何 `DIR_TO_CLIENT` UDP 回包（企业/校园网防火墙拦截 UDP 60000–61000），自动发射 `TransportEvent::MoshUdpBlocked`，前端弹出顶部横幅提供 **`切回 SSH`** 一键无缝降级；
+  2. **64 KB 分块异步流式 SFTP 传输引擎 & 统一文件传输中心**（`crates/ohmykitty-net/src/lib.rs`、`crates/ohmykitty-net/src/mosh.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`components/session/TransferCenterModal.ets`）：
+     - 将上传/下载全面重构为 **64 KB 分块异步流式传输**（`sftp_stream_transfer_with` + `Arc<TransferProgress>`），大文件不再整块读入内存，每 64 KB 检查取消标记并支持字节偏移量（`resume_offset`）断点续传；新增 `sftpStartTransfer / sftpPollTransfers / sftpCancelTransfer` NAPI；
+     - `pickAndUploadLocalFile` 升级为 **10 文件多选 + 异步拷贝**，`TransferCenterModal` 实时轮询展示进度条、字节数、速率、ETA、暂停取消、断点续传与定位远端目录；
+  3. **SFTP 面包屑导航、目录收藏夹 & 编辑器查找替换**（`components/sftp/FileBrowser.ets`、`components/sftp/FileEditor.ets`、`model/HostStore.ets`）：
+     - `FileBrowser` 新增可点击路径面包屑条与按主机持久化的 `★` 目录收藏夹；`FileEditor` 新增折叠式「查找 / 替换」栏（实时匹配数、总行数、替换首处/全部替换）；
+  4. **可选 Warp 风格「命令分块视图」 & Carbon 风格脱敏快照**（`crates/ohmykitty-vt/src/search.rs`、`components/session/CommandBlocksModal.ets`、`components/session/TerminalSnapshotModal.ets`）：
+     - Rust 零 `unsafe` 新增 `extract_command_blocks()` 与 `getCommandBlocks` NAPI，自动切分常用 Shell 提示符命令与输出；`CommandBlocksModal` 支持折叠长输出、单独复制命令/输出、问 AI、一键存片段与转快照；
+     - `TerminalSnapshotModal` 提供 4 套 Carbon 主题边框、可选主机名与 **`🛡 一键脱敏`**（自动遮罩 IPv4 / Bearer / `sk-` / `ghp_` / 邮箱），支持复制 Markdown 代码块或脱敏纯文本；
+  5. **单手悬浮栏对齐 & 自动场景感知开关**（`model/HostStore.ets`、`pages/Index.ets`）：设置页新增 `左手 / 居中 / 右手` 单手布局切换（收缩胶囊 `[ ⌨ ]` 随左右手贴边）与自动场景开关。
+- **验证与实装**：全库 `cargo test` **31/31 通过**（新增 Mosh 预测回显单测 + 命令分块单测），Release `arm64-v8a` `.so` 与 `hvigorw.bat assembleHap` **0 Error（11.89s）**，已通过 `hdc install -r` 实装至 Huawei nova 12 Pro 真机（暂未打 Release Tag）。
+
 ## 2026-12-16 · UX-3 落地并真机装包（文件级 Git Diff 审查 + AI 基准快照对比 + Prompt 模板库 + 原生 Markdown 阅读模式 + 任务时间线 + 隐私通知过滤）
 
 ### Track B · UX-3（AI 编程体验 2.0 & 文件级 Git Review 全链路落地）

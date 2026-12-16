@@ -341,3 +341,116 @@ pub fn extract_recent_lines<T>(term: &Term<T>, max_lines: usize) -> Vec<String> 
     }
     out
 }
+
+/// Structured command block extracted from terminal history (UX-4 Warp-style optional block view).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandBlockItem {
+    pub command: String,
+    pub output: String,
+    pub line_count: usize,
+}
+
+fn split_prompt_command(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Common modern shell prompts: "$ cmd", "❯ cmd", "➜ ~ cmd", "↪ cmd", "user@host:~$ cmd"
+    for sep in ["$ ", "❯ ", "↪ ", "➜ "] {
+        if let Some((prefix, rest)) = trimmed.rsplit_once(sep) {
+            let cmd = rest.trim();
+            if cmd.is_empty() {
+                continue;
+            }
+            // Reject obvious prose/code lines where '$' is a variable or currency
+            if sep == "$ " && prefix.len() > 48 {
+                continue;
+            }
+            if sep == "➜ " {
+                // Oh-My-Zsh: "➜  ~ git status" -> strip short dir token before command
+                let mut parts = cmd.splitn(2, ' ');
+                let first = parts.next().unwrap_or("");
+                if let Some(after) = parts.next() {
+                    if first == "~" || first.starts_with('/') || first.starts_with("~/") || first.starts_with('.') {
+                        let c2 = after.trim();
+                        if !c2.is_empty() {
+                            return Some(c2.to_string());
+                        }
+                    }
+                }
+            }
+            return Some(cmd.to_string());
+        }
+    }
+    None
+}
+
+/// Segment recent logical terminal lines into structured Command Blocks (works out of the box
+/// on bash/zsh/fish/starship/ohmykitty prompts even before OSC 133 is configured).
+pub fn extract_command_blocks(lines: &[String], max_blocks: usize) -> Vec<CommandBlockItem> {
+    let mut blocks: Vec<CommandBlockItem> = Vec::new();
+    let mut cur_cmd: Option<String> = None;
+    let mut cur_out: Vec<String> = Vec::new();
+
+    for line in lines {
+        if let Some(cmd) = split_prompt_command(line) {
+            if let Some(prev_cmd) = cur_cmd.take() {
+                while cur_out.last().is_some_and(|l| l.trim().is_empty()) {
+                    cur_out.pop();
+                }
+                let line_count = cur_out.len();
+                blocks.push(CommandBlockItem {
+                    command: prev_cmd,
+                    output: cur_out.join("\n"),
+                    line_count,
+                });
+                cur_out.clear();
+            }
+            cur_cmd = Some(cmd);
+        } else if cur_cmd.is_some() {
+            cur_out.push(line.clone());
+        }
+    }
+
+    if let Some(last_cmd) = cur_cmd {
+        while cur_out.last().is_some_and(|l| l.trim().is_empty()) {
+            cur_out.pop();
+        }
+        let line_count = cur_out.len();
+        blocks.push(CommandBlockItem {
+            command: last_cmd,
+            output: cur_out.join("\n"),
+            line_count,
+        });
+    }
+
+    let cap = max_blocks.clamp(1, 60);
+    if blocks.len() > cap {
+        let skip = blocks.len() - cap;
+        blocks.drain(0..skip);
+    }
+    blocks
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_command_blocks_from_common_prompts() {
+        let lines: Vec<String> = vec![
+            "➜  ~ cargo test".into(),
+            "running 29 tests".into(),
+            "test result: ok.".into(),
+            "".into(),
+            "rugers@fedora:~/app$ git status".into(),
+            "On branch main".into(),
+        ];
+        let blocks = extract_command_blocks(&lines, 10);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].command, "cargo test");
+        assert_eq!(blocks[0].line_count, 2);
+        assert_eq!(blocks[1].command, "git status");
+        assert!(blocks[1].output.contains("On branch main"));
+    }
+}

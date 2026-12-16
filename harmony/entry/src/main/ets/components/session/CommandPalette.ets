@@ -184,6 +184,33 @@ export struct CommandPalette {
       payload: 'open_reading_mode'
     });
     items.push({
+      id: 'act_cmd_blocks',
+      category: '终端',
+      title: '打开命令分块视图（Warp 风格命令卡片）',
+      subtitle: '按命令折叠输出、独立复制命令/输出、收藏片段或生成快照',
+      accent: '#A6E3A1',
+      kind: 'action',
+      payload: 'open_command_blocks'
+    });
+    items.push({
+      id: 'act_snapshot',
+      category: '分享',
+      title: '生成终端快照 & 一键脱敏分享（Carbon 风格）',
+      subtitle: '自动遮罩 IP / Token / 密钥，支持主题边框与 Markdown 导出',
+      accent: '#F9E2AF',
+      kind: 'action',
+      payload: 'open_snapshot'
+    });
+    items.push({
+      id: 'act_transfers',
+      category: '文件',
+      title: '打开文件传输中心（批量上传 / 进度 / 断点续传）',
+      subtitle: '64 KB 分块异步流式传输，支持暂停取消与续传',
+      accent: '#89B4FA',
+      kind: 'action',
+      payload: 'open_transfer_center'
+    });
+    items.push({
       id: 'act_timeline',
       category: '项目',
       title: '查看项目任务时间线（Task Timeline）',

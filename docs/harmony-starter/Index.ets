@@ -11,6 +11,7 @@ import {
   AiNotifyFilterMode,
   AppLanguageMode,
   CommandSnippet,
+  HandednessMode,
   HostEnv,
   HostProfile,
   HostStore,
@@ -53,6 +54,9 @@ import { GitDiffModal } from '../components/session/GitDiffModal';
 import { PromptLibraryModal } from '../components/session/PromptLibraryModal';
 import { ReadingModeModal } from '../components/session/ReadingModeModal';
 import { TaskTimelineModal } from '../components/session/TaskTimelineModal';
+import { TransferCenterModal } from '../components/session/TransferCenterModal';
+import { CommandBlocksModal } from '../components/session/CommandBlocksModal';
+import { TerminalSnapshotModal } from '../components/session/TerminalSnapshotModal';
 import { HostManagerPanel } from '../components/session/HostManagerPanel';
 import { CommandPalette, PaletteAction, SearchTabEntry } from '../components/session/CommandPalette';
 import { HomeActiveTabSummary, HomeDashboard } from '../components/session/HomeDashboard';
@@ -119,6 +123,7 @@ interface HostBridgeEvent {
   title?: string;
   body?: string;
   host?: string;
+  udpPort?: number;
   prompts?: AuthPromptField[];
   mode?: string;
   ratio?: number;
@@ -238,6 +243,12 @@ interface PendingProjectLaunch {
   action: ProjectEntryAction;
 }
 
+interface MoshBlockedInfo {
+  tabId: number;
+  host: string;
+  udpPort: number;
+}
+
 @Entry
 @Component
 struct Index {
@@ -279,6 +290,14 @@ struct Index {
   @State showPromptLibrary: boolean = false;
   @State showReadingMode: boolean = false;
   @State showTimelineModal: boolean = false;
+  @State showTransferCenter: boolean = false;
+  @State showCommandBlocks: boolean = false;
+  @State showSnapshotModal: boolean = false;
+  @State snapshotInitialText: string = '';
+  @State moshBlockedBanner: MoshBlockedInfo | null = null;
+  @State handednessMode: HandednessMode = 'center';
+  @State autoSceneDetect: boolean = true;
+  @State sftpBookmarks: string[] = [];
   @State aiNotifyFilter: AiNotifyFilterMode = 'all';
   @State aiNotifyHideBody: boolean = false;
   @State aiMutedHosts: string[] = [];
@@ -468,6 +487,9 @@ struct Index {
         this.aiNotifyFilter = this.hostStore.getAiNotifyFilter();
         this.aiNotifyHideBody = this.hostStore.getAiNotifyHideBody();
         this.aiMutedHosts = this.hostStore.getMutedAiHosts();
+        this.handednessMode = this.hostStore.getHandednessMode();
+        this.autoSceneDetect = this.hostStore.getAutoSceneDetect();
+        this.sftpBookmarks = this.hostStore.listSftpBookmarks('default');
         this.launchPageMode = this.hostStore.getLaunchPage();
         this.workspaceStore = new WorkspaceStore(ctx);
         const savedWs = this.workspaceStore.load();
@@ -1096,6 +1118,12 @@ struct Index {
               this.updateActiveTabSplit(mode, ratio);
             } else if (ev.type === 'unread' && typeof ev.lines === 'number') {
               this.unreadOutputLines = ev.lines;
+            } else if (ev.type === 'mosh_udp_blocked') {
+              this.moshBlockedBanner = {
+                tabId: ev.tabId ?? this.activeTabId,
+                host: ev.host ?? this.activeTabLabel(),
+                udpPort: ev.udpPort ?? 60001
+              };
             } else if (ev.type === 'auth_prompt' && Array.isArray(ev.prompts)) {
               const fields: AuthPromptField[] = ev.prompts;
               this.pendingAuthPrompt = {
@@ -1135,6 +1163,10 @@ struct Index {
                 this.stopReconnectTimer();
                 this.reconnAttempt = 0;
                 this.establishedRemoteTabs.add(tid);
+                if (this.moshBlockedBanner && this.moshBlockedBanner.tabId === tid) {
+                  this.moshBlockedBanner = null;
+                }
+                this.refreshSftpBookmarks();
                 this.updateTabConnection(tid, 'connected', '', '', proto, Date.now());
                 this.syncRemoteKeepAlive();
                 if (ev.reconnected) {
@@ -2189,6 +2221,53 @@ struct Index {
     this.sftpBusy = false;
   }
 
+  private refreshSftpBookmarks(): void {
+    if (!this.hostStore) {
+      return;
+    }
+    const hid = this.activeTab()?.lastHost?.id ?? 'default';
+    this.sftpBookmarks = this.hostStore.listSftpBookmarks(hid);
+  }
+
+  private setHandedness(mode: HandednessMode): void {
+    this.handednessMode = mode;
+    if (this.hostStore) {
+      this.hostStore.setHandednessMode(mode);
+    }
+    const label = mode === 'left' ? '左手单手靠左' : (mode === 'right' ? '右手单手靠右' : '默认居中');
+    this.showToast(`悬浮工具栏已设为：${label}`);
+  }
+
+  private async fallbackMoshToSsh(): Promise<void> {
+    const info = this.moshBlockedBanner;
+    this.moshBlockedBanner = null;
+    const tid = info ? info.tabId : this.activeTabId;
+    const tab = this.tabs.find((t: TabItem) => t.id === tid) ?? this.activeTab();
+    const orig = tab?.lastHost;
+    if (!orig) {
+      this.showToast('未找到原主机配置');
+      return;
+    }
+    const sshProfile: HostProfile = {
+      id: orig.id,
+      name: orig.name,
+      host: orig.host,
+      port: orig.port,
+      username: orig.username,
+      authType: orig.authType,
+      protocol: 'ssh',
+      env: orig.env,
+      group: orig.group,
+      pinned: orig.pinned,
+      jumpHostId: orig.jumpHostId,
+      tmuxMode: orig.tmuxMode,
+      tmuxSession: orig.tmuxSession,
+      encryptedSecret: orig.encryptedSecret
+    };
+    this.showToast(`正在无缝切回 SSH 连接 ${orig.name}...`);
+    await this.connectSavedHost(sshProfile, tid);
+  }
+
   private async pickAndUploadLocalFile(targetDir: string): Promise<void> {
     if (!this.hostContext) {
       return;
@@ -2196,47 +2275,47 @@ struct Index {
     try {
       const docPicker = new picker.DocumentViewPicker(this.hostContext);
       const opts = new picker.DocumentSelectOptions();
-      opts.maxSelectNumber = 1;
+      opts.maxSelectNumber = 10;
       const uris = await docPicker.select(opts);
       if (!uris || uris.length === 0) {
         return;
       }
-      const pickedUri = uris[0];
-      const decodedTail = decodeURIComponent(pickedUri.split('/').pop() ?? `upload_${Date.now()}`);
-      const baseName = decodedTail.replace(/[\\/:*?"<>|]/g, '_');
-      const localCache = `${this.hostContext.cacheDir}/upload_${Date.now()}_${baseName}`;
-      this.sftpBusy = true;
-      this.statusNotice = `正在上传 ${baseName}...`;
-      const srcFile = fileIo.openSync(pickedUri, fileIo.OpenMode.READ_ONLY);
-      const dstFile = fileIo.openSync(
-        localCache,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
-      );
-      try {
-        fileIo.copyFileSync(srcFile.fd, dstFile.fd);
-      } finally {
-        fileIo.closeSync(srcFile);
-        fileIo.closeSync(dstFile);
+      let started = 0;
+      const baseDir = targetDir === '.' ? '' : targetDir;
+      for (let i = 0; i < uris.length; i++) {
+        const pickedUri = uris[i];
+        const decodedTail = decodeURIComponent(pickedUri.split('/').pop() ?? `upload_${Date.now()}_${i}`);
+        const baseName = decodedTail.replace(/[\\/:*?"<>|]/g, '_');
+        const localCache = `${this.hostContext.cacheDir}/upload_${Date.now()}_${i}_${baseName}`;
+        const srcFile = fileIo.openSync(pickedUri, fileIo.OpenMode.READ_ONLY);
+        const dstFile = fileIo.openSync(
+          localCache,
+          fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+        );
+        try {
+          await fileIo.copyFile(srcFile.fd, dstFile.fd);
+        } finally {
+          fileIo.closeSync(srcFile);
+          fileIo.closeSync(dstFile);
+        }
+        const remoteDest = this.joinRemotePath(baseDir, baseName);
+        const raw = ohmykitty.sftpStartTransfer('upload', localCache, remoteDest, 0);
+        const res = JSON.parse(raw) as SftpOpResponse;
+        if (res.ok) {
+          started += 1;
+        }
       }
-      const remoteDest = this.joinRemotePath(targetDir === '.' ? '' : targetDir, baseName);
-      const raw = ohmykitty.sftpUploadFile(localCache, remoteDest);
-      try {
-        fileIo.unlinkSync(localCache);
-      } catch (_) {
-        // ignore temp cleanup failure
-      }
-      const res = JSON.parse(raw) as SftpOpResponse;
-      if (res.ok) {
-        this.statusNotice = '';
-        this.showToast(`已上传 ${baseName} (${this.formatBytes(res.bytes ?? 0)})`);
-        this.loadSftpDir(targetDir);
+      if (started > 0) {
+        this.logTimeline('upload', `启动 ${started} 个批量文件上传任务`, targetDir);
+        this.showConnectBar = false;
+        this.showTransferCenter = true;
+        this.showToast(`已启动 ${started} 个分块异步上传任务`);
       } else {
-        this.statusNotice = res.error ?? '上传失败';
+        this.showToast('未启动任何上传任务，请确认 SSH/Mosh 已连接');
       }
     } catch (err) {
       this.statusNotice = `本地文件选择/上传失败: ${JSON.stringify(err)}`;
     }
-    this.sftpBusy = false;
   }
 
   private async pickAndUploadImageForAi(targetDir: string): Promise<void> {
@@ -2679,6 +2758,25 @@ struct Index {
         this.hideKeyboard();
         this.showTimelineModal = true;
         break;
+      case 'open_command_blocks':
+        this.showHomeDashboard = false;
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showCommandBlocks = true;
+        break;
+      case 'open_snapshot':
+        this.showHomeDashboard = false;
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.snapshotInitialText = this.lastSelectedText;
+        this.showSnapshotModal = true;
+        break;
+      case 'open_transfer_center':
+        this.showHomeDashboard = false;
+        this.showConnectBar = false;
+        this.hideKeyboard();
+        this.showTransferCenter = true;
+        break;
       case 'open_git_diff':
         this.openGitDiffReview(this.activeCwd);
         break;
@@ -3035,6 +3133,9 @@ struct Index {
       this.showPromptLibrary ||
       this.showReadingMode ||
       this.showTimelineModal ||
+      this.showTransferCenter ||
+      this.showCommandBlocks ||
+      this.showSnapshotModal ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -3067,6 +3168,9 @@ struct Index {
     this.showPromptLibrary = false;
     this.showReadingMode = false;
     this.showTimelineModal = false;
+    this.showTransferCenter = false;
+    this.showCommandBlocks = false;
+    this.showSnapshotModal = false;
     this.showGitDiffModal = false;
     this.showFilteredLogs = false;
     this.showKittyConfModal = false;
@@ -3096,6 +3200,9 @@ struct Index {
       this.showPromptLibrary ||
       this.showReadingMode ||
       this.showTimelineModal ||
+      this.showTransferCenter ||
+      this.showCommandBlocks ||
+      this.showSnapshotModal ||
       this.showGitDiffModal ||
       this.showFilteredLogs ||
       this.showKittyConfModal ||
@@ -4008,16 +4115,22 @@ struct Index {
           .border({ width: 1, color: '#343952', radius: 18 })
           .shadow({ radius: 24, color: '#99000000', offsetX: 0, offsetY: 8 })
         } else {
-          Button('⌘', { type: ButtonType.Normal, stateEffect: false })
-            .width(42)
+          Button('⌨', { type: ButtonType.Normal, stateEffect: false })
+            .width(44)
             .height(36)
             .fontSize(15)
             .fontColor('#DCE3F8')
             .backgroundColor('#D9131520')
             .border({ width: 1, color: '#343952', radius: 13 })
             .shadow({ radius: 16, color: '#77000000', offsetX: 0, offsetY: 5 })
-            .position({ x: '100%', y: '100%' })
-            .markAnchor({ x: 58, y: 36 + this.dockBottomMarginVp() })
+            .position({
+              x: this.handednessMode === 'left' ? '0%' : '100%',
+              y: '100%'
+            })
+            .markAnchor({
+              x: this.handednessMode === 'left' ? -14 : 58,
+              y: 36 + this.dockBottomMarginVp()
+            })
             .animation({ duration: 160, curve: Curve.EaseOut })
             .onClick(() => {
               this.dockExpanded = true;
@@ -4553,9 +4666,22 @@ struct Index {
               currentPath: this.sftpPath,
               terminalCwd: this.activeCwd,
               entries: this.sftpEntries,
+              bookmarks: this.sftpBookmarks,
               busy: this.sftpBusy,
               isRemoteConnected: this.activeConnState === 'connected',
               onNavigate: (path: string) => this.loadSftpDir(path),
+              onToggleBookmark: (dirPath: string) => {
+                if (this.hostStore) {
+                  const hid = this.activeTab()?.lastHost?.id ?? 'default';
+                  this.sftpBookmarks = this.hostStore.toggleSftpBookmark(hid, dirPath);
+                  this.showToast(this.sftpBookmarks.includes(dirPath) ? '已收藏目录' : '已取消收藏');
+                }
+              },
+              onOpenTransferCenter: () => {
+                this.showConnectBar = false;
+                this.hideKeyboard();
+                this.showTransferCenter = true;
+              },
               onOpenEntry: (entry: SftpEntryInfo) => {
                 this.openSftpEntry(entry);
               },
@@ -5015,6 +5141,48 @@ struct Index {
                     .onClick(() => {
                       this.showConnectBar = false;
                       this.showDiagnosticsModal = true;
+                    })
+                }
+                .width('100%')
+
+                Text('单手操作与智能工具栏')
+                  .fontColor('#9EA7C4')
+                  .fontSize(10)
+                  .width('100%')
+
+                Row({ space: 6 }) {
+                  ForEach([
+                    ['left', '左手'],
+                    ['center', '居中'],
+                    ['right', '右手']
+                  ], (pair: string[]) => {
+                    Button(pair[1], { type: ButtonType.Normal, stateEffect: false })
+                      .height(26)
+                      .padding({ left: 9, right: 9 })
+                      .fontSize(10)
+                      .fontColor(this.handednessMode === pair[0] ? '#11111B' : '#BAC2DE')
+                      .backgroundColor(this.handednessMode === pair[0] ? '#94E2D5' : '#161826')
+                      .border({ width: 1, color: this.handednessMode === pair[0] ? '#94E2D5' : '#2C324A', radius: 7 })
+                      .onClick(() => this.setHandedness(pair[0] as HandednessMode))
+                  }, (pair: string[]) => pair[0])
+
+                  Blank()
+
+                  Button(this.autoSceneDetect ? '自动场景 ON' : '自动场景 OFF', {
+                    type: ButtonType.Normal,
+                    stateEffect: false
+                  })
+                    .height(26)
+                    .padding({ left: 9, right: 9 })
+                    .fontSize(10)
+                    .fontColor(this.autoSceneDetect ? '#A6E3A1' : '#7F849C')
+                    .backgroundColor(this.autoSceneDetect ? '#172920' : '#161826')
+                    .border({ width: 1, color: this.autoSceneDetect ? '#2B4E3B' : '#2C324A', radius: 7 })
+                    .onClick(() => {
+                      this.autoSceneDetect = !this.autoSceneDetect;
+                      if (this.hostStore) {
+                        this.hostStore.setAutoSceneDetect(this.autoSceneDetect);
+                      }
                     })
                 }
                 .width('100%')
@@ -6254,6 +6422,114 @@ struct Index {
           },
           onClose: () => {
             this.showReadingMode = false;
+          }
+        })
+      }
+
+      // Sprint 5B: Mosh UDP 3-Second Firewall Fallback Banner (1-tap seamless SSH switch)
+      if (this.moshBlockedBanner !== null && !this.hasOpenModal()) {
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text(`⚠ Mosh UDP :${this.moshBlockedBanner.udpPort} 3 秒无回包`)
+              .fontColor('#F9E2AF')
+              .fontSize(11)
+              .fontWeight(FontWeight.Bold)
+            Text('当前网络防火墙可能拦截了 UDP 60000-61000，建议一键无缝切回 SSH。')
+              .fontColor('#CDD6F4')
+              .fontSize(10)
+              .maxLines(2)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Button('切回 SSH', { type: ButtonType.Normal, stateEffect: false })
+            .height(28)
+            .padding({ left: 10, right: 10 })
+            .fontSize(10)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#11111B')
+            .backgroundColor('#A6E3A1')
+            .borderRadius(7)
+            .onClick(() => this.fallbackMoshToSsh())
+
+          Button('✕', { type: ButtonType.Normal, stateEffect: false })
+            .width(24)
+            .height(24)
+            .padding(0)
+            .fontSize(10)
+            .fontColor('#9EA7C4')
+            .backgroundColor('#232638')
+            .borderRadius(6)
+            .onClick(() => {
+              this.moshBlockedBanner = null;
+            })
+        }
+        .width('92%')
+        .constraintSize({ maxWidth: 540 })
+        .margin({ top: this.broadcastActive ? 54 : 12 })
+        .padding({ left: 11, right: 10, top: 8, bottom: 8 })
+        .backgroundColor('#F4262016')
+        .border({ width: 1.2, color: '#F9E2AF', radius: 12 })
+        .shadow({ radius: 18, color: '#AA000000', offsetX: 0, offsetY: 6 })
+      }
+
+      // UX-4: Unified Chunked Async File Transfer Center Modal
+      if (this.showTransferCenter) {
+        TransferCenterModal({
+          isLandscape: this.isLandscape,
+          onLocateRemoteDir: (remoteDir: string) => {
+            this.showTransferCenter = false;
+            this.drawerTab = 'sftp';
+            this.showConnectBar = true;
+            this.loadSftpDir(remoteDir);
+          },
+          onUploadMore: () => {
+            this.pickAndUploadLocalFile(this.sftpPath || '.');
+          },
+          onToast: (msg: string) => this.showToast(msg),
+          onClose: () => {
+            this.showTransferCenter = false;
+          }
+        })
+      }
+
+      // UX-4: Warp-Style Command Blocks Modal
+      if (this.showCommandBlocks) {
+        CommandBlocksModal({
+          isLandscape: this.isLandscape,
+          canvasHeightVp: this.canvasHeightVp,
+          onCopyText: (text: string, label: string) => this.copyTextToClipboard(text, label),
+          onSendToAi: (text: string) => {
+            this.showCommandBlocks = false;
+            this.openCommandEditor(text, 'prompt');
+          },
+          onOpenSnapshot: (text: string) => {
+            this.showCommandBlocks = false;
+            this.snapshotInitialText = text;
+            this.showSnapshotModal = true;
+          },
+          onSaveAsSnippet: (command: string) => {
+            if (this.hostStore) {
+              this.snippets = this.hostStore.addSnippet(command.slice(0, 24), `${command}\r`);
+              this.showToast('已收藏到常用片段');
+            }
+          },
+          onClose: () => {
+            this.showCommandBlocks = false;
+          }
+        })
+      }
+
+      // UX-4: Carbon-Style Terminal Snapshot & Redacted Share Modal
+      if (this.showSnapshotModal) {
+        TerminalSnapshotModal({
+          initialText: this.snapshotInitialText,
+          hostLabel: this.activeTabLabel(),
+          isLandscape: this.isLandscape,
+          onCopyText: (text: string, label: string) => this.copyTextToClipboard(text, label),
+          onClose: () => {
+            this.showSnapshotModal = false;
+            this.snapshotInitialText = '';
           }
         })
       }

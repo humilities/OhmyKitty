@@ -73,6 +73,9 @@ export declare function getActiveCwd(): string
 /** Return the active pane's real terminal grid dimensions (`{"cols":N,"rows":M}`). */
 export declare function getActiveGridSize(): string
 
+/** Extract structured command blocks from recent terminal scrollback for Warp-style block reading (UX-4). */
+export declare function getCommandBlocks(maxBlocks?: number | undefined | null): string
+
 /** Read the active pane's independent search state (used when switching tabs/panes). */
 export declare function getPaneSearchState(): string
 
@@ -183,6 +186,9 @@ export declare function setSplitRatio(ratio: number): void
 
 export declare function setTheme(name: string): void
 
+/** Pause / cancel an active chunked SFTP transfer immediately (UX-4). */
+export declare function sftpCancelTransfer(id: number): boolean
+
 export declare function sftpCreateFile(path: string): string
 
 export declare function sftpDelete(path: string, isDir: boolean): string
@@ -193,12 +199,18 @@ export declare function sftpListDir(path: string): string
 
 export declare function sftpMkdir(path: string): string
 
+/** Poll live progress (bytes, total, speed, status) of all active and recent SFTP transfers (UX-4). */
+export declare function sftpPollTransfers(): string
+
 export declare function sftpReadFile(path: string): string
 
 export declare function sftpRename(oldPath: string, newPath: string): string
 
 /** Conflict-checked, atomic-write SFTP save (checks `expectedMtime` + FNV-1a `expectedHash`). */
 export declare function sftpSaveFileSafe(remotePath: string, content: string, expectedMtime: number | undefined | null, expectedHash: string | undefined | null, forceOverwrite: boolean): string
+
+/** Start an asynchronous 64 KB chunked SFTP upload/download with live progress & resume offset (UX-4). */
+export declare function sftpStartTransfer(direction: string, localPath: string, remotePath: string, resumeOffset?: number | undefined | null): string
 
 export declare function sftpUploadFile(localPath: string, remotePath: string): string
 

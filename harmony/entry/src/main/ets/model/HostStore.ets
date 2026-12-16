@@ -11,6 +11,7 @@ export type AppLanguageMode = 'system' | 'zh-Hans' | 'zh-Hant' | 'en-Latn';
 export type NvimPresetId = 'lazyvim' | 'nvim_default' | 'vim' | 'astronvim' | 'nvchad';
 export type LeaderKeyId = ' ' | ',' | '\\';
 export type AiNotifyFilterMode = 'all' | 'waiting_only' | 'completed_only';
+export type HandednessMode = 'center' | 'left' | 'right';
 export type LaunchPageMode = 'home' | 'last_workspace' | 'hosts' | 'ai' | 'terminal';
 
 export interface HostProfile {
@@ -63,6 +64,9 @@ const LAUNCH_PAGE_KEY = 'launch_page_mode_v1';
 const AI_NOTIFY_FILTER_KEY = 'ai_notify_filter_mode_v1';
 const AI_NOTIFY_HIDE_BODY_KEY = 'ai_notify_hide_body_v1';
 const AI_MUTED_HOSTS_KEY = 'ai_muted_hosts_json_v1';
+const HANDEDNESS_KEY = 'dock_handedness_mode_v1';
+const AUTO_SCENE_KEY = 'auto_keyboard_scene_v1';
+const SFTP_BOOKMARKS_KEY = 'sftp_bookmarks_map_v1';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -555,5 +559,77 @@ export class HostStore {
       // ignore
     }
     return next;
+  }
+
+  public getHandednessMode(): HandednessMode {
+    try {
+      const raw = this.pref.getSync(HANDEDNESS_KEY, 'center') as string;
+      if (raw === 'left' || raw === 'right' || raw === 'center') {
+        return raw;
+      }
+      return 'center';
+    } catch (_) {
+      return 'center';
+    }
+  }
+
+  public setHandednessMode(mode: HandednessMode): void {
+    try {
+      this.pref.putSync(HANDEDNESS_KEY, mode);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getAutoSceneDetect(): boolean {
+    try {
+      return this.pref.getSync(AUTO_SCENE_KEY, true) as boolean;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  public setAutoSceneDetect(enabled: boolean): void {
+    try {
+      this.pref.putSync(AUTO_SCENE_KEY, enabled);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public listSftpBookmarks(hostId: string): string[] {
+    const key = hostId.trim() || 'default';
+    try {
+      const raw = this.pref.getSync(SFTP_BOOKMARKS_KEY, '{}') as string;
+      const map = JSON.parse(raw) as Record<string, string[]>;
+      const arr = map[key];
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  public toggleSftpBookmark(hostId: string, dirPath: string): string[] {
+    const key = hostId.trim() || 'default';
+    const clean = dirPath.trim();
+    if (!clean || clean === '.') {
+      return this.listSftpBookmarks(key);
+    }
+    try {
+      const raw = this.pref.getSync(SFTP_BOOKMARKS_KEY, '{}') as string;
+      const map = JSON.parse(raw) as Record<string, string[]>;
+      const cur = Array.isArray(map[key]) ? map[key] : [];
+      const next = cur.includes(clean)
+        ? cur.filter((p: string) => p !== clean)
+        : [clean, ...cur].slice(0, 12);
+      map[key] = next;
+      this.pref.putSync(SFTP_BOOKMARKS_KEY, JSON.stringify(map));
+      this.pref.flush();
+      return next;
+    } catch (_) {
+      return [];
+    }
   }
 }

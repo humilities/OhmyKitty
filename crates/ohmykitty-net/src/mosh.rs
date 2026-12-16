@@ -31,9 +31,89 @@ use crate::{
     ClientHandler, NetError, PortForwardInfo, SshConfig, SshSessionHandle, TransportCommand,
     TransportEvent, authenticate_session, exec_command_with, open_sftp_side_channel,
     sftp_create_file_with, sftp_delete_with, sftp_download_with, sftp_list_dir_with,
-    sftp_mkdir_with, sftp_read_text_with, sftp_rename_with, sftp_upload_file_with,
-    sftp_upload_text_with, tcp_connect_with_timeout,
+    sftp_mkdir_with, sftp_read_text_with, sftp_rename_with, sftp_stream_transfer_with,
+    sftp_upload_file_with, sftp_upload_text_with, tcp_connect_with_timeout,
 };
+
+/// Sprint 5B: Adaptive Predictive Local Echo engine for high-RTT Mosh sessions.
+/// Automatically activates when smoothed RTT >= 80ms, renders subtle dim-underlined
+/// predicted ASCII characters immediately, and rolls them back cleanly as soon as
+/// authoritative `host_bytes` arrive from `mosh-server`.
+#[derive(Debug, Default)]
+pub struct PredictiveEchoState {
+    pub srtt_ms: f64,
+    pub pending_chars: usize,
+    pub rtt_samples: u32,
+}
+
+impl PredictiveEchoState {
+    pub fn record_rtt_sample(&mut self, rtt_ms: f64) {
+        if !(1.0..=15_000.0).contains(&rtt_ms) {
+            return;
+        }
+        if self.rtt_samples == 0 {
+            self.srtt_ms = rtt_ms;
+        } else {
+            self.srtt_ms = self.srtt_ms * 0.75 + rtt_ms * 0.25;
+        }
+        self.rtt_samples = self.rtt_samples.saturating_add(1);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.srtt_ms >= 80.0
+    }
+
+    fn rollback_bytes(count: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(count * 3 + 4);
+        for _ in 0..count {
+            out.extend_from_slice(b"\x08 \x08");
+        }
+        out.extend_from_slice(b"\x1b[0m");
+        out
+    }
+
+    pub fn on_user_bytes(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        if bytes.is_empty() {
+            return None;
+        }
+        if bytes.len() == 1 && (bytes[0] == 0x7f || bytes[0] == 0x08) {
+            if self.pending_chars > 0 {
+                self.pending_chars -= 1;
+                return Some(b"\x08 \x08".to_vec());
+            }
+            return None;
+        }
+        if self.is_active()
+            && bytes.len() <= 8
+            && bytes.iter().all(|&b| (0x20..=0x7e).contains(&b))
+            && self.pending_chars + bytes.len() <= 64
+        {
+            self.pending_chars += bytes.len();
+            let mut out = Vec::with_capacity(bytes.len() + 14);
+            out.extend_from_slice(b"\x1b[4;90m");
+            out.extend_from_slice(bytes);
+            out.extend_from_slice(b"\x1b[0m");
+            return Some(out);
+        }
+        if self.pending_chars > 0 {
+            let count = self.pending_chars;
+            self.pending_chars = 0;
+            return Some(Self::rollback_bytes(count));
+        }
+        None
+    }
+
+    pub fn on_host_bytes(&mut self, host_bytes: Vec<u8>) -> Vec<u8> {
+        if self.pending_chars == 0 {
+            return host_bytes;
+        }
+        let count = self.pending_chars;
+        self.pending_chars = 0;
+        let mut combined = Self::rollback_bytes(count);
+        combined.extend_from_slice(&host_bytes);
+        combined
+    }
+}
 
 const MOSH_PROTOCOL_VERSION: u64 = 2;
 const DIR_TO_SERVER: u64 = 0;
@@ -675,10 +755,22 @@ async fn run_mosh_session(
     // Fast 80ms check for snappy unacked retransmission, while idle heartbeats stay at 3s
     let mut tick = tokio::time::interval(Duration::from_millis(80));
     let mut last_tx = Instant::now();
+    let udp_started_at = Instant::now();
+    let mut first_udp_received = false;
+    let mut udp_blocked_emitted = false;
+    let mut predictor = PredictiveEchoState::default();
 
     loop {
         tokio::select! {
             _ = tick.tick() => {
+                // Sprint 5B: 3-second UDP firewall watchdog (prompts 1-tap seamless SSH fallback)
+                if !first_udp_received && !udp_blocked_emitted && udp_started_at.elapsed() >= Duration::from_secs(3) {
+                    udp_blocked_emitted = true;
+                    let _ = event_tx.send(TransportEvent::MoshUdpBlocked {
+                        host: cfg.host.clone(),
+                        udp_port: server_addr.port(),
+                    });
+                }
                 let need_retransmit = !unacked.is_empty() && last_tx.elapsed() >= Duration::from_millis(80);
                 let need_keepalive = last_recv.elapsed() >= Duration::from_secs(3) && last_tx.elapsed() >= Duration::from_secs(2);
                 if need_retransmit || need_keepalive {
@@ -709,6 +801,9 @@ async fn run_mosh_session(
                         }
                         if bytes.is_empty() {
                             continue;
+                        }
+                        if let Some(pred_bytes) = predictor.on_user_bytes(&bytes) {
+                            let _ = event_tx.send(TransportEvent::Output(pred_bytes));
                         }
                         client_state_num += 1;
                         let diff = encode_user_keystroke(&bytes);
@@ -982,6 +1077,45 @@ async fn run_mosh_session(
                             let _ = reply.send(res);
                         });
                     }
+                    Some(TransportCommand::SftpStreamTransfer {
+                        direction,
+                        local_path,
+                        remote_path,
+                        resume_offset,
+                        progress,
+                    }) => {
+                        let slot = sftp_side_slot.clone();
+                        let cfg_c = sftp_cfg.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = {
+                                    let mut guard = slot.lock().await;
+                                    if let Some((_, existing)) = guard.as_ref() {
+                                        existing.clone()
+                                    } else {
+                                        let (sess, sftp) = open_sftp_side_channel(&cfg_c).await?;
+                                        *guard = Some((sess, sftp.clone()));
+                                        sftp
+                                    }
+                                };
+                                sftp_stream_transfer_with(
+                                    &sftp,
+                                    &direction,
+                                    &local_path,
+                                    &remote_path,
+                                    resume_offset,
+                                    progress.clone(),
+                                )
+                                .await
+                            }
+                            .await;
+                            if let Err(err) = res {
+                                if !progress.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                                    progress.set_status("failed", Some(&err));
+                                }
+                            }
+                        });
+                    }
                     Some(TransportCommand::StartLocalForward { local_port, remote_host, remote_port, reply }) => {
                         let slot = sftp_side_slot.clone();
                         let cfg_c = sftp_cfg.clone();
@@ -1101,12 +1235,18 @@ async fn run_mosh_session(
             }
             recv_res = socket.recv_from(&mut recv_buf) => {
                 if let Ok((len, _peer)) = recv_res {
-                    if let Ok((dir, _seq, srv_ts, _ts_reply, frag_payload)) = crypto.decrypt_packet(&recv_buf[..len]) {
+                    if let Ok((dir, _seq, srv_ts, ts_reply, frag_payload)) = crypto.decrypt_packet(&recv_buf[..len]) {
                         if dir != DIR_TO_CLIENT {
                             continue;
                         }
+                        first_udp_received = true;
                         last_recv = Instant::now();
                         last_server_ts = srv_ts;
+                        if ts_reply != 0 {
+                            let now_ts = (start_time.elapsed().as_millis() % 65536) as u16;
+                            let rtt_ms = now_ts.wrapping_sub(ts_reply) as f64;
+                            predictor.record_rtt_sample(rtt_ms);
+                        }
 
                         if let Ok((fid, fnum, is_final, chunk)) = unwrap_fragment(&frag_payload) {
                             if fid != reasm_id {
@@ -1137,7 +1277,8 @@ async fn run_mosh_session(
                                             if !inst.diff.is_empty() {
                                                 let (host_bytes, _echo_ack) = decode_host_message(&inst.diff);
                                                 if !host_bytes.is_empty() {
-                                                    let _ = event_tx.send(TransportEvent::Output(host_bytes));
+                                                    let reconciled = predictor.on_host_bytes(host_bytes);
+                                                    let _ = event_tx.send(TransportEvent::Output(reconciled));
                                                 }
                                             }
                                         }
@@ -1179,6 +1320,27 @@ async fn run_mosh_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn predictive_echo_activates_on_high_rtt_and_rolls_back_cleanly() {
+        let mut pred = PredictiveEchoState::default();
+        pred.record_rtt_sample(25.0);
+        assert!(!pred.is_active());
+        assert!(pred.on_user_bytes(b"a").is_none());
+
+        // High RTT >= 80ms activates underlined local echo
+        pred.srtt_ms = 140.0;
+        assert!(pred.is_active());
+        let echoed = pred.on_user_bytes(b"ls").expect("should emit underlined echo");
+        assert!(String::from_utf8_lossy(&echoed).contains("ls"));
+        assert_eq!(pred.pending_chars, 2);
+
+        // Authoritative host_bytes cleanly roll back the 2 predicted chars first
+        let reconciled = pred.on_host_bytes(b"ls".to_vec());
+        assert_eq!(pred.pending_chars, 0);
+        assert!(reconciled.starts_with(b"\x08 \x08\x08 \x08\x1b[0m"));
+        assert!(reconciled.ends_with(b"ls"));
+    }
 
     #[test]
     fn parses_mosh_connect_line() {

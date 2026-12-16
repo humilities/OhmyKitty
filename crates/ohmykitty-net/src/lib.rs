@@ -196,11 +196,55 @@ pub struct AuthPromptChallenge {
     pub prompts: Vec<(String, bool)>,
 }
 
+/// Live progress state shared between a chunked async SFTP transfer task and the UI poller.
+#[derive(Debug)]
+pub struct TransferProgress {
+    pub id: u32,
+    pub direction: String, // "upload" | "download"
+    pub local_path: String,
+    pub remote_path: String,
+    pub bytes_done: std::sync::atomic::AtomicU64,
+    pub total_bytes: std::sync::atomic::AtomicU64,
+    pub cancelled: std::sync::atomic::AtomicBool,
+    pub started_at: std::time::Instant,
+    pub status: std::sync::Mutex<String>, // "running" | "done" | "cancelled" | "failed"
+    pub error: std::sync::Mutex<String>,
+}
+
+impl TransferProgress {
+    pub fn new(id: u32, direction: String, local_path: String, remote_path: String) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            direction,
+            local_path,
+            remote_path,
+            bytes_done: std::sync::atomic::AtomicU64::new(0),
+            total_bytes: std::sync::atomic::AtomicU64::new(0),
+            cancelled: std::sync::atomic::AtomicBool::new(false),
+            started_at: std::time::Instant::now(),
+            status: std::sync::Mutex::new("running".to_string()),
+            error: std::sync::Mutex::new(String::new()),
+        })
+    }
+
+    pub fn set_status(&self, st: &str, err: Option<&str>) {
+        if let Ok(mut g) = self.status.lock() {
+            *g = st.to_string();
+        }
+        if let Some(e) = err {
+            if let Ok(mut g) = self.error.lock() {
+                *g = e.to_string();
+            }
+        }
+    }
+}
+
 /// Events emitted by the remote transport back to the terminal engine/UI.
 #[derive(Debug)]
 pub enum TransportEvent {
     HostKeyChallenge(HostKeyChallenge),
     AuthPrompt(AuthPromptChallenge),
+    MoshUdpBlocked { host: String, udp_port: u16 },
     Connected,
     Output(Vec<u8>),
     Notice(String),
@@ -271,6 +315,13 @@ pub enum TransportCommand {
         local_path: String,
         remote_path: String,
         reply: crossbeam_channel::Sender<Result<u64, String>>,
+    },
+    SftpStreamTransfer {
+        direction: String,
+        local_path: String,
+        remote_path: String,
+        resume_offset: u64,
+        progress: Arc<TransferProgress>,
     },
     ExecCommand {
         command: String,
@@ -459,6 +510,25 @@ impl SshSessionHandle {
                 local_path,
                 remote_path,
                 reply,
+            })
+            .map_err(|_| NetError::Closed)
+    }
+
+    pub fn sftp_start_stream_transfer(
+        &self,
+        direction: String,
+        local_path: String,
+        remote_path: String,
+        resume_offset: u64,
+        progress: Arc<TransferProgress>,
+    ) -> Result<(), NetError> {
+        self.cmd_tx
+            .send(TransportCommand::SftpStreamTransfer {
+                direction,
+                local_path,
+                remote_path,
+                resume_offset,
+                progress,
             })
             .map_err(|_| NetError::Closed)
     }
@@ -853,15 +923,126 @@ pub(crate) async fn sftp_upload_file_with(
     local_path: String,
     remote_path: String,
 ) -> Result<u64, String> {
-    let data = tokio::task::spawn_blocking(move || std::fs::read(&local_path))
-        .await
-        .map_err(|e| format!("read task failed: {e}"))?
-        .map_err(|e| format!("read local file failed: {e}"))?;
-    let bytes = data.len() as u64;
-    sftp.write(remote_path.as_str(), &data)
-        .await
-        .map_err(|e| format!("sftp upload failed: {e}"))?;
-    Ok(bytes)
+    let dummy = TransferProgress::new(0, "upload".to_string(), local_path.clone(), remote_path.clone());
+    sftp_stream_transfer_with(sftp, "upload", &local_path, &remote_path, 0, dummy).await
+}
+
+/// Chunked 64 KB async SFTP upload/download with live byte progress, instant cancellation & resume offset.
+pub(crate) async fn sftp_stream_transfer_with(
+    sftp: &SftpSession,
+    direction: &str,
+    local_path: &str,
+    remote_path: &str,
+    resume_offset: u64,
+    progress: Arc<TransferProgress>,
+) -> Result<u64, String> {
+    use russh_sftp::protocol::OpenFlags;
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::sync::atomic::Ordering;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+    const CHUNK: usize = 64 * 1024;
+    let mut buf = vec![0u8; CHUNK];
+
+    if direction == "upload" {
+        let mut local = std::fs::File::open(local_path)
+            .map_err(|e| format!("打开本地文件失败: {e}"))?;
+        let total = local.metadata().map(|m| m.len()).unwrap_or(0);
+        progress.total_bytes.store(total, Ordering::Relaxed);
+        let start_off = resume_offset.min(total);
+        if start_off > 0 {
+            local
+                .seek(SeekFrom::Start(start_off))
+                .map_err(|e| format!("定位续传偏移失败: {e}"))?;
+        }
+        let flags = if start_off > 0 {
+            OpenFlags::CREATE | OpenFlags::WRITE
+        } else {
+            OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE
+        };
+        let mut remote = sftp
+            .open_with_flags(remote_path, flags)
+            .await
+            .map_err(|e| format!("打开远端文件失败: {e}"))?;
+        if start_off > 0 {
+            let _ = remote.seek(SeekFrom::Start(start_off)).await;
+        }
+        let mut done = start_off;
+        progress.bytes_done.store(done, Ordering::Relaxed);
+        loop {
+            if progress.cancelled.load(Ordering::Relaxed) {
+                progress.set_status("cancelled", Some("已暂停/取消"));
+                return Err("已取消传输".to_string());
+            }
+            let n = local
+                .read(&mut buf)
+                .map_err(|e| format!("读取本地块失败: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            remote
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| format!("写入远端块失败: {e}"))?;
+            done += n as u64;
+            progress.bytes_done.store(done, Ordering::Relaxed);
+        }
+        let _ = remote.shutdown().await;
+        progress.set_status("done", None);
+        Ok(done)
+    } else {
+        let total = sftp
+            .metadata(remote_path)
+            .await
+            .ok()
+            .and_then(|m| m.size)
+            .unwrap_or(0);
+        progress.total_bytes.store(total, Ordering::Relaxed);
+        let mut remote = sftp
+            .open_with_flags(remote_path, OpenFlags::READ)
+            .await
+            .map_err(|e| format!("打开远端文件失败: {e}"))?;
+        let start_off = if total > 0 { resume_offset.min(total) } else { resume_offset };
+        if start_off > 0 {
+            let _ = remote.seek(SeekFrom::Start(start_off)).await;
+        }
+        let mut local = if start_off > 0 {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .open(local_path)
+                .map_err(|e| format!("打开本地目标文件失败: {e}"))?;
+            f.seek(SeekFrom::Start(start_off))
+                .map_err(|e| format!("定位本地续传偏移失败: {e}"))?;
+            f
+        } else {
+            std::fs::File::create(local_path)
+                .map_err(|e| format!("创建本地文件失败: {e}"))?
+        };
+        let mut done = start_off;
+        progress.bytes_done.store(done, Ordering::Relaxed);
+        loop {
+            if progress.cancelled.load(Ordering::Relaxed) {
+                progress.set_status("cancelled", Some("已暂停/取消"));
+                return Err("已取消传输".to_string());
+            }
+            let n = remote
+                .read(&mut buf)
+                .await
+                .map_err(|e| format!("读取远端块失败: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            local
+                .write_all(&buf[..n])
+                .map_err(|e| format!("写入本地块失败: {e}"))?;
+            done += n as u64;
+            progress.bytes_done.store(done, Ordering::Relaxed);
+        }
+        let _ = local.flush();
+        progress.set_status("done", None);
+        Ok(done)
+    }
 }
 
 pub(crate) async fn open_sftp_side_channel(
@@ -1472,6 +1653,36 @@ async fn run_ssh_loop(
                             }
                             .await;
                             let _ = reply.send(res);
+                        });
+                    }
+                    Some(TransportCommand::SftpStreamTransfer {
+                        direction,
+                        local_path,
+                        remote_path,
+                        resume_offset,
+                        progress,
+                    }) => {
+                        let sess = session.clone();
+                        let slot = sftp_slot.clone();
+                        tokio::spawn(async move {
+                            let res = async {
+                                let sftp = ensure_sftp(&sess, &slot).await?;
+                                sftp_stream_transfer_with(
+                                    &sftp,
+                                    &direction,
+                                    &local_path,
+                                    &remote_path,
+                                    resume_offset,
+                                    progress.clone(),
+                                )
+                                .await
+                            }
+                            .await;
+                            if let Err(err) = res {
+                                if !progress.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                                    progress.set_status("failed", Some(&err));
+                                }
+                            }
                         });
                     }
                     Some(TransportCommand::ExecCommand { command, reply }) => {
