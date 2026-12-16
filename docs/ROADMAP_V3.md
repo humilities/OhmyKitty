@@ -41,6 +41,6 @@
 |---|---|---|
 | **Sprint 4A** | **工程欠账清零**：`ROADMAP_V3` 建档、`HostManagerPanel` 抽离与**编辑已有主机**、**全局 Command Palette（命令面板）**、T1 防挤压标签条、补全 `zh_TW` 繁体中文 + 清理残余英文 + 应用内语言切换 | ✅ 已完成 |
 | **Sprint 4B** | **日常高频补齐包**：SFTP **新建文件/目录、重命名、二次确认删除、鸿蒙系统文件选择器上传**；Rust & UI **活跃端口转发列表与停止**；**终端 `localhost:PORT` / `127.0.0.1:PORT` 自动识别一键建 `-L` 隧道并在手机浏览器预览** | ✅ 已完成（待插线装包实测） |
-| **Sprint 4C** | **输入与 AI 进阶体验包**：4 套场景键盘（Shell / 编程 / Vim / AI）+ 多 Neovim 预设与自定义 Leader + 局部光标触控板 + 远端 `Git Diff` 卡片 + 手机选图上传插路径 | ⏭ 下一步 |
-| **Sprint 4D** | **智能交互与深度运维包**：长按操作菜单 + 扩展实体识别（IP/Commit/JSON/色块）+ 参数化 Snippets + 跳板机 `ProxyJump` + 主机分组/导入 `~/.ssh/config` + 轻量服务器状态面板（CPU/RAM/GPU）+ 日志一键跳错/过滤 | ⬜ 待启动 |
+| **Sprint 4C** | **输入与 AI 进阶体验包**：4 套场景键盘（Shell / 编程 / Vim / AI）+ 多 Neovim 预设与自定义 Leader + 局部光标触控板 + 远端 `Git Diff` 卡片 + 手机选图上传插路径 | ✅ 已完成 |
+| **Sprint 4D** | **智能交互与深度运维包**：长按操作菜单 + 扩展实体识别（IP/Commit/JSON/色块）+ 参数化 Snippets + 跳板机 `ProxyJump` + 主机分组/导入 `~/.ssh/config` + 轻量服务器状态面板（CPU/RAM/GPU）+ 日志一键跳错/过滤 | ⏭ 下一步 |
 | **Sprint 4E** | **多形态适配与 v1.0 正式发布**：折叠屏/MatePad 适配 + 字体对齐与缺字测试页 + 18 项真机回归压测与公开性能报告 + GitHub Release v1.0.0 | ⬜ 待启动 |

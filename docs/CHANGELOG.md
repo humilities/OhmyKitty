@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-16 · Sprint 4C 落地（输入与 AI 进阶体验包：4 套场景键盘 + Neovim 多预设 + 局部光标触控板 + 远端 Git Diff 审查 + 选图上传给 AI）
+
+### Sprint 4C — 移动端编码与 AI 协同交互全面进化
+- **使用技术**：
+  - **4 套场景扩展键盘 & 多 Neovim 预设引擎**（`services/KeyboardPresets.ets`、`model/HostStore.ets`）：悬浮胶囊升级为 `SH / CODE / VIM / AI` 四场景一键循环切换（含专属高亮色）；**编程模式**提供 `{ } [ ] ( ) = ; : < > " ' \``；**AI 编程模式**提供 `Shift+Enter`（CSI-u `\x1b[13;2u` / Alt+Enter `\x1b\r` 自适应换行不提交）、`@ / # !`、`y/n` 与 `^R`；**Vim 模式**内置 `LazyVim / Nvim 默认 / 原生 Vim / AstroNvim / NvChad` 五套预设并支持自定义 Leader Key（`Space` / `,` / `\`），设置页即时生效且持久化；
+  - **局部四向光标触控板**（`components/input/CursorTrackpad.ets`）：悬浮栏新增 `⊹` 入口（也可从 `⚡` 命令面板唤起），单指四向滑动像电脑触控板一样精准发送 ANSI 方向键，附带**行首 (`^A`) / 行尾 (`^E`) / 删词 (`^W`)** 与**标准/精细**灵敏度切换；
+  - **远端 Git Diff 审查卡片**（`crates/ohmykitty-net/src/ai.rs`、`crates/ohmykitty-ohos/src/lib.rs`、`components/session/GitDiffModal.ets`）：经 SSH/Mosh `exec` 侧通道单次往返抓取分支名、`git status --short`、`--stat` 与限长 90KB 的统一 Diff（暴露 `gitInspectDiff` NAPI），前端按红/绿/青/紫高亮渲染并支持一键 **`问 AI 审查`**；在 AI 工作台顶栏、各 AI 会话卡片（直达该项目 `cwd`）及 `⚡` 命令面板均可一键呼出；
+  - **手机选图上传并自动插入 AI Prompt**（`pages/Index.ets`、`AiPanel.ets`、`CommandPalette.ets`）：通过鸿蒙 `@kit.CoreFileKit` `DocumentViewPicker` 筛选 `.png/.jpg/.jpeg/.webp/.gif` 图片，自动在远端创建 `.ohmykitty_uploads/` 目录并经 SFTP 上传，完成后自动带 `@<远端图片路径>` 拉起多行 AI Prompt 编辑框。
+- **验证**：全库 `cargo test` **26/26 全部通过**（新增 `git_diff` 解析单测），Release `arm64-v8a` `.so` 与签名 HAP 编译通过。
+
 ## 2026-12-16 · 蓝图升级 v3.0 & Sprint 4A + 4B 落地（工程欠账清零 + SFTP 写/上传 + 活跃端口转发与 `localhost:PORT` 一键预览）
 
 ### Sprint 4A — 工程欠账清零、主机编辑、全局命令面板（Command Palette）与繁中/多语言切换

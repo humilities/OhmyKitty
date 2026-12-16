@@ -13,6 +13,8 @@ import {
   HostEnv,
   HostProfile,
   HostStore,
+  LeaderKeyId,
+  NvimPresetId,
   OrientationMode,
   ProtocolType
 } from '../model/HostStore';
@@ -20,8 +22,10 @@ import { KeyVault } from '../model/KeyVault';
 import { CtrlMode, InputRouter } from '../services/InputRouter';
 import { DraftStorageMode, DraftStore } from '../services/DraftStore';
 import { AiAlertItem, AiAlertKind, AiNotifier } from '../services/AiNotifier';
+import { KeyboardPresets, KeyboardScene, VirtualKey } from '../services/KeyboardPresets';
 import { PastePreview } from '../components/input/PastePreview';
 import { CommandEditor, EditorInputMode } from '../components/input/CommandEditor';
+import { CursorTrackpad } from '../components/input/CursorTrackpad';
 import { BroadcastBanner } from '../components/session/BroadcastBanner';
 import { EnvironmentBadge } from '../components/session/EnvironmentBadge';
 import { ConnectionBanner } from '../components/session/ConnectionBanner';
@@ -30,6 +34,7 @@ import { OnboardingSheet } from '../components/session/OnboardingSheet';
 import { TmuxInspectResponse, TmuxPanel } from '../components/session/TmuxPanel';
 import { AiPanel } from '../components/session/AiPanel';
 import { AiAlertBanner } from '../components/session/AiAlertBanner';
+import { GitDiffModal } from '../components/session/GitDiffModal';
 import { HostManagerPanel } from '../components/session/HostManagerPanel';
 import { CommandPalette, PaletteAction } from '../components/session/CommandPalette';
 import { PortForwardPanel } from '../components/session/PortForwardPanel';
@@ -45,14 +50,6 @@ import {
   SessionConnectionState,
   WorkspaceStore
 } from '../model/WorkspaceState';
-
-interface VirtualKey {
-  label: string;
-  bytes?: number[];
-  text?: string;
-  modifier?: 'ctrl' | 'alt';
-  repeatable?: boolean;
-}
 
 interface ThemePreset {
   id: string;
@@ -300,7 +297,12 @@ struct Index {
   @State kittyKeyboard: boolean = false;
   @State fontSizePx: number = 36;
   @State dockExpanded: boolean = true;
-  @State vimBarActive: boolean = false;
+  @State keyboardScene: KeyboardScene = 'shell';
+  @State nvimPreset: NvimPresetId = 'lazyvim';
+  @State nvimLeader: LeaderKeyId = ' ';
+  @State showTrackpad: boolean = false;
+  @State showGitDiffModal: boolean = false;
+  @State gitDiffCwd: string = '';
 
   private readonly themes: ThemePreset[] = [
     { id: 'catppuccin', label: 'Mocha', swatch: '#CBA6F7' },
@@ -334,44 +336,6 @@ struct Index {
   private repeatIntervalTimer: number = -1;
   private didRepeatKey: boolean = false;
 
-  private readonly keys: VirtualKey[] = [
-    { label: 'ESC', bytes: [0x1b] },
-    { label: 'TAB', bytes: [0x09] },
-    { label: 'CTRL', modifier: 'ctrl' },
-    { label: 'ALT', modifier: 'alt' },
-    { label: '^C', bytes: [0x03] },
-    { label: '^D', bytes: [0x04] },
-    { label: '^L', bytes: [0x0c] },
-    { label: '↑', bytes: [0x1b, 0x5b, 0x41], repeatable: true },
-    { label: '↓', bytes: [0x1b, 0x5b, 0x42], repeatable: true },
-    { label: '←', bytes: [0x1b, 0x5b, 0x44], repeatable: true },
-    { label: '→', bytes: [0x1b, 0x5b, 0x43], repeatable: true },
-    { label: '|', bytes: [0x7c] },
-    { label: '/', bytes: [0x2f] },
-    { label: '-', bytes: [0x2d] },
-    { label: '~', bytes: [0x7e] },
-    { label: 'BS', bytes: [0x7f], repeatable: true },
-    { label: 'RET', bytes: [0x0d] },
-  ];
-
-  // Dedicated Neovim / LazyVim quick action strip (toggle via VIM button on dock)
-  private readonly vimKeys: VirtualKey[] = [
-    { label: 'ESC', bytes: [0x1b] },
-    { label: 'Tree', text: '\x1b e' },
-    { label: 'Find', text: '\x1b ff' },
-    { label: 'Grep', text: '\x1b /' },
-    { label: 'Save', text: '\x1b:w\r' },
-    { label: 'Quit', text: '\x1b:q\r' },
-    { label: 'SaveQ', text: '\x1b:wq\r' },
-    { label: 'Undo', text: '\x1bu' },
-    { label: 'Redo', bytes: [0x12] },
-    { label: 'Win', bytes: [0x17, 0x77] },
-    { label: 'BufX', text: '\x1b bd' },
-    { label: 'Top', text: '\x1bgg' },
-    { label: 'End', text: '\x1bG' },
-    { label: 'RET', bytes: [0x0d] },
-  ];
-
   aboutToAppear(): void {
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -388,6 +352,8 @@ struct Index {
         this.tmuxProtectDesktop = this.hostStore.getTmuxProtectDesktop();
         this.aiNotifyEnabled = this.hostStore.getAiNotifyEnabled();
         this.appLanguage = this.hostStore.getAppLanguage();
+        this.nvimPreset = this.hostStore.getNvimPreset();
+        this.nvimLeader = this.hostStore.getNvimLeader();
         this.draftStore = new DraftStore(ctx, this.draftMode);
         this.workspaceStore = new WorkspaceStore(ctx);
         const savedWs = this.workspaceStore.load();
@@ -1584,6 +1550,76 @@ struct Index {
     this.sftpBusy = false;
   }
 
+  private async pickAndUploadImageForAi(targetDir: string): Promise<void> {
+    if (!this.hostContext) {
+      return;
+    }
+    if (this.activeConnState !== 'connected') {
+      this.showToast('请先连接 SSH 或 Mosh 主机后再传图给 AI');
+      return;
+    }
+    try {
+      const docPicker = new picker.DocumentViewPicker(this.hostContext);
+      const opts = new picker.DocumentSelectOptions();
+      opts.maxSelectNumber = 1;
+      opts.fileSuffixFilters = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
+      const uris = await docPicker.select(opts);
+      if (!uris || uris.length === 0) {
+        return;
+      }
+      const pickedUri = uris[0];
+      const decodedTail = decodeURIComponent(pickedUri.split('/').pop() ?? `shot_${Date.now()}.png`);
+      const safeName = `${Date.now()}_${decodedTail.replace(/[\\/:*?"<>|\s]/g, '_')}`;
+      const localCache = `${this.hostContext.cacheDir}/ai_img_${safeName}`;
+      this.showToast(`正在上传图片 ${decodedTail}...`);
+
+      const srcFile = fileIo.openSync(pickedUri, fileIo.OpenMode.READ_ONLY);
+      const dstFile = fileIo.openSync(
+        localCache,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+      );
+      try {
+        fileIo.copyFileSync(srcFile.fd, dstFile.fd);
+      } finally {
+        fileIo.closeSync(srcFile);
+        fileIo.closeSync(dstFile);
+      }
+
+      const baseDir = (targetDir && targetDir !== '.') ? targetDir : (this.activeCwd || '.');
+      const uploadDir = baseDir === '.' ? '.ohmykitty_uploads' : this.joinRemotePath(baseDir, '.ohmykitty_uploads');
+      ohmykitty.sftpMkdir(uploadDir);
+      const remoteImgPath = this.joinRemotePath(uploadDir, safeName);
+      const raw = ohmykitty.sftpUploadFile(localCache, remoteImgPath);
+      try {
+        fileIo.unlinkSync(localCache);
+      } catch (_) {
+        // ignore
+      }
+      const res = JSON.parse(raw) as SftpOpResponse;
+      if (res.ok) {
+        this.showConnectBar = false;
+        this.showToast(`图片已上传 (${this.formatBytes(res.bytes ?? 0)})，已填入 AI Prompt`);
+        this.openCommandEditor(`请查看截图 @${remoteImgPath} `, 'prompt');
+      } else {
+        this.showToast(res.error ?? '上传图片失败');
+      }
+    } catch (_) {
+      this.showToast('已取消选择或上传图片失败');
+    }
+  }
+
+  private openGitDiffReview(cwd: string): void {
+    if (this.activeConnState !== 'connected') {
+      this.showToast('请先连接 SSH 或 Mosh 主机后再查看 Git Diff');
+      return;
+    }
+    this.gitDiffCwd = cwd || this.activeCwd;
+    this.showConnectBar = false;
+    this.showCommandPalette = false;
+    this.hideKeyboard();
+    this.showGitDiffModal = true;
+  }
+
   private startDevServerPreview(port: number, urlPath: string, openBrowser: boolean): void {
     this.pendingDevUrl = null;
     if (this.activeConnState !== 'connected') {
@@ -1669,6 +1705,16 @@ struct Index {
         break;
       case 'open_editor':
         this.openCommandEditor('', 'prompt');
+        break;
+      case 'open_git_diff':
+        this.openGitDiffReview(this.activeCwd);
+        break;
+      case 'upload_image_ai':
+        this.pickAndUploadImageForAi(this.activeCwd);
+        break;
+      case 'open_trackpad':
+        this.showTrackpad = true;
+        this.hideKeyboard();
         break;
       case 'open_search':
         this.showConnectBar = false;
@@ -2606,18 +2652,30 @@ struct Index {
             .borderRadius(9)
             .onClick(() => this.toggleKeyboard())
 
-          Button('VIM', { type: ButtonType.Normal, stateEffect: false })
+          Button(KeyboardPresets.sceneBadge(this.keyboardScene), { type: ButtonType.Normal, stateEffect: false })
             .height(30)
             .padding({ left: 7, right: 7 })
             .fontSize(10)
             .fontFamily('monospace')
             .fontWeight(FontWeight.Medium)
-            .backgroundColor(this.vimBarActive ? '#CBA6F7' : '#242536')
-            .fontColor(this.vimBarActive ? '#11111B' : '#CBA6F7')
+            .backgroundColor(this.keyboardScene === 'shell' ? '#242536' : KeyboardPresets.sceneAccent(this.keyboardScene))
+            .fontColor(this.keyboardScene === 'shell' ? '#89B4FA' : '#11111B')
             .borderRadius(9)
             .onClick(() => {
-              this.vimBarActive = !this.vimBarActive;
-              this.showToast(this.vimBarActive ? 'LazyVim / Nvim Quick Bar' : 'Shell Key Bar');
+              this.keyboardScene = KeyboardPresets.nextScene(this.keyboardScene);
+              this.showToast(KeyboardPresets.sceneTitle(this.keyboardScene, this.nvimPreset));
+            })
+
+          Button('⊹', { type: ButtonType.Normal, stateEffect: false })
+            .height(30)
+            .width(30)
+            .padding(0)
+            .fontSize(13)
+            .backgroundColor(this.showTrackpad ? '#94E2D5' : '#242536')
+            .fontColor(this.showTrackpad ? '#11111B' : '#94E2D5')
+            .borderRadius(9)
+            .onClick(() => {
+              this.showTrackpad = !this.showTrackpad;
             })
 
           Button('✎', { type: ButtonType.Normal, stateEffect: false })
@@ -2688,51 +2746,64 @@ struct Index {
 
           Scroll() {
             Row({ space: 5 }) {
-              ForEach(this.vimBarActive ? this.vimKeys : this.keys, (k: VirtualKey) => {
-                Button(k.modifier === 'ctrl' ? this.ctrlButtonLabel() : k.label, { type: ButtonType.Normal, stateEffect: false })
-                  .height(30)
-                  .padding({ left: 9, right: 9 })
-                  .fontSize(11)
-                  .fontFamily('monospace')
-                  .fontWeight(FontWeight.Medium)
-                  .backgroundColor(
-                    k.modifier === 'ctrl' && this.ctrlMode === 'locked'
-                      ? '#FAB387'
-                      : ((k.modifier === 'ctrl' && this.ctrlMode === 'oneshot') || (k.modifier === 'alt' && this.altActive)
-                          ? '#89B4FA'
-                          : (this.vimBarActive ? '#26223A' : '#242536'))
-                  )
-                  .fontColor(
-                    (k.modifier === 'ctrl' && this.ctrlMode !== 'off') || (k.modifier === 'alt' && this.altActive)
-                      ? '#11111B'
-                      : (this.vimBarActive ? '#E2D4FA' : '#CDD6F4')
-                  )
-                  .borderRadius(9)
-                  .onTouch((ev: TouchEvent) => {
-                    if (!k.repeatable || !k.bytes) {
-                      return;
-                    }
-                    if (ev.type === TouchType.Down) {
-                      this.startKeyRepeat(k.bytes);
-                    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-                      this.stopKeyRepeat();
-                    } else if (ev.type === TouchType.Move) {
-                      const t = ev.touches && ev.touches.length > 0 ? ev.touches[0] : undefined;
-                      if (t && (t.x < -8 || t.y < -8 || t.x > 58 || t.y > 46)) {
-                        this.stopKeyRepeat();
+              ForEach(
+                KeyboardPresets.keysForScene(
+                  this.keyboardScene,
+                  this.nvimPreset,
+                  this.nvimLeader,
+                  this.kittyKeyboard
+                ),
+                (k: VirtualKey) => {
+                  Button(k.modifier === 'ctrl' ? this.ctrlButtonLabel() : k.label, { type: ButtonType.Normal, stateEffect: false })
+                    .height(30)
+                    .padding({ left: 9, right: 9 })
+                    .fontSize(11)
+                    .fontFamily('monospace')
+                    .fontWeight(FontWeight.Medium)
+                    .backgroundColor(
+                      k.modifier === 'ctrl' && this.ctrlMode === 'locked'
+                        ? '#FAB387'
+                        : ((k.modifier === 'ctrl' && this.ctrlMode === 'oneshot') || (k.modifier === 'alt' && this.altActive)
+                            ? '#89B4FA'
+                            : (this.keyboardScene === 'vim' ? '#26223A' :
+                              (this.keyboardScene === 'ai' ? '#2B221E' :
+                              (this.keyboardScene === 'code' ? '#1E2C25' : '#242536'))))
+                    )
+                    .fontColor(
+                      (k.modifier === 'ctrl' && this.ctrlMode !== 'off') || (k.modifier === 'alt' && this.altActive)
+                        ? '#11111B'
+                        : (this.keyboardScene === 'vim' ? '#E2D4FA' :
+                          (this.keyboardScene === 'ai' ? '#FCE2CC' :
+                          (this.keyboardScene === 'code' ? '#C9F2D4' : '#CDD6F4')))
+                    )
+                    .borderRadius(9)
+                    .onTouch((ev: TouchEvent) => {
+                      if (!k.repeatable || !k.bytes) {
+                        return;
                       }
-                    }
-                  })
-                  .gesture(
-                    LongPressGesture({ repeat: false, duration: 500 })
-                      .onAction(() => {
-                        if (k.modifier === 'ctrl') {
-                          this.showToast('单击 Ctrl：单次生效 · 双击：持续锁定');
+                      if (ev.type === TouchType.Down) {
+                        this.startKeyRepeat(k.bytes);
+                      } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                        this.stopKeyRepeat();
+                      } else if (ev.type === TouchType.Move) {
+                        const t = ev.touches && ev.touches.length > 0 ? ev.touches[0] : undefined;
+                        if (t && (t.x < -8 || t.y < -8 || t.x > 58 || t.y > 46)) {
+                          this.stopKeyRepeat();
                         }
-                      })
-                  )
-                  .onClick(() => this.onVirtualKeyClick(k))
-              }, (k: VirtualKey) => `${this.vimBarActive ? 'v' : 's'}_${k.label}_${k.modifier === 'ctrl' ? this.ctrlMode : ''}`)
+                      }
+                    })
+                    .gesture(
+                      LongPressGesture({ repeat: false, duration: 500 })
+                        .onAction(() => {
+                          if (k.modifier === 'ctrl') {
+                            this.showToast('单击 Ctrl：单次生效 · 双击：持续锁定');
+                          }
+                        })
+                    )
+                    .onClick(() => this.onVirtualKeyClick(k))
+                },
+                (k: VirtualKey) => `${this.keyboardScene}_${this.nvimPreset}_${k.label}_${k.modifier === 'ctrl' ? this.ctrlMode : ''}`
+              )
             }
             .padding({ left: 2, right: 4 })
           }
@@ -3167,6 +3238,12 @@ struct Index {
               onOpenPromptOnly: () => {
                 this.openCommandEditor('', 'prompt');
               },
+              onOpenGitDiff: (cwd: string) => {
+                this.openGitDiffReview(cwd);
+              },
+              onUploadImageToAi: (cwd: string) => {
+                this.pickAndUploadImageForAi(cwd);
+              },
               onDetectedWaitingOrDone: (kind: 'waiting_input' | 'completed', title: string, body: string) => {
                 this.triggerAiAlert(kind, title, body, 'heuristic', this.activeTabId);
               },
@@ -3534,6 +3611,68 @@ struct Index {
               .backgroundColor('#1B1C2A')
               .border({ width: 1, color: '#282A3D', radius: 11 })
 
+              // Neovim Distro Preset & Custom Leader Key Card (Sprint 4C)
+              Column({ space: 7 }) {
+                Text('Neovim / Vim 快捷键预设与 Leader Key')
+                  .fontColor('#6C7086')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .width('100%')
+
+                Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                  ForEach(
+                    ['lazyvim', 'nvim_default', 'vim', 'astronvim', 'nvchad'] as NvimPresetId[],
+                    (np: NvimPresetId) => {
+                      Button(KeyboardPresets.nvimPresetLabel(np), { type: ButtonType.Normal, stateEffect: false })
+                        .height(26)
+                        .padding({ left: 9, right: 9 })
+                        .margin({ right: 5, bottom: 5 })
+                        .fontSize(10)
+                        .fontColor(this.nvimPreset === np ? '#11111B' : '#BAC2DE')
+                        .backgroundColor(this.nvimPreset === np ? '#CBA6F7' : '#161724')
+                        .border({ width: 1, color: this.nvimPreset === np ? '#CBA6F7' : '#2A2C3E', radius: 7 })
+                        .onClick(() => {
+                          this.nvimPreset = np;
+                          if (this.hostStore) {
+                            this.hostStore.setNvimPreset(np);
+                          }
+                          this.showToast(`已切换编辑器预设：${KeyboardPresets.nvimPresetLabel(np)}`);
+                        })
+                    }
+                  )
+                }
+                .width('100%')
+
+                Row({ space: 6 }) {
+                  Text('Leader:')
+                    .fontColor('#9399B2')
+                    .fontSize(10)
+                  ForEach([' ', ',', '\\'] as LeaderKeyId[], (lk: LeaderKeyId) => {
+                    Button(KeyboardPresets.leaderLabel(lk), { type: ButtonType.Normal, stateEffect: false })
+                      .layoutWeight(1)
+                      .height(26)
+                      .padding(0)
+                      .fontSize(10)
+                      .fontFamily('monospace')
+                      .fontColor(this.nvimLeader === lk ? '#11111B' : '#94E2D5')
+                      .backgroundColor(this.nvimLeader === lk ? '#94E2D5' : '#161724')
+                      .border({ width: 1, color: this.nvimLeader === lk ? '#94E2D5' : '#2A2C3E', radius: 6 })
+                      .onClick(() => {
+                        this.nvimLeader = lk;
+                        if (this.hostStore) {
+                          this.hostStore.setNvimLeader(lk);
+                        }
+                        this.showToast(`Leader Key 已设为 ${KeyboardPresets.leaderLabel(lk)}`);
+                      })
+                  })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor('#1B1C2A')
+              .border({ width: 1, color: '#282A3D', radius: 11 })
+
               // Draft Privacy Policy Card (Encrypted / Memory-only / Off + Clear All)
               Column({ space: 7 }) {
                 Row() {
@@ -3762,6 +3901,32 @@ struct Index {
             this.sftpPreviewContent = '';
             this.sftpRecoveredDraft = '';
             this.sftpJumpLine = 0;
+          }
+        })
+      }
+
+      // Precision 4-Way Cursor Trackpad Overlay (Sprint 4C)
+      if (this.showTrackpad && !this.showConnectBar && !this.showCommandEditor) {
+        CursorTrackpad({
+          bottomOffsetVp: this.dockBottomMarginVp() + 48,
+          onClose: () => {
+            this.showTrackpad = false;
+          }
+        })
+      }
+
+      // Remote Git Diff Review Modal (Sprint 4C)
+      if (this.showGitDiffModal) {
+        GitDiffModal({
+          targetCwd: this.gitDiffCwd,
+          isLandscape: this.isLandscape,
+          canvasHeightVp: this.canvasHeightVp,
+          onAskAiReview: (promptText: string) => {
+            this.showGitDiffModal = false;
+            this.openCommandEditor(promptText, 'prompt');
+          },
+          onClose: () => {
+            this.showGitDiffModal = false;
           }
         })
       }

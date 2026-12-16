@@ -59,6 +59,8 @@ export struct AiPanel {
   onToggleNotifications: (enabled: boolean) => void = () => {};
   onEnteredSession: (label: string, readOnly: boolean, openPromptAfter: boolean) => void = () => {};
   onOpenPromptOnly: () => void = () => {};
+  onOpenGitDiff: (cwd: string) => void = () => {};
+  onUploadImageToAi: (cwd: string) => void = () => {};
   onDetectedWaitingOrDone: (kind: 'waiting_input' | 'completed', title: string, body: string) => void = () => {};
   onCopyHook: (snippet: string) => void = () => {};
   onToast: (msg: string) => void = () => {};
@@ -237,6 +239,26 @@ export struct AiPanel {
           .borderRadius(6)
           .onClick(() => this.onOpenPromptOnly())
 
+        if (this.isRemoteConnected) {
+          Button('Git Diff', { type: ButtonType.Normal, stateEffect: false })
+            .height(24)
+            .padding({ left: 7, right: 7 })
+            .fontSize(10)
+            .fontColor('#94E2D5')
+            .backgroundColor('#18292E')
+            .border({ width: 1, color: '#2F555D', radius: 6 })
+            .onClick(() => this.onOpenGitDiff(this.activeCwd))
+
+          Button('传图', { type: ButtonType.Normal, stateEffect: false })
+            .height(24)
+            .padding({ left: 7, right: 7 })
+            .fontSize(10)
+            .fontColor('#F9E2AF')
+            .backgroundColor('#29241A')
+            .border({ width: 1, color: '#52462E', radius: 6 })
+            .onClick(() => this.onUploadImageToAi(this.activeCwd))
+        }
+
         Button(this.busy ? '...' : $r('app.string.btn_reload'), {
           type: ButtonType.Normal,
           stateEffect: false
@@ -407,12 +429,21 @@ export struct AiPanel {
 
                     Button('只读', { type: ButtonType.Normal, stateEffect: false })
                       .height(26)
-                      .padding({ left: 9, right: 9 })
+                      .padding({ left: 8, right: 8 })
                       .fontSize(10)
                       .fontColor('#94E2D5')
                       .backgroundColor('#1A2C30')
                       .border({ width: 1, color: '#2F555D', radius: 6 })
                       .onClick(() => this.enterSession(item, true, false))
+
+                    Button('Diff', { type: ButtonType.Normal, stateEffect: false })
+                      .height(26)
+                      .padding({ left: 8, right: 8 })
+                      .fontSize(10)
+                      .fontColor('#F9E2AF')
+                      .backgroundColor('#29241A')
+                      .border({ width: 1, color: '#52462E', radius: 6 })
+                      .onClick(() => this.onOpenGitDiff(item.cwd || this.activeCwd))
                   }
                   .width('100%')
                 }

@@ -68,6 +68,33 @@ export struct CommandPalette {
       payload: 'open_editor'
     });
     items.push({
+      id: 'act_git_diff',
+      category: 'AI / Git',
+      title: '查看远端 Git Diff（审查代码改动）',
+      subtitle: '红绿 Diff 审查 + 一键问 AI Review',
+      accent: '#A6E3A1',
+      kind: 'action',
+      payload: 'open_git_diff'
+    });
+    items.push({
+      id: 'act_upload_img',
+      category: 'AI',
+      title: '手机选图上传远端并插入 AI Prompt',
+      subtitle: '上传真机截图至服务器并自动填入 @路径',
+      accent: '#F9E2AF',
+      kind: 'action',
+      payload: 'upload_image_ai'
+    });
+    items.push({
+      id: 'act_trackpad',
+      category: '输入',
+      title: '打开局部光标触控板（⊹）',
+      subtitle: '四向滑动精准移动终端/Neovim 光标',
+      accent: '#94E2D5',
+      kind: 'action',
+      payload: 'open_trackpad'
+    });
+    items.push({
       id: 'act_search',
       category: '终端',
       title: '终端全文回滚搜索（支持正则与中文）',

@@ -8,6 +8,8 @@ export type OrientationMode = 'system' | 'landscape' | 'portrait' | 'remember';
 export type DraftPrivacyMode = 'encrypted' | 'memory' | 'off';
 export type TmuxConnectMode = 'none' | 'auto' | 'ask';
 export type AppLanguageMode = 'system' | 'zh-Hans' | 'zh-Hant' | 'en-Latn';
+export type NvimPresetId = 'lazyvim' | 'nvim_default' | 'vim' | 'astronvim' | 'nvchad';
+export type LeaderKeyId = ' ' | ',' | '\\';
 
 export interface HostProfile {
   id: string;
@@ -43,6 +45,8 @@ const ONBOARDING_SEEN_KEY = 'onboarding_seen_v1';
 const TMUX_PROTECT_DESKTOP_KEY = 'tmux_protect_desktop_size';
 const AI_NOTIFY_ENABLED_KEY = 'ai_notify_enabled';
 const APP_LANGUAGE_KEY = 'app_language_mode';
+const NVIM_PRESET_KEY = 'nvim_preset_id';
+const NVIM_LEADER_KEY = 'nvim_leader_key';
 
 const DEFAULT_SNIPPETS: CommandSnippet[] = [
   { id: 's1', label: 'ls -la', command: 'ls -la\r' },
@@ -311,6 +315,54 @@ export class HostStore {
   public setAppLanguage(lang: AppLanguageMode): void {
     try {
       this.pref.putSync(APP_LANGUAGE_KEY, lang);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getNvimPreset(): NvimPresetId {
+    try {
+      const raw = this.pref.getSync(NVIM_PRESET_KEY, 'lazyvim') as string;
+      if (
+        raw === 'lazyvim' ||
+        raw === 'nvim_default' ||
+        raw === 'vim' ||
+        raw === 'astronvim' ||
+        raw === 'nvchad'
+      ) {
+        return raw;
+      }
+      return 'lazyvim';
+    } catch (_) {
+      return 'lazyvim';
+    }
+  }
+
+  public setNvimPreset(preset: NvimPresetId): void {
+    try {
+      this.pref.putSync(NVIM_PRESET_KEY, preset);
+      this.pref.flush();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  public getNvimLeader(): LeaderKeyId {
+    try {
+      const raw = this.pref.getSync(NVIM_LEADER_KEY, ' ') as string;
+      if (raw === ' ' || raw === ',' || raw === '\\') {
+        return raw;
+      }
+      return ' ';
+    } catch (_) {
+      return ' ';
+    }
+  }
+
+  public setNvimLeader(leader: LeaderKeyId): void {
+    try {
+      this.pref.putSync(NVIM_LEADER_KEY, leader);
       this.pref.flush();
     } catch (_) {
       // ignore

@@ -4548,3 +4548,37 @@ pub fn ai_launch_session(
         Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
     }
 }
+
+/// Inspect remote `git status` + unified `git diff` in `cwd` (or current active pane OSC 7 cwd).
+#[napi]
+pub fn git_inspect_diff(cwd: Option<String>) -> String {
+    let dir = cwd.filter(|s| !s.trim().is_empty()).or_else(|| {
+        let cur = get_active_cwd();
+        if cur.is_empty() { None } else { Some(cur) }
+    });
+    let cmd = ai::build_git_diff_command(dir.as_deref());
+    match exec_remote_sync(cmd, 10) {
+        Ok(out) => {
+            let snap = ai::parse_git_diff_output(&out.stdout);
+            let mut status_json = String::new();
+            for (i, line) in snap.status_lines.iter().enumerate() {
+                if i > 0 {
+                    status_json.push(',');
+                }
+                status_json.push('"');
+                status_json.push_str(&json_escape(line));
+                status_json.push('"');
+            }
+            format!(
+                "{{\"ok\":true,\"isRepo\":{},\"root\":\"{}\",\"branch\":\"{}\",\"statusLines\":[{status_json}],\"statSummary\":\"{}\",\"diffText\":\"{}\",\"truncated\":{}}}",
+                snap.is_repo,
+                json_escape(&snap.root),
+                json_escape(&snap.branch),
+                json_escape(&snap.stat_summary),
+                json_escape(&snap.diff_text),
+                snap.truncated
+            )
+        }
+        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+    }
+}

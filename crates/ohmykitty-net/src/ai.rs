@@ -417,6 +417,115 @@ pub fn build_launch_ai_session_command(
     Ok(cmd)
 }
 
+/// Snapshot returned by a single-roundtrip remote Git status + unified diff inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitDiffSnapshot {
+    pub is_repo: bool,
+    pub root: String,
+    pub branch: String,
+    pub status_lines: Vec<String>,
+    pub stat_summary: String,
+    pub diff_text: String,
+    pub truncated: bool,
+}
+
+/// Build a single-roundtrip POSIX shell command to inspect `git status` + `git diff` in `cwd`.
+/// Caps diff output cleanly so huge lockfiles never stall mobile rendering.
+pub fn build_git_diff_command(cwd: Option<&str>) -> String {
+    let cd_prefix = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dir) => format!("cd {} 2>/dev/null || true; ", shell_quote(dir)),
+        None => String::new(),
+    };
+    format!(
+        "{cd_prefix}if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+         echo '__OMK_GIT_NOT_REPO__'; \
+         else \
+         echo \"__OMK_GIT_ROOT__:$(git rev-parse --show-toplevel 2>/dev/null)\"; \
+         echo \"__OMK_GIT_BRANCH__:$(git rev-parse --abbrev-ref HEAD 2>/dev/null)\"; \
+         echo '__OMK_GIT_STATUS__'; \
+         git status --short 2>/dev/null | head -n 60; \
+         echo '__OMK_GIT_STAT__'; \
+         git diff --stat 2>/dev/null | tail -n 1; \
+         echo '__OMK_GIT_DIFF__'; \
+         git diff --no-color 2>/dev/null | head -c 90000; \
+         fi"
+    )
+}
+
+/// Parse stdout from [`build_git_diff_command`] into a structured [`GitDiffSnapshot`].
+pub fn parse_git_diff_output(stdout: &str) -> GitDiffSnapshot {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Sec {
+        Header,
+        Status,
+        Stat,
+        Diff,
+    }
+    let mut sec = Sec::Header;
+    let mut is_repo = true;
+    let mut root = String::new();
+    let mut branch = String::new();
+    let mut status_lines: Vec<String> = Vec::new();
+    let mut stat_summary = String::new();
+    let mut diff_lines: Vec<&str> = Vec::new();
+
+    for raw in stdout.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line == "__OMK_GIT_NOT_REPO__" {
+            is_repo = false;
+            continue;
+        }
+        if let Some(r) = line.strip_prefix("__OMK_GIT_ROOT__:") {
+            root = r.trim().to_string();
+            continue;
+        }
+        if let Some(b) = line.strip_prefix("__OMK_GIT_BRANCH__:") {
+            branch = b.trim().to_string();
+            continue;
+        }
+        if line == "__OMK_GIT_STATUS__" {
+            sec = Sec::Status;
+            continue;
+        }
+        if line == "__OMK_GIT_STAT__" {
+            sec = Sec::Stat;
+            continue;
+        }
+        if line == "__OMK_GIT_DIFF__" {
+            sec = Sec::Diff;
+            continue;
+        }
+        match sec {
+            Sec::Header => {}
+            Sec::Status => {
+                if !line.trim().is_empty() {
+                    status_lines.push(line.to_string());
+                }
+            }
+            Sec::Stat => {
+                if !line.trim().is_empty() {
+                    stat_summary = line.trim().to_string();
+                }
+            }
+            Sec::Diff => {
+                diff_lines.push(line);
+            }
+        }
+    }
+
+    let diff_text = diff_lines.join("\n");
+    let truncated = diff_text.len() >= 88_000;
+    GitDiffSnapshot {
+        is_repo,
+        root,
+        branch,
+        status_lines,
+        stat_summary,
+        diff_text,
+        truncated,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,5 +580,34 @@ mod tests {
         assert!(cmd.contains("-c '/home/u/my app'"));
         assert!(cmd.contains("claude; exec"));
         assert!(build_launch_ai_session_command("bad", "rm -rf /", None).is_err());
+    }
+
+    #[test]
+    fn parses_git_diff_snapshot_and_non_repo() {
+        let not_repo = parse_git_diff_output("__OMK_GIT_NOT_REPO__\n");
+        assert!(!not_repo.is_repo);
+
+        let sample = concat!(
+            "__OMK_GIT_ROOT__:/home/u/OhmyKitty\n",
+            "__OMK_GIT_BRANCH__:main\n",
+            "__OMK_GIT_STATUS__\n",
+            " M src/main.rs\n",
+            "?? notes.md\n",
+            "__OMK_GIT_STAT__\n",
+            " 1 file changed, 2 insertions(+), 1 deletion(-)\n",
+            "__OMK_GIT_DIFF__\n",
+            "diff --git a/src/main.rs b/src/main.rs\n",
+            "@@ -1,3 +1,4 @@\n",
+            "-let x = 1;\n",
+            "+let x = 2;\n",
+        );
+        let snap = parse_git_diff_output(sample);
+        assert!(snap.is_repo);
+        assert_eq!(snap.root, "/home/u/OhmyKitty");
+        assert_eq!(snap.branch, "main");
+        assert_eq!(snap.status_lines.len(), 2);
+        assert!(snap.stat_summary.contains("1 file changed"));
+        assert!(snap.diff_text.contains("+let x = 2;"));
+        assert!(!snap.truncated);
     }
 }

@@ -73,6 +73,9 @@ export declare function getActiveGridSize(): string
 /** Read the active pane's independent search state (used when switching tabs/panes). */
 export declare function getPaneSearchState(): string
 
+/** Inspect remote `git status` + unified `git diff` in `cwd` (or current active pane OSC 7 cwd). */
+export declare function gitInspectDiff(cwd?: string | undefined | null): string
+
 /** List all active local port forwarding tunnels (`-L`) on the active session. */
 export declare function listLocalForwards(): string
 
